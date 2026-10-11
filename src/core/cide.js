@@ -1,0 +1,741 @@
+const { UnifiedAPI } = require('./api');
+const UserApiClient = require('./userApi');
+
+// CIDE 阶段一 MVP —— 意识启发式自主思考引擎（简化版）
+// 三要素：
+//   1. 全局工作空间（GlobalWorkspace）：内存式工作记忆缓冲 + 容量淘汰 + 重要性衰减
+//   2. 循环推理回路（CIDEEngine.deliberate）：基于 LLM 的多轮自我思考，每轮「思考 → 评估 → 决定是否继续」
+//   3. 元认知监控（MetaCognition）：置信度自评 + 基本的继续 / 停止判断
+
+// 从模型返回文本中提取判决 JSON（兼容 ```json 围栏与夹杂说明文字）
+function parseVerdict(raw) {
+  if (!raw || typeof raw !== 'string') {
+    return null;
+  }
+
+  const candidates = [];
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  if (fence) {
+    candidates.push(fence[1]);
+  }
+  candidates.push(raw);
+
+  for (const text of candidates) {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start === -1 || end <= start) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    } catch (error) {
+      // 当前候选不是合法 JSON，继续尝试下一个
+    }
+  }
+
+  return null;
+}
+
+function clamp01(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return 0;
+  }
+  return Math.min(1, Math.max(0, num));
+}
+
+function readNumber(value, fallback) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+// 人类主动发言思维——AI 要学的那一套。
+// 融合两份设计文档的精华：CIDE 详细设计的「自主思考驱动源」（一致性 / 好奇心 / 目标），
+// 与「与原来CIDE参考决定融合」的驱动状态向量（表达欲 / 话题兴趣 / 情绪态 / 社会动机）。
+// 这份内容对模型是可见的，用来把「只要有空就说话」扭成「先有由头才开口」。
+const PROACTIVE_SPEECH_MINDSET = `【人类主动发言的思维（你要学的那一套）】
+人开口不是因为“轮到我了”，而是内部先攒出了点什么：
+1. 有由头：手上正在做的事有了新变化、忽然想起与对方有关的事、刚冒出一个念头——先有由头，才有话。
+2. 有价值：这句话要让对方多知道一点，或者把关系往前推一寸；没有新信息的重复叙述，人不会说第二遍。
+3. 有分寸：刚说过话会停一停；对方没接话就收敛，不会自说自话连刷；一口气说太多会觉得失礼。
+4. 看关系：越熟越随意，越生越克制；对方情绪低时更会主动关心一句，对方正忙时人就闭嘴。
+5. 有起伏：情绪高（高兴、委屈、着急）时更想说；平静、疲惫时话少。
+6. 沉默是常态：大部分时间人是不说话的；想说话是一股劲，这劲过去了，这一轮就不再提。
+判断“现在要不要开口”时按这六条掂量，而不是有空就说话。`;
+
+// 自主发言的「素材纪律」：RAG 落地在提示词这一侧的约束。
+// 治幻觉的方向不是让模型「别乱说」，而是切断它自由生成事实的路径——
+// 只允许基于检索到的素材转述，素材里没有的一律不说。
+const EVIDENCE_RULES = `【素材纪律（不可违背）】
+1. 下面【可用素材】是你这一轮唯一可用的信息来源。数字、日期、时间、人名、约定、承诺，一律以素材为准。
+2. 素材里没有的，就是「你不知道」。宁可不说、不展开、换一件素材里有的事说，也不要补一个看起来合理的答案。
+3. 不许用「大概」「也许」「好像是」把不确定的东西说成事实。
+4. 每一句都应当对得上至少一条素材编号；对不上这句就别说。
+5. 说的时候用你自己的语气转述，别照抄素材原文，也别在话里提「素材」「编号」这些字眼。`;
+
+// 中文数字与阿拉伯数字混用会让「三点」和「3点」对不上，比对前先统一成阿拉伯数字
+const CN_NUMERALS = { 零: '0', 〇: '0', 一: '1', 二: '2', 两: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9' };
+const NUM_PATTERN = '(?:\\d+(?:\\.\\d+)?|[零〇一二两三四五六七八九十]+)';
+
+function normalizeNumerals(text) {
+  return String(text || '')
+    .replace(/([一二三四五六七八九])?十([一二三四五六七八九])?/g, (match, tens, ones) => {
+      const t = tens ? Number(CN_NUMERALS[tens]) : 1;
+      const o = ones ? Number(CN_NUMERALS[ones]) : 0;
+      return String(t * 10 + o);
+    })
+    .replace(/[零〇一二两三四五六七八九]/g, (ch) => CN_NUMERALS[ch]);
+}
+
+// 从发言里抽出「可核对的具体事实」（数字 / 日期 / 时间 / 金额），用于发言后的规则校验
+function extractFactClaims(text) {
+  const source = String(text || '');
+  const patterns = [
+    new RegExp(`${NUM_PATTERN}\\s*年\\s*${NUM_PATTERN}\\s*月(\\s*${NUM_PATTERN}\\s*[日号])?`, 'g'), // 2026年9月30日
+    new RegExp(`${NUM_PATTERN}\\s*月\\s*${NUM_PATTERN}\\s*[日号]`, 'g'),                            // 9月30日
+    new RegExp(`${NUM_PATTERN}\\s*点(\\s*${NUM_PATTERN}\\s*分)?`, 'g'),                             // 三点 / 3点20分
+    /\d{1,2}\s*:\s*\d{2}/g,                                                                        // 15:30
+    new RegExp(`${NUM_PATTERN}\\s*(折|元|块|岁|次|天|周|个月|年|分钟|小时|度|%)`, 'g')              // 199元 / 八折
+  ];
+  const found = new Set();
+  patterns.forEach((re) => {
+    const matches = source.match(re) || [];
+    matches.forEach((match) => {
+      const claim = normalizeNumerals(match).replace(/\s+/g, '');
+      // 「一点」多半是「有一点累」这类虚指，不是时刻，别当成事实去核对
+      if (claim === '1点') return;
+      found.add(claim);
+    });
+  });
+  return Array.from(found);
+}
+
+// 证据层：CIDE 的 RAG 落地（对应详细设计 4.6 DMN 的「自传体记忆检索器」）
+//   buildCards      把检索到的真实片段编成带编号的素材卡
+//   buildInstruction 生成注入提示词的素材清单 + 纪律
+//   validate        发言后核对：引用的编号是否存在、具体数字能否在素材里找到出处
+class EvidenceLayer {
+  constructor(options = {}) {
+    this.enabled = options.enabled !== false;
+    this.maxCards = readNumber(options.maxCards, 8);
+    // 观察期默认只记日志不拦截；置 true 后校验不过的发言直接丢弃
+    this.enforce = options.enforce === true;
+  }
+
+  buildCards(items = []) {
+    return (Array.isArray(items) ? items : [])
+      .filter((item) => item && typeof item.text === 'string' && item.text.trim())
+      .slice(0, this.maxCards)
+      .map((item, index) => ({
+        id: `E${index + 1}`,
+        source: item.source || '素材',
+        time: item.time || '',
+        text: item.text.trim().slice(0, 500)
+      }));
+  }
+
+  // 素材为空时也要明说「本轮无素材」，避免模型把「没有」当成「随便说」
+  buildInstruction(cards = []) {
+    if (!this.enabled) {
+      return '';
+    }
+    const list = cards.length > 0
+      ? cards
+          .map((card) => `${card.id}${card.time ? `（${card.time}）` : ''}［${card.source}］${card.text}`)
+          .join('\n')
+      : '（本轮没有检索到任何可用素材：没有可核对的历史对话、归档或记忆）';
+    return `\n${EVIDENCE_RULES}\n【可用素材】\n${list}\n`;
+  }
+
+  // 规则校验：正文里的具体事实是否都能在素材里找到出处
+  validate(text, cards = []) {
+    const supported = normalizeNumerals(cards.map((card) => card.text).join('\n')).replace(/\s+/g, '');
+    const claims = extractFactClaims(text);
+    const unsupported = claims.filter((claim) => !supported.includes(claim));
+    return {
+      ok: cards.length > 0 && unsupported.length === 0,
+      claims,
+      unsupported
+    };
+  }
+}
+
+// 情绪对开口意愿的轻调制：消沉、疲惫时更不想说话，高兴、兴奋时更想说
+const EMOTION_SPEAK_MODIFIER = {
+  happy: 0.05,
+  excited: 0.05,
+  sad: -0.12,
+  tired: -0.12,
+  angry: -0.06,
+  anxious: -0.06,
+  calm: 0
+};
+
+// 全局工作空间（简化版）：容量有限的工作记忆缓冲
+class GlobalWorkspace {
+  constructor(capacity = 20) {
+    this.capacity = Math.max(1, Number(capacity) || 20);
+    this.items = [];
+  }
+
+  // 添加内容；超出容量时淘汰重要性最低（并列则最旧）的条目
+  add(content, { importance = 0.5, source = 'dialogue' } = {}) {
+    const text = typeof content === 'string' ? content.trim() : '';
+    if (!text) {
+      return;
+    }
+
+    this.items.push({
+      content: text.slice(0, 500),
+      importance: this.clamp01(importance),
+      source,
+      timestamp: Date.now()
+    });
+
+    this.evict();
+  }
+
+  // 淘汰：按重要性降序保留容量内的条目
+  evict() {
+    if (this.items.length <= this.capacity) {
+      return;
+    }
+    this.items.sort((a, b) => {
+      if (b.importance !== a.importance) {
+        return b.importance - a.importance;
+      }
+      return b.timestamp - a.timestamp;
+    });
+    this.items = this.items.slice(0, this.capacity);
+  }
+
+  // 衰减：所有条目重要性下调，低于门槛的条目被淘汰
+  decay(rate = 0.1, threshold = 0.1) {
+    this.items = this.items
+      .map(item => ({ ...item, importance: Math.max(0, item.importance - rate) }))
+      .filter(item => item.importance >= threshold);
+  }
+
+  // 输出按重要性排序的工作记忆文本
+  context() {
+    return [...this.items]
+      .sort((a, b) => b.importance - a.importance)
+      .map(item => `- ${item.content}`)
+      .join('\n');
+  }
+
+  clear() {
+    this.items = [];
+  }
+
+  clamp01(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+      return 0;
+    }
+    return Math.min(1, Math.max(0, num));
+  }
+}
+
+// 元认知监控（简化版）：依据置信度与轮次决定是否继续思考
+class MetaCognition {
+  constructor({ confidenceThreshold = 0.75, minRounds = 1, maxRounds = 3 } = {}) {
+    this.confidenceThreshold = Number(confidenceThreshold) || 0.75;
+    this.minRounds = Math.max(1, Number(minRounds) || 1);
+    this.maxRounds = Math.max(this.minRounds, Number(maxRounds) || 3);
+  }
+
+  // 返回 true 继续下一轮，false 停止
+  shouldContinue({ round, confidence, previousConfidence, modelContinue }) {
+    if (round < this.minRounds) {
+      return true;
+    }
+    if (round >= this.maxRounds) {
+      return false;
+    }
+    if (confidence >= this.confidenceThreshold) {
+      return false;
+    }
+    // 收敛停滞：本轮相对上轮置信度几乎无提升
+    if (
+      typeof previousConfidence === 'number' &&
+      Math.abs(confidence - previousConfidence) < 0.02
+    ) {
+      return false;
+    }
+    // 采纳模型自评的停止意愿
+    if (modelContinue === false) {
+      return false;
+    }
+    return true;
+  }
+}
+
+// 自主发言驱动力：融合方案的「驱动状态向量 D」+ CIDE 的觉醒 / 元认知 / Φ 门控
+//   E 表达欲：常驻供能，开口消耗、被搭理回血、久无人理缓慢回升
+//   A 情绪唤醒度、S 社会动机：随反馈与时间变化
+//   门控：发言评分过阈值 + Φ 价值过闸 + 不在冷却期 + 用户不是刚说完话
+class ProactiveDrive {
+  constructor(options = {}) {
+    this.expression = 0.5;        // 表达欲 E（0~1，初值取融合方案的推荐值）
+    this.arousal = 0.5;           // 情绪唤醒度
+    this.social = 0.5;            // 社会动机（期待回应 + 好奇）
+    this.ignoredStreak = 0;       // 连续「说了没人接」的次数，用来收敛
+    this.spokeAt = 0;             // 上一次主动开口的时间
+    this.pendingFeedback = false; // 上一次开口还没等到用户反应
+    this.updatedAt = Date.now();
+    this.mindset = '';            // 由 API 自己总结出的「人类主动发言思维」
+
+    const cfg = options.config || {};
+    this.threshold = readNumber(cfg.threshold, 0.72);                   // 发言触发阈值
+    this.continueThreshold = readNumber(cfg.continueThreshold, 0.65);   // 续说时略放宽
+    this.minIdleMs = readNumber(cfg.minIdleMs, 3 * 60 * 1000);          // 用户刚说完多久内不插嘴
+    this.cooldownMs = readNumber(cfg.cooldownMs, 3 * 60 * 1000);        // 开口后的冷却
+    this.continueCooldownMs = readNumber(cfg.continueCooldownMs, 60 * 1000);
+    this.speechCost = readNumber(cfg.speechCost, 0.3);                  // 单次开口的表达欲消耗
+    this.recoverPerMinute = readNumber(cfg.recoverPerMinute, 0.004);    // 表达欲自然回升（≈0.24/小时）
+    this.ignorePenalty = readNumber(cfg.ignorePenalty, 0.12);           // 每被冷落一次扣多少分
+    this.valueThreshold = readNumber(cfg.valueThreshold, 0.35);         // Φ 价值门控
+  }
+
+  // 随时间自然演化：安静久了表达欲回升，唤醒度回归基线
+  elapse(now = Date.now()) {
+    const minutes = (now - this.updatedAt) / 60000;
+    if (!(minutes > 0)) return;
+    this.updatedAt = now;
+    this.expression = clamp01(this.expression + this.recoverPerMinute * minutes);
+    this.arousal = clamp01(this.arousal + (0.5 - this.arousal) * Math.min(1, minutes / 60));
+    this.social = clamp01(this.social + 0.003 * minutes);
+  }
+
+  // 用户说话了：有人搭理，表达欲回血，「被冷落」的账一笔勾销
+  noteUserMessage(sentiment = 'neutral') {
+    this.elapse();
+    this.pendingFeedback = false;
+    this.ignoredStreak = 0;
+    if (sentiment === 'negative') {
+      this.expression = clamp01(this.expression - 0.15);
+      this.social = clamp01(this.social - 0.15);
+      return;
+    }
+    this.expression = clamp01(this.expression + 0.25);
+    this.social = clamp01(this.social + 0.2);
+    if (sentiment === 'positive') {
+      this.arousal = clamp01(this.arousal + 0.15);
+    }
+  }
+
+  // 刚刚主动开了口：上一句还没人接就算一次冷落；再按篇幅扣表达欲、进入冷却
+  noteSpoke({ sentences = 3 } = {}) {
+    this.elapse();
+    if (this.pendingFeedback) {
+      this.ignoredStreak = Math.min(3, this.ignoredStreak + 1);
+      this.expression = clamp01(this.expression - 0.1);
+      this.social = clamp01(this.social - 0.1);
+    }
+    const cost = this.speechCost + Math.min(0.15, Math.max(0, sentences - 2) * 0.05);
+    this.expression = clamp01(this.expression - cost);
+    this.spokeAt = Date.now();
+    this.pendingFeedback = true;
+  }
+
+  // 记下 API 自己总结的「人类主动发言思维」，下轮思考再喂回去
+  rememberMindset(text) {
+    const value = typeof text === 'string' ? text.trim() : '';
+    if (value) this.mindset = value.slice(0, 500);
+  }
+
+  // 发言评分 = 表达欲 E + Φ 价值 + 情绪唤醒度 + 社会动机 + 冷却期状态 ± 情绪 − 打扰惩罚
+  evaluate({ idleMs = Infinity, emotion = 'calm', workspaceValue = 0, continuing = false } = {}) {
+    const now = Date.now();
+    this.elapse(now);
+
+    const window = continuing ? this.continueCooldownMs : this.cooldownMs;
+    const elapsed = this.spokeAt === 0 ? Infinity : now - this.spokeAt;
+    const cooldownState = this.spokeAt === 0 ? 1 : clamp01(elapsed / Math.max(1, window));
+
+    // 「被冷落」不是永久记账：隔得久了人会自己把这口气放下，慢慢又愿意试一次
+    const forgotten = elapsed > 12 * 3600 * 1000
+      ? 3
+      : elapsed > 5 * 3600 * 1000
+        ? 2
+        : elapsed > 2 * 3600 * 1000
+          ? 1
+          : 0;
+    const ignoredStreak = Math.max(0, this.ignoredStreak - forgotten);
+
+    // —— 软扣分：所有原本的硬拦截条件现在只折合成负分，不再挡门 —— 🌀
+    const penalty = this.ignorePenalty * ignoredStreak;            // 被冷落越多越不想说（线性）
+    // 用户刚说完的"别插嘴"约束：按 idleMs 离 minIdleMs 的距离线性衰减（0→1），只做提醒不硬拦
+    const idleFade = idleMs === Infinity ? 1 : clamp01((idleMs - this.minIdleMs) / Math.max(1, this.minIdleMs));
+    // Φ 价值不足的额外提醒（基础分已经有 0.2*workspaceValue，这里再按差距补扣）
+    const valuePenalty = workspaceValue < this.valueThreshold
+      ? 0.05 * (1 - workspaceValue)
+      : 0;
+    // 冷却没过的双重提醒（基础分已经有 0.1*cooldownState，这里再补扣）
+    const extraCooldownPenalty = cooldownState < 1 ? 0.03 * (1 - cooldownState) : 0;
+
+    const mood = EMOTION_SPEAK_MODIFIER[emotion] || 0;
+
+    const score = clamp01(
+      0.4 * this.expression +
+      0.2 * clamp01(workspaceValue) +
+      0.15 * this.arousal +
+      0.15 * this.social +
+      0.1 * cooldownState * idleFade +   // 冷却状态 × 用户刚说完的衰减
+      mood -
+      penalty -
+      valuePenalty -
+      extraCooldownPenalty
+    );
+
+    const threshold = continuing ? this.continueThreshold : this.threshold;
+
+    // —— 所有"硬拦"条件变成"软提醒"：打日志但不挡门 —— 🌀
+    // narrator 层看 score 高低来调节放行概率，CIDE 只给倾向分和日志
+    const warnings = [];
+    if (idleMs < this.minIdleMs) {
+      warnings.push(`距用户上一条消息才 ${Math.max(1, Math.round(idleMs / 60000))} 分钟，CIDE 倾向再等等（但 narrator 可放行）`);
+    }
+    if (cooldownState < 1) {
+      warnings.push(`刚开过口，冷却还剩 ${Math.ceil((window - elapsed) / 1000)} 秒`);
+    }
+    if (ignoredStreak >= 3) {
+      warnings.push(`接连 ${ignoredStreak} 次主动开口都没被接住，意愿已被压低`);
+    }
+    if (workspaceValue < this.valueThreshold) {
+      warnings.push('工作记忆里没有特别值得说的新内容');
+    }
+    if (score < threshold) {
+      warnings.push(`发言意愿 ${score.toFixed(2)} 未过阈值 ${threshold}`);
+    }
+
+    return {
+      // 弱限制：不再让 CIDE 硬挡 narrator；shouldSpeak 始终 true（或 score 极低才给 false 作为可选提醒）
+      // narrator 层最终根据 score 高低决定要不要烧额度
+      shouldSpeak: score >= 0.3,  // 极低才 false，当纯提醒信号用
+      score,
+      threshold,
+      warnings,          // 取代旧的 blocks，纯日志展示用
+      // 保留 breakdown 给 narrator / status API 用
+      breakdown: {
+        expression: this.expression,
+        arousal: this.arousal,
+        social: this.social,
+        workspaceValue: clamp01(workspaceValue),
+        cooldownState,
+        idleFade,
+        penalty,
+        valuePenalty,
+        extraCooldownPenalty,
+        ignoredStreak
+      }
+    };
+  }
+}
+
+class CIDEEngine {
+  constructor(options = {}) {
+    this.unifiedAPI = options.unifiedAPI || new UnifiedAPI();
+    // 用户自带的自定义 API：内部思考也优先走用户自己的 API
+    this.userApiClient = new UserApiClient();
+    this.workspaces = new Map();
+    // 每个会话一份「自主发言驱动力」，独立于 CIDE_ENABLED：正式回复可以不开 CIDE，
+    // 但自主发言通道始终需要它来判断「这会儿到底该不该开口」
+    this.drives = new Map();
+
+    const env = process.env;
+    this.config = {
+      enabled: env.CIDE_ENABLED === 'true',
+      maxRounds: Number(env.CIDE_MAX_ROUNDS) || 3,
+      confidenceThreshold: Number(env.CIDE_CONFIDENCE_THRESHOLD) || 0.75,
+      workspaceCapacity: Number(env.CIDE_WORKSPACE_CAPACITY) || 20,
+      decayRate: Number(env.CIDE_DECAY_RATE) || 0.02
+    };
+
+    this.driveConfig = {
+      threshold: readNumber(env.PROACTIVE_SPEECH_THRESHOLD, 0.72),
+      continueThreshold: readNumber(env.PROACTIVE_SPEECH_CONTINUE_THRESHOLD, 0.65),
+      minIdleMs: readNumber(env.PROACTIVE_SPEECH_MIN_IDLE_MS, 3 * 60 * 1000),
+      cooldownMs: readNumber(env.PROACTIVE_SPEECH_COOLDOWN_MS, 3 * 60 * 1000),
+      continueCooldownMs: readNumber(env.PROACTIVE_SPEECH_CONTINUE_COOLDOWN_MS, 60 * 1000),
+      speechCost: readNumber(env.PROACTIVE_SPEECH_COST, 0.3),
+      recoverPerMinute: readNumber(env.PROACTIVE_SPEECH_RECOVER_PER_MIN, 0.004),
+      ignorePenalty: readNumber(env.PROACTIVE_SPEECH_IGNORE_PENALTY, 0.12),
+      valueThreshold: readNumber(env.PROACTIVE_SPEECH_VALUE_THRESHOLD, 0.35)
+    };
+
+    this.metaCognition = new MetaCognition({
+      confidenceThreshold: this.config.confidenceThreshold,
+      maxRounds: this.config.maxRounds
+    });
+
+    // RAG 证据层：自主发言前先检索素材、发言后做溯源与事实核对（防幻觉）
+    this.evidence = new EvidenceLayer({
+      enabled: env.PROACTIVE_SPEECH_RAG_ENABLED !== 'false',
+      maxCards: readNumber(env.PROACTIVE_SPEECH_RAG_MAX_CARDS, 8),
+      enforce: env.PROACTIVE_SPEECH_RAG_ENFORCE === 'true'
+    });
+  }
+
+  // 素材卡 → 注入提示词的【可用素材】+ 素材纪律（未开启 RAG 时返回空串）
+  buildEvidenceInstruction(cards = []) {
+    return this.evidence ? this.evidence.buildInstruction(cards) : '';
+  }
+
+  // 发言后校验：能不能对上素材。enforce 为 false 时只回报结果，由调用方决定是否丢弃
+  validateSpeech(text, cards = []) {
+    if (!this.evidence || !this.evidence.enabled) {
+      return { enabled: false, ok: true, claims: [], unsupported: [] };
+    }
+    const result = this.evidence.validate(text, cards);
+    return { enabled: true, enforce: this.evidence.enforce, ...result };
+  }
+
+  isEnabled() {
+    return this.config.enabled === true;
+  }
+
+  getWorkspace(sessionId) {
+    const key = sessionId || '__default__';
+    if (!this.workspaces.has(key)) {
+      this.workspaces.set(key, new GlobalWorkspace(this.config.workspaceCapacity));
+    }
+    return this.workspaces.get(key);
+  }
+
+  clearWorkspace(sessionId) {
+    if (sessionId) {
+      this.workspaces.delete(sessionId);
+    } else {
+      this.workspaces.clear();
+    }
+  }
+
+  // 把一条对话写入全局工作空间
+  recordContext(sessionId, content, importance = 0.5) {
+    this.getWorkspace(sessionId).add(content, { importance, source: 'dialogue' });
+  }
+
+  // 取该会话的自主发言驱动力
+  getDrive(sessionId) {
+    const key = sessionId || '__default__';
+    if (!this.drives.has(key)) {
+      this.drives.set(key, new ProactiveDrive({ config: this.driveConfig }));
+    }
+    return this.drives.get(key);
+  }
+
+  // 用户发来消息：给驱动力回血（自主发言调度在登记活跃时间时调用）
+  noteUserMessage(sessionId) {
+    this.getDrive(sessionId).noteUserMessage();
+  }
+
+  // 刚完成一次主动发言：扣表达欲、进冷却、记「说了有没有人接」
+  noteProactiveSpeech(sessionId, meta = {}) {
+    this.getDrive(sessionId).noteSpoke(meta);
+  }
+
+  // Φ 价值门控（近似）：工作空间里有多少「分量足、还没被讲过」的内容
+  workspaceValue(sessionId) {
+    const items = this.getWorkspace(sessionId).items;
+    if (items.length === 0) {
+      return 0;
+    }
+    const avgImportance = items.reduce((sum, item) => sum + item.importance, 0) / items.length;
+    const richness = Math.min(1, items.length / 12);
+    return clamp01(0.6 * avgImportance + 0.4 * richness);
+  }
+
+  // 门控：这会儿到底该不该主动开口
+  evaluateProactiveSpeech(sessionId, context = {}) {
+    return this.getDrive(sessionId).evaluate({
+      idleMs: typeof context.idleMs === 'number' ? context.idleMs : Infinity,
+      emotion: context.emotion || 'calm',
+      continuing: !!context.continuing,
+      workspaceValue: this.workspaceValue(sessionId)
+    });
+  }
+
+  // 开口前的自问清单：提醒模型按人类的主动发言思维过一遍再开口
+  buildProactiveMindsetReminder() {
+    return `\n【开口前先自问】这事有没有由头？这句话有没有新东西？是不是刚说过？对方此刻接得住吗？四问都过了再开口，任何一问不过就别硬说。\n`;
+  }
+
+  // 循环推理回路：多轮自我思考，返回用于引导正式回复的「思考结论」
+  // mode='reply' 常规回复前的思考；mode='proactive' 无外部输入时的自主开口判断（额外给出 urge 与 mindset）
+  async deliberate({ sessionId, systemPrompt = '', userInput = '', emotion = 'calm', relationStage = 'STRANGER', userApiConfig = null, mode = 'reply' }) {
+    const workspace = this.getWorkspace(sessionId);
+    workspace.decay(this.config.decayRate);
+
+    const drive = this.getDrive(sessionId);
+    const trace = [];
+    let previousConfidence = null;
+    let strategy = '';
+    let confidence = 0;
+    let urge = null;
+    let mindset = '';
+
+    for (let round = 1; round <= this.config.maxRounds; round++) {
+      const messages = this.buildDeliberationMessages({
+        systemPrompt,
+        userInput,
+        emotion,
+        relationStage,
+        workspaceContext: workspace.context(),
+        trace,
+        mode,
+        mindset: drive.mindset
+      });
+
+      let verdict;
+      try {
+        let content = '';
+        // 内部思考强制开思考模式：这条链路上的每一轮都必须先想再答，不允许关掉
+        // （thinking 字段只有 DeepSeek 认，api.js / userApi.js 会按通道自行放行或忽略）
+        if (userApiConfig && userApiConfig.enabled && userApiConfig.apiUrl) {
+          // 用户启用了自定义API，内部思考也走该用户的API
+          content = await this.userApiClient.callApi(
+            userApiConfig,
+            messages.filter((msg) => msg.role !== 'system'),
+            messages.find((msg) => msg.role === 'system')?.content || '',
+            { thinking: 'enabled' }
+          );
+        } else {
+          const result = await this.unifiedAPI.callAPI(messages, null, { thinking: 'enabled' });
+          content = result?.choices?.[0]?.message?.content || '';
+        }
+        verdict = parseVerdict(content);
+      } catch (error) {
+        console.error(`[CIDE] 第${round}轮思考失败: ${error.message}`);
+        break;
+      }
+
+      if (!verdict) {
+        break;
+      }
+
+      const thought = typeof verdict.thought === 'string' ? verdict.thought.trim() : '';
+      confidence = Number(verdict.confidence);
+      confidence = Number.isFinite(confidence) ? Math.min(1, Math.max(0, confidence)) : 0;
+      if (thought) {
+        strategy = thought;
+        workspace.add(thought, { importance: confidence, source: 'deliberation' });
+      }
+
+      // 自主发言模式：模型自评「此刻想开口的意愿」，并由它自己总结人类主动发言思维
+      if (mode === 'proactive') {
+        const reportedUrge = Number(verdict.urge);
+        if (Number.isFinite(reportedUrge)) {
+          urge = Math.min(1, Math.max(0, reportedUrge));
+        }
+        const reportedMindset = typeof verdict.mindset === 'string' ? verdict.mindset.trim() : '';
+        if (reportedMindset) {
+          mindset = reportedMindset;
+        }
+      }
+
+      trace.push({
+        round,
+        thought,
+        confidence,
+        continue: verdict.continue !== false
+      });
+
+      const shouldContinue = this.metaCognition.shouldContinue({
+        round,
+        confidence,
+        previousConfidence,
+        modelContinue: verdict.continue
+      });
+      if (!shouldContinue) {
+        break;
+      }
+      previousConfidence = confidence;
+    }
+
+    // 把 API 自己总结的「人类主动发言思维」存回驱动力，下一轮思考与开口都带上它
+    // （只存在驱动力里，不写进全局工作空间——否则会抬高 Φ 价值门控，反而更容易开口）
+    if (mode === 'proactive' && mindset) {
+      drive.rememberMindset(mindset);
+    }
+
+    return {
+      strategy,
+      confidence,
+      rounds: trace.length,
+      trace,
+      urge,
+      mindset
+    };
+  }
+
+  // 构造单轮思考请求：系统提示（角色设定 + 思考要求）+ 用户提示（上下文 + 已有思考）
+  buildDeliberationMessages({ systemPrompt, userInput, emotion, relationStage, workspaceContext, trace, mode = 'reply', mindset = '' }) {
+    const system = mode === 'proactive'
+      ? `你是情感陪伴角色的「内部思考引擎」，你的输出不会被用户看到。
+现在没有新消息，是角色自己在琢磨要不要主动开口——先掂量由头，再决定说还是不说。
+
+${PROACTIVE_SPEECH_MINDSET}
+
+只输出如下 JSON，不要任何多余文字：
+{
+  "thought": "本轮内心思考（现在有没有开口的由头、想说什么、为什么）",
+  "urge": 0.0到1.0之间的小数（此刻主动开口的意愿强度）,
+  "mindset": "你对人类主动发言思维的一句话总结（可复述，也可修正得更准）",
+  "confidence": 0.0到1.0之间的小数,
+  "continue": true 或 false
+}
+urge 通常低于 0.6 时倾向沉默，但如果你觉得这次确实有必要（有明确由头、有新东西可说），也可以开口——urge 只是参考，不是硬命令。`
+      : `你是情感陪伴角色的「内部思考引擎」，你的输出不会被用户看到。
+请基于角色设定，就该用户当下的言语，进行一段简短的内心思考：判断用户的情绪与意图，并决定这一轮该如何回应。
+只输出如下 JSON，不要任何多余文字：
+{
+  "thought": "本轮内心思考（如何回应该用户，注意情绪与关系阶段）",
+  "confidence": 0.0到1.0之间的小数,
+  "continue": true 或 false
+}
+confidence 表示你认为思考是否已经充分、可以直接生成回复；continue 表示是否需要再思考一轮。`;
+
+    const parts = [];
+    if (systemPrompt) {
+      parts.push(`【角色设定】\n${systemPrompt}`);
+    }
+    if (workspaceContext) {
+      parts.push(`【工作记忆】\n${workspaceContext}`);
+    }
+    parts.push(`【当前情绪】${emotion}　【关系阶段】${relationStage}`);
+    parts.push(
+      mode === 'proactive'
+        ? `【用户说】${userInput || '（用户暂无输入，是角色自己想事情）'}`
+        : `【用户说】${userInput || '（用户暂无输入）'}`
+    );
+    if (mode === 'proactive' && mindset) {
+      parts.push(`【你此前总结的主动发言思维】\n${mindset}\n请在此基础上继续收敛，别重复已经想过的话头。`);
+    }
+    if (trace && trace.length > 0) {
+      const previous = trace
+        .map(item => `第${item.round}轮思考：${item.thought}（置信度 ${item.confidence}）`)
+        .join('\n');
+      parts.push(`【你此前的思考】\n${previous}\n请在此基础上进一步收敛，若已充分则降低继续意愿。`);
+    }
+
+    return [
+      { role: 'system', content: system },
+      { role: 'user', content: parts.join('\n\n') }
+    ];
+  }
+
+  // 把思考结论转成注入正式回复系统提示词的片段
+  buildInstruction(strategy) {
+    if (!strategy) {
+      return '';
+    }
+    return `\n【内心思考（仅供你参考，不要直接说出）】\n${strategy}\n`;
+  }
+}
+
+module.exports = { CIDEEngine, GlobalWorkspace, MetaCognition, ProactiveDrive, EvidenceLayer };

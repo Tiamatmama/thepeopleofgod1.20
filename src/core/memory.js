@@ -1,0 +1,973 @@
+const fs = require('fs');
+const path = require('path');
+const OptimizedStorage = require('../storage/optimizedStorage');
+const MemoryVectorStore = require('../learning/memoryVectorStore');
+
+// 滚动版归档摘要的固定前缀：只认这个前缀，历史上老格式的【早期对话摘要】不会被改动
+const ARCHIVE_SUMMARY_PREFIX = '【早期对话摘要·滚动】';
+
+// 话题聚类：把「同一件事的一系列相关记忆」串成一条线，召回时成组带出，
+// 避免「相关事件只捞到零散一两条、上下文拼不完整」
+const TOPIC_WINDOW_DAYS = 14;               // 只跟近 14 天的记忆比，太久远的不归为同一话题
+const TOPIC_SIM_THRESHOLD = 0.26;           // 字面片段重合度达到这个比例才继承同一话题
+const TOPIC_CONTINUITY_MS = 10 * 60 * 1000; // 10 分钟内的连续对话默认同话题（承接上文，别把长聊硬粘成一坨）
+const TOPIC_EXPAND_MAX_PER_TOPIC = 2;       // 每个话题最多额外补几条兄弟记忆
+const TOPIC_EXPAND_MAX_TOTAL = 3;           // 一次召回最多额外补几条（不让提示词膨胀）
+
+// 关键词兜底用：这些是虚词/泛指时间词，单独出现不足以定义「同一件事」，
+// 避免「都提到明天/下周」这类泛用片段把两件不相干的事强行并成一个话题
+const TOPIC_STOP_BIGRAMS = new Set([
+  '明天', '今天', '昨天', '后天', '每天', '一天', '这周', '下周', '上周', '周末',
+  '上午', '下午', '晚上', '早上', '中午', '现在', '以后', '之前', '时候',
+  '一个', '一下', '一些', '什么', '怎么', '可以', '需要', '应该', '记得', '觉得',
+  '因为', '所以', '但是', '如果', '还是', '就是', '不能', '一起', '已经',
+  '我们', '你们', '他们', '这个', '那个', '我的', '你的', '他的', '然后',
+  '而且', '还有', '没有', '不是', '知道', '想要', '打算', '准备'
+]);
+
+// 关键词兜底再排除一层：只要片段里含虚词字符（如「要去」「点要」），就不算实词关键词，
+// 避免靠一个「要/去/的」之类的字把两件不相干的事粘到一起
+const TOPIC_STOP_CHARS = new Set(
+  '的了是在和我你他她它们这那有要就都也很把被给对到吗呢吧啊呀哦嗯着过得地还又再只才让使从向为去来'.split('')
+);
+
+// 只给控制台看的：key 形如 qq_2370335741__role / user_1779..._llzppii4w__role，
+// 只留渠道前缀和末尾 4 位，别让截图把完整账号串露出去 😶
+function maskKey(k) {
+  return String(k).replace(/^(qq|bili|user)_(.+?)(__(role|ai))?$/i, (m, ch, id, tail) => {
+    const t = tail || '';
+    return id.length <= 4 ? `${ch}_****${t}` : `${ch}_****${id.slice(-4)}${t}`;
+  });
+}
+
+class MemoryModule {
+  constructor() {
+    this.userMemories = {};
+    
+    this.SUMMARY_EVENT_THRESHOLD = 20;
+    this.SUMMARY_TIME_THRESHOLD = 3600000;
+    
+    this.optimizedStorage = new OptimizedStorage(
+      path.join(__dirname, '../../data/memory_cache'),
+      { maxMemoryItems: 100, maxDiskItems: 5000, compressData: true }
+    );
+
+    // 🧠 记忆的向量索引（Qdrant）。本地 JSON 才是真相源，向量只是 best-effort 双写，
+    // 实例化失败/云端不通都不影响记忆主流程
+    try {
+      this.vectorStore = new MemoryVectorStore();
+    } catch (error) {
+      console.warn('[Memory] 向量存储初始化失败，长期记忆只用本地字面召回:', error.message);
+      this.vectorStore = null;
+    }
+    
+    this.storagePath = path.join(__dirname, '../../data');
+    
+    this.ensureStorageDir();
+    
+    this.loadAllUserMemories();
+  }
+  
+  ensureStorageDir() {
+    if (!fs.existsSync(this.storagePath)) {
+      fs.mkdirSync(this.storagePath, { recursive: true });
+    }
+    
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+    if (!fs.existsSync(userMemDir)) {
+      fs.mkdirSync(userMemDir, { recursive: true });
+    }
+  }
+  
+  // 记忆分区键：把裸 userId 规范成「用户 + 记忆分区」的档名
+  //  - role：角色态记忆（扮演角色期间产生的记忆），默认
+  //  - ai  ：AI 态记忆（元层面交互：查代码/跑脚本/系统自检等）
+  // 已带分档后缀的键原样返回（幂等）；角色态只读 role 档，AI 态由上层合并读取两档
+  normalizeScopeKey(userId, scope = 'role') {
+    const base = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
+    if (/__(?:role|ai)$/.test(base)) return base;
+    return `${base}__${scope === 'ai' ? 'ai' : 'role'}`;
+  }
+
+  // 称呼表：角色对用户这个人的认知——她把用户叫什么、用户把她叫什么。
+  // 由模型在对话里用 record_address 工具认定后落在这里，之后每轮当既定事实注入。
+  // 原先只靠提示词里一条软约束 + 最近几条历史，历史一被截断或换个会话就漂
+  normalizeAddress(raw) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    return {
+      roleCallsUser: typeof source.roleCallsUser === 'string' ? source.roleCallsUser.trim() : '',
+      userCallsRole: typeof source.userCallsRole === 'string' ? source.userCallsRole.trim() : '',
+      updatedAt: Number(source.updatedAt) || 0
+    };
+  }
+
+  getAddress(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    return this.normalizeAddress(userStore.address);
+  }
+
+  // 默认只覆盖传进来且非空的那一侧（模型这轮可能只报了「他对她的称呼」）；
+  // replace:true 时按面板提交的内容整份覆写，允许把某一侧清空
+  setAddress(userId = 'default', patch = {}, { replace = false } = {}) {
+    const userStore = this.getUserMemoryStore(userId);
+    const current = this.normalizeAddress(userStore.address);
+    const pick = (value, fallback) => {
+      if (typeof value !== 'string') return replace ? '' : fallback;
+      const trimmed = value.trim();
+      if (trimmed) return trimmed;
+      return replace ? '' : fallback;
+    };
+
+    const next = {
+      roleCallsUser: pick(patch.roleCallsUser, current.roleCallsUser),
+      userCallsRole: pick(patch.userCallsRole, current.userCallsRole),
+      updatedAt: Date.now()
+    };
+
+    if (next.roleCallsUser === current.roleCallsUser && next.userCallsRole === current.userCallsRole) {
+      return current;
+    }
+
+    userStore.address = next;
+    this.saveUserMemories(userId);
+    console.log(`[Memory] 用户 ${this.normalizeScopeKey(userId)} 的称呼已更新：她叫他「${next.roleCallsUser || '—'}」/ 他叫她「${next.userCallsRole || '—'}」`);
+    return next;
+  }
+
+  // 存量迁移：把早期没有分区后缀的 xxx.json 改名成 xxx__role.json（全部归为角色态）。
+  // 幂等，失败只警告不阻断启动；.bak 备份与已分档的文件都跳过
+  migrateScopeFiles() {
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+    if (!fs.existsSync(userMemDir)) return;
+
+    let migrated = 0;
+    fs.readdirSync(userMemDir).forEach(file => {
+      if (!file.endsWith('.json') || file.includes('.bak')) return;
+      const name = file.slice(0, -'.json'.length);
+      if (name.includes('__')) return;
+      const from = path.join(userMemDir, file);
+      const to = path.join(userMemDir, `${name}__role.json`);
+      if (fs.existsSync(to)) return;
+      try {
+        fs.renameSync(from, to);
+        migrated++;
+      } catch (error) {
+        console.warn(`[Memory] 存量记忆迁移失败（保持原样）: ${file}`, error.message);
+      }
+    });
+    if (migrated > 0) {
+      console.log(`[Memory] 存量记忆已归入角色态分档：${migrated} 个文件 → *__role.json`);
+    }
+  }
+
+  createUserMemoryStore(userId) {
+    userId = this.normalizeScopeKey(userId);
+
+    if (!this.userMemories[userId]) {
+      this.userMemories[userId] = {
+        memories: [],
+        relationshipScore: 0,
+        emotionHistory: [],
+        summaryMemory: [],
+        lastSummaryTime: Date.now(),
+        eventsSinceLastSummary: 0,
+        address: this.normalizeAddress(null),
+        initialized: false
+      };
+    }
+    
+    return this.userMemories[userId];
+  }
+  
+  getUserMemoryStore(userId) {
+    userId = this.normalizeScopeKey(userId);
+
+    return this.userMemories[userId] || this.createUserMemoryStore(userId);
+  }
+  
+  saveUserMemories(userId) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+    
+    const data = {
+      memories: userStore.memories,
+      relationshipScore: userStore.relationshipScore,
+      summaryMemory: userStore.summaryMemory,
+      lastSummaryTime: userStore.lastSummaryTime,
+      eventsSinceLastSummary: userStore.eventsSinceLastSummary,
+      emotionHistory: userStore.emotionHistory,
+      address: this.normalizeAddress(userStore.address)
+    };
+    
+    const filePath = path.join(userMemDir, `${key}.json`);
+    try {
+      fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+      console.log(`[Memory] 用户 ${key} 的记忆已保存`);
+    } catch (error) {
+      console.error(`[Memory] 保存用户 ${key} 记忆失败:`, error);
+    }
+  }
+  
+  loadUserMemories(userId) {
+    const key = this.normalizeScopeKey(userId);
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+    const filePath = path.join(userMemDir, `${key}.json`);
+    
+    if (fs.existsSync(filePath)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        this.userMemories[key] = {
+          memories: data.memories || [],
+          relationshipScore: data.relationshipScore || 0,
+          emotionHistory: data.emotionHistory || [],
+          summaryMemory: data.summaryMemory || [],
+          lastSummaryTime: data.lastSummaryTime || Date.now(),
+          eventsSinceLastSummary: data.eventsSinceLastSummary || 0,
+          address: this.normalizeAddress(data.address),
+          initialized: true
+        };
+        console.log(`[Memory] 加载了用户 ${maskKey(key)} 的 ${this.userMemories[key].memories.length} 条记忆`);
+      } catch (error) {
+        console.error(`[Memory] 加载用户 ${maskKey(key)} 记忆失败:`, error);
+        this.createUserMemoryStore(key);
+      }
+    } else {
+      this.createUserMemoryStore(key);
+    }
+  }
+  
+  loadAllUserMemories() {
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+
+    // 先做一次存量归档：老的无后缀记忆全部落到角色态分档
+    this.migrateScopeFiles();
+    
+    if (fs.existsSync(userMemDir)) {
+      const files = fs.readdirSync(userMemDir);
+      files.forEach(file => {
+        if (file.endsWith('.json') && !file.includes('.bak')) {
+          const userId = file.replace('.json', '');
+          this.loadUserMemories(userId);
+        }
+      });
+    }
+    
+    const oldMemoriesFile = path.join(this.storagePath, 'memories.json');
+    if (fs.existsSync(oldMemoriesFile)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(oldMemoriesFile, 'utf8'));
+        const key = this.normalizeScopeKey('default');
+        this.userMemories[key] = {
+          memories: data.memories || [],
+          relationshipScore: data.relationshipScore || 0,
+          emotionHistory: [],
+          summaryMemory: data.summaryMemory || [],
+          lastSummaryTime: data.lastSummaryTime || Date.now(),
+          eventsSinceLastSummary: data.eventsSinceLastSummary || 0,
+          address: this.normalizeAddress(data.address),
+          initialized: true
+        };
+        console.log(`[Memory] 迁移了旧格式的 ${this.userMemories[key].memories.length} 条记忆`);
+      } catch (error) {
+        console.error('[Memory] 迁移旧记忆失败:', error);
+      }
+    }
+  }
+  
+  // 加载记忆从文件
+  loadMemories() {
+    try {
+      if (fs.existsSync(this.memoriesFile)) {
+        const data = JSON.parse(fs.readFileSync(this.memoriesFile, 'utf8'));
+        this.memories = data.memories || [];
+        this.relationshipScore = data.relationshipScore || 0;
+        this.summaryMemory = data.summaryMemory || [];
+        this.lastSummaryTime = data.lastSummaryTime || Date.now();
+        this.eventsSinceLastSummary = data.eventsSinceLastSummary || 0;
+        console.log(`加载了${this.memories.length}条记忆`);
+      }
+    } catch (error) {
+      console.error('加载记忆失败:', error);
+    }
+  }
+
+  // 写入一条长期记忆：data 存用户的原话（缺失时退回语义场景摘要），供后续召回注入提示词
+  // userId 可带分区后缀（xxx__ai）；不带的按角色态处理——落库、向量、好感度、摘要都跟同一个键走
+  storeMemory(processedInput, userId = 'default', rawText = '') {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const value = Number(processedInput?.value) || 0;
+    const text = (typeof rawText === 'string' && rawText.trim().length > 0)
+      ? rawText.trim()
+      : (typeof processedInput?.scene === 'string' ? processedInput.scene.trim() : '');
+
+    const memory = {
+      id: Date.now() + Math.random(),
+      type: 'text',
+      timestamp: Date.now(),
+      value,
+      data: text,
+      emotion: processedInput?.emotion || null,
+      created_at: new Date()
+    };
+
+    // 没有可记住的内容时不落库，避免留下只有 id 的空壳记忆
+    if (text.length > 0) {
+      // 给这条记忆打话题标识：与近 14 天的记忆做字面重合匹配，够像就归入同一话题，
+      // 否则开一个新话题（用自身 id 当话题号）。归档摘要这类系统生成的长文不参与聚类
+      if (!text.startsWith('【')) {
+        memory.topicId = this.assignTopicId(key, text, memory.id);
+      }
+      userStore.memories.push(memory);
+      if (userStore.memories.length > 1000) {
+        userStore.memories.shift();
+      }
+      // 🧠 本地落完后异步双写一份向量，不 await、不阻塞回复，云端挂了只警告
+      this.queueVectorUpsert(key, memory);
+    }
+    
+    this.updateRelationshipScore(value, memory.type, key);
+    
+    userStore.eventsSinceLastSummary++;
+    
+    if (this.shouldGenerateSummary(key)) {
+      this.generateSummaryMemory(key);
+    }
+    
+    this.saveUserMemories(key);
+    
+    return memory;
+  }
+
+  // 取当前滚动版归档摘要的正文（不含前缀），没有时返回空串
+  getArchiveSummary(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    for (let i = userStore.memories.length - 1; i >= 0; i--) {
+      const text = userStore.memories[i] && userStore.memories[i].data;
+      if (typeof text === 'string' && text.startsWith(ARCHIVE_SUMMARY_PREFIX)) {
+        return text.slice(ARCHIVE_SUMMARY_PREFIX.length).trim();
+      }
+    }
+    return '';
+  }
+
+  // 覆写当前滚动版归档摘要：这类摘要始终只留一条，原先没有才新建
+  // 老格式的【早期对话摘要】不匹配前缀，保持原样不动
+  upsertArchiveSummary(userId = 'default', summary = '') {
+    const body = typeof summary === 'string' ? summary.trim() : '';
+    if (body.length === 0) return null;
+
+    const userStore = this.getUserMemoryStore(userId);
+    const text = `${ARCHIVE_SUMMARY_PREFIX}${body}`;
+
+    for (let i = userStore.memories.length - 1; i >= 0; i--) {
+      const memory = userStore.memories[i];
+      if (memory && typeof memory.data === 'string' && memory.data.startsWith(ARCHIVE_SUMMARY_PREFIX)) {
+        memory.data = text;
+        memory.timestamp = Date.now();
+        memory.created_at = new Date();
+        this.saveUserMemories(userId);
+        return memory;
+      }
+    }
+
+    return this.storeMemory({ value: 0, scene: text }, userId, text);
+  }
+
+  shouldGenerateSummary(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    const timeSinceLastSummary = Date.now() - userStore.lastSummaryTime;
+    return userStore.eventsSinceLastSummary >= this.SUMMARY_EVENT_THRESHOLD || 
+           timeSinceLastSummary >= this.SUMMARY_TIME_THRESHOLD;
+  }
+
+  generateSummaryMemory(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    const timeRangeStart = userStore.lastSummaryTime;
+    const timeRangeEnd = Date.now();
+    
+    const recentMemories = userStore.memories.filter(
+      m => m.timestamp >= timeRangeStart && m.timestamp <= timeRangeEnd
+    );
+    
+    if (recentMemories.length === 0) return;
+    
+    const summary = this.createSummary(recentMemories, timeRangeStart, timeRangeEnd);
+    
+    userStore.summaryMemory.push(summary);
+    if (userStore.summaryMemory.length > 100) {
+      userStore.summaryMemory.shift();
+    }
+    
+    userStore.lastSummaryTime = Date.now();
+    userStore.eventsSinceLastSummary = 0;
+    
+    console.log(`[Memory] 用户 ${userId} 的总结性记忆已生成: ${summary.type}`);
+  }
+
+  // 创建总结
+  createSummary(memories, timeRangeStart, timeRangeEnd) {
+    const summary = {
+      type: this.determineSummaryType(memories),
+      content: '',
+      timeRangeStart,
+      timeRangeEnd,
+      keyEvents: this.extractKeyEvents(memories),
+      emotionTrend: this.calculateEmotionTrend(memories),
+      relationshipImpact: this.calculateRelationshipImpact(memories),
+      memoryCount: memories.length,
+      positiveRatio: this.calculatePositiveRatio(memories),
+      dominantInputType: this.findDominantInputType(memories)
+    };
+    
+    summary.content = this.generateSummaryText(summary);
+    
+    return summary;
+  }
+
+  // 确定总结类型
+  determineSummaryType(memories) {
+    const avgValue = memories.reduce((sum, m) => sum + m.value, 0) / memories.length;
+    const ratio = this.calculatePositiveRatio(memories);
+    
+    if (ratio > 0.8) return 'very_positive';
+    if (ratio > 0.6) return 'positive';
+    if (ratio > 0.4) return 'neutral';
+    if (ratio > 0.2) return 'negative';
+    return 'very_negative';
+  }
+
+  // 提取关键事件
+  extractKeyEvents(memories) {
+    const keyEvents = [];
+    const significantMemories = memories.filter(m => Math.abs(m.value) > 0.5);
+    
+    significantMemories.forEach(memory => {
+      keyEvents.push({
+        type: memory.type,
+        value: memory.value,
+        timestamp: memory.timestamp,
+        data: memory.data
+      });
+    });
+    
+    return keyEvents.slice(-10);
+  }
+
+  // 计算情绪趋势
+  calculateEmotionTrend(memories) {
+    if (memories.length < 2) return 'stable';
+    
+    const sortedMemories = [...memories].sort((a, b) => a.timestamp - b.timestamp);
+    const firstHalf = sortedMemories.slice(0, Math.floor(sortedMemories.length / 2));
+    const secondHalf = sortedMemories.slice(Math.floor(sortedMemories.length / 2));
+    
+    const firstAvg = firstHalf.reduce((sum, m) => sum + m.value, 0) / firstHalf.length;
+    const secondAvg = secondHalf.reduce((sum, m) => sum + m.value, 0) / secondHalf.length;
+    
+    const diff = secondAvg - firstAvg;
+    
+    if (diff > 0.3) return 'improving';
+    if (diff < -0.3) return 'declining';
+    return 'stable';
+  }
+
+  // 计算关系影响
+  calculateRelationshipImpact(memories) {
+    const avgValue = memories.reduce((sum, m) => sum + m.value, 0) / memories.length;
+    const count = memories.length;
+    
+    return avgValue * (count / this.SUMMARY_EVENT_THRESHOLD);
+  }
+
+  // 计算正向比例
+  calculatePositiveRatio(memories) {
+    if (memories.length === 0) return 0.5;
+    const positiveCount = memories.filter(m => m.value > 0).length;
+    return positiveCount / memories.length;
+  }
+
+  // 找出主要输入类型
+  findDominantInputType(memories) {
+    const typeCount = {};
+    memories.forEach(m => {
+      typeCount[m.type] = (typeCount[m.type] || 0) + 1;
+    });
+    
+    let maxType = 'text';
+    let maxCount = 0;
+    for (const [type, count] of Object.entries(typeCount)) {
+      if (count > maxCount) {
+        maxCount = count;
+        maxType = type;
+      }
+    }
+    return maxType;
+  }
+
+  // 生成总结文本
+  generateSummaryText(summary) {
+    const typeDescriptions = {
+      'very_positive': '非常愉快的互动',
+      'positive': '积极的互动',
+      'neutral': '平淡的互动',
+      'negative': '消极的互动',
+      'very_negative': '不愉快的互动'
+    };
+    
+    const trendDescriptions = {
+      'improving': '关系正在升温',
+      'declining': '关系有些疏远',
+      'stable': '关系保持稳定'
+    };
+    
+    let text = `在这段时间内，我们共进行了${summary.memoryCount}次互动。`;
+    text += `整体呈现${typeDescriptions[summary.type]}。`;
+    text += `${trendDescriptions[summary.emotionTrend]}。`;
+    text += `主要的互动方式是${summary.dominantInputType}。`;
+    
+    if (summary.keyEvents.length > 0) {
+      text += `其中有${summary.keyEvents.length}个重要时刻。`;
+    }
+    
+    return text;
+  }
+
+  getSummaryMemories(userId = 'default', limit = 10) {
+    const userStore = this.getUserMemoryStore(userId);
+    return userStore.summaryMemory.slice(-limit);
+  }
+
+  getRecentSummary(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    if (userStore.summaryMemory.length === 0) return null;
+    return userStore.summaryMemory[userStore.summaryMemory.length - 1];
+  }
+
+  getSummaryCount(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    return userStore.summaryMemory.length;
+  }
+
+  getAllMemoriesWithSummary(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    return {
+      // getRecentMemories 的第二个参数是「毫秒时间窗」不是条数，早先误传 100 等于只取最近 100ms，面板因此恒空
+      recentMemories: this.getMemories(userId, 20),
+      summaryMemories: this.getSummaryMemories(userId, 10),
+      address: this.normalizeAddress(userStore.address),
+      currentRelationshipScore: userStore.relationshipScore,
+      totalMemoryCount: userStore.memories.length,
+      summaryCount: userStore.summaryMemory.length,
+      userId: this.normalizeScopeKey(userId)
+    };
+  }
+
+  updateRelationshipScore(value, eventType, userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    let weight = 1;
+    switch (eventType) {
+      case 'text':
+        weight = 1.2;
+        break;
+      case 'touch':
+        weight = 1.5;
+        break;
+      case 'voice':
+        weight = 1.0;
+        break;
+      default:
+        weight = 0.8;
+    }
+    
+    userStore.relationshipScore += value * weight;
+    userStore.relationshipScore = Math.max(0, Math.min(100, userStore.relationshipScore));
+  }
+
+  getMemories(userId = 'default', limit = 100) {
+    const userStore = this.getUserMemoryStore(userId);
+    return userStore.memories.slice(-limit);
+  }
+  
+  getRecentDialogHistory(userId = 'default', limit = 5) {
+    const userStore = this.getUserMemoryStore(userId);
+    const recentMemories = userStore.memories.slice(-limit * 2);
+    
+    const history = [];
+    
+    recentMemories.forEach(memory => {
+      if (memory.data && memory.type === 'text') {
+        history.push({
+          role: 'user',
+          content: memory.data
+        });
+      }
+    });
+    
+    return history;
+  }
+
+  getRecentMemories(userId = 'default', timeWindow = 3600000) {
+    const userStore = this.getUserMemoryStore(userId);
+    const now = Date.now();
+    return userStore.memories.filter(memory => now - memory.timestamp < timeWindow);
+  }
+  
+  getRecentTextMemories(userId = 'default', limit = 5) {
+    const userStore = this.getUserMemoryStore(userId);
+    return userStore.memories
+      .filter(memory => memory.type === 'text' && memory.data)
+      .slice(-limit);
+  }
+
+  // 召回与当前话题相关的长期记忆（返回纯文本数组），供正式回复与自主发言注入系统提示词
+  // 有查询词时按字符片段重合度排序；没有命中或未提供查询词时退回最近的记忆
+  getRelevantMemories(userId = 'default', query = '', limit = 5) {
+    const userStore = this.getUserMemoryStore(userId);
+    const items = userStore.memories.filter(
+      memory => memory && typeof memory.data === 'string' && memory.data.trim().length > 0
+    );
+    if (items.length === 0) return [];
+
+    const keyword = typeof query === 'string' ? query.trim() : '';
+    let picked;
+    let lexical = [];
+    if (keyword) {
+      const grams = this.toBigrams(keyword);
+      lexical = items
+        .map(memory => ({ memory, score: this.scoreMemoryRelevance(memory, grams) }))
+        .filter(item => item.score > 0)
+        .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
+      const hit = lexical.slice(0, limit).map(item => item.memory);
+      picked = hit.length > 0 ? hit : items.slice(-limit).reverse();
+    } else {
+      picked = items.slice(-limit).reverse();
+    }
+
+    const expanded = this.expandByTopic(userStore, picked, limit);
+
+    // 还有余量就接着吃「与当前话题字面相关」的下一批，避免同系列只捞到前几条
+    const seen = new Set(expanded.map(m => String((m && m.data) || '').trim()));
+    for (const item of lexical) {
+      if (expanded.length >= limit + TOPIC_EXPAND_MAX_TOTAL) break;
+      const t = String((item.memory && item.memory.data) || '').trim();
+      if (t && !seen.has(t)) {
+        seen.add(t);
+        expanded.push(item.memory);
+      }
+    }
+
+    return expanded
+      .slice(0, limit + TOPIC_EXPAND_MAX_TOTAL)
+      .map(memory => String(memory.data || '').trim())
+      .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
+  }
+
+  // 把文本切成相邻两字的片段集合，用于粗粒度的重合度打分
+  toBigrams(text) {
+    const clean = String(text).replace(/\s+/g, '');
+    const grams = new Set();
+    for (let i = 0; i < clean.length - 1; i++) {
+      grams.add(clean.slice(i, i + 2));
+    }
+    if (grams.size === 0 && clean.length > 0) {
+      grams.add(clean);
+    }
+    return grams;
+  }
+
+  scoreMemoryRelevance(memory, grams) {
+    if (!grams || grams.size === 0) return 0;
+    const text = String(memory.data || '');
+    let score = 0;
+    for (const gram of grams) {
+      if (text.includes(gram)) score++;
+    }
+    return score;
+  }
+
+  // 两个片段集合的重合度：交集大小 ÷ 较小集合大小（短文本被长文本「容纳」也算像）
+  bigramSimilarity(gramsA, gramsB) {
+    if (!gramsA || !gramsB || gramsA.size === 0 || gramsB.size === 0) return 0;
+    const [small, large] = gramsA.size <= gramsB.size ? [gramsA, gramsB] : [gramsB, gramsA];
+    let inter = 0;
+    for (const gram of small) {
+      if (large.has(gram)) inter++;
+    }
+    return inter / small.size;
+  }
+
+  // 判断一个二字片段能否当作话题「实词关键词」：排掉虚词/泛指时间词，以及含虚词字符的片段
+  isTopicKeyword(gram) {
+    if (!gram || gram.length < 2) return false;
+    if (TOPIC_STOP_BIGRAMS.has(gram)) return false;
+    for (const ch of gram) {
+      if (TOPIC_STOP_CHARS.has(ch)) return false;
+    }
+    return true;
+  }
+
+  // 为本条新记忆决定话题标识：
+  //  1) 承接上文：紧挨着的上一条记忆（10 分钟内）有话题，直接跟着走（同一轮对话）
+  //  2) 否则与近 14 天已有话题的记忆比字面重合度，够像就继承那个话题
+  //  2b) 还不够像、但共享同一个「实词关键词」（如「体检」），也视为同一件事（换措辞/补充细节的场合）
+  //  3) 都不沾边就开新话题（用本条自身 id）
+  assignTopicId(userId, text, fallbackId) {
+    const t = String(text || '').trim();
+    if (t.length < 2) return String(fallbackId);
+
+    const grams = this.toBigrams(t);
+    if (grams.size === 0) return String(fallbackId);
+
+    const userStore = this.getUserMemoryStore(userId);
+    const now = Date.now();
+
+    // 1) 承接上文优先：紧挨着的上一条（10 分钟内）是同一轮对话，直接同话题，
+    //    避免「眼前这句明明接着上文，却按字面撞到了几天前另一件事的话题」
+    const last = userStore.memories[userStore.memories.length - 1];
+    if (last && last.topicId && now - (last.timestamp || 0) <= TOPIC_CONTINUITY_MS) {
+      return last.topicId;
+    }
+
+    // 2) 字面重合：与近 14 天的记忆比，够像就继承
+    const windowStart = now - TOPIC_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+    let bestTopic = '';
+    let bestScore = 0;
+    // 只看最近 200 条，控制单次写入的开销
+    const scanStart = Math.max(0, userStore.memories.length - 200);
+    for (let i = userStore.memories.length - 1; i >= scanStart; i--) {
+      const m = userStore.memories[i];
+      if (!m || !m.topicId || typeof m.data !== 'string' || m.data.trim().length === 0) continue;
+      if ((m.timestamp || 0) < windowStart) continue;
+      const sim = this.bigramSimilarity(grams, this.toBigrams(m.data));
+      if (sim > bestScore) {
+        bestScore = sim;
+        bestTopic = m.topicId;
+      }
+    }
+    if (bestTopic && bestScore >= TOPIC_SIM_THRESHOLD) return bestTopic;
+
+    // 2b) 关键词兜底：整体字面不够像，但只要与新近记忆共享一个「实词」片段（排除虚词/泛指时间词），
+    //     就当作同一件事的不同说法（如「…去医院做体检」/「体检要空腹」/「带上…体检单」）
+    for (let i = userStore.memories.length - 1; i >= scanStart; i--) {
+      const m = userStore.memories[i];
+      if (!m || !m.topicId || typeof m.data !== 'string' || m.data.trim().length === 0) continue;
+      if ((m.timestamp || 0) < windowStart) continue;
+      const other = this.toBigrams(m.data);
+      for (const gram of grams) {
+        if (other.has(gram) && this.isTopicKeyword(gram)) {
+          return m.topicId;
+        }
+      }
+    }
+
+    return String(fallbackId);
+  }
+
+  // 按话题补齐：把已挑中记忆的「同话题兄弟」也带出来，让一系列相关的事能被整组利用。
+  // 每个话题补 TOPIC_EXPAND_MAX_PER_TOPIC 条、总量不超过 TOPIC_EXPAND_MAX_TOTAL 条
+  expandByTopic(userStore, picked, limit) {
+    if (!Array.isArray(picked) || picked.length === 0) return picked;
+    const pickedIds = new Set(picked.map((m) => String(m && m.id)));
+    const topics = new Set();
+    picked.forEach((m) => {
+      if (m && m.topicId) topics.add(String(m.topicId));
+    });
+    if (topics.size === 0) return picked;
+
+    const extras = [];
+    for (const topicId of topics) {
+      if (extras.length >= TOPIC_EXPAND_MAX_TOTAL) break;
+      let count = 0;
+      const siblings = userStore.memories
+        .filter(
+          (m) =>
+            m &&
+            String(m.topicId || '') === topicId &&
+            !pickedIds.has(String(m.id)) &&
+            typeof m.data === 'string' &&
+            m.data.trim().length > 0
+        )
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      for (const m of siblings) {
+        if (count >= TOPIC_EXPAND_MAX_PER_TOPIC || extras.length >= TOPIC_EXPAND_MAX_TOTAL) break;
+        extras.push(m);
+        pickedIds.add(String(m.id));
+        count++;
+      }
+    }
+    if (extras.length === 0) return picked;
+    return [...picked, ...extras];
+  }
+
+  // 🧠 把一条记忆异步双写到 Qdrant（storeMemory 用）。不阻塞、不抛出
+  queueVectorUpsert(userId, memory) {
+    if (!this.vectorStore || !this.vectorStore.isEnabled()) return;
+    Promise.resolve()
+      .then(() => this.vectorStore.upsert(userId, memory))
+      .then((ok) => {
+        if (ok) console.log(`[Memory] 记忆向量已双写（用户 ${userId}）`);
+      })
+      .catch((error) => {
+        console.warn('[Memory] 记忆向量双写失败（本地记忆不受影响）:', error.message);
+      });
+  }
+
+  // 🧠 向量 + 字面混合召回（async 版 getRelevantMemories），供正式回复链路使用
+  //  - query 为空：语义检索没有由头，直接退回「最近 N 条」（与老逻辑一致）
+  //  - 云端不可用 / 检索异常：静默退回纯字面 bigram 召回，功能不中断
+  //  - 向量命中必须在本地记忆里按 mid 校验得到：本地已删/被 1000 条上限挤出的，云端残留也召不回
+  async retrieveMemories(userId = 'default', query = '', limit = 5) {
+    // 向量库按分档键写入（storeMemory 用的是规范化后的 key），这里必须同样规范化，
+    // 否则裸 userId 去检索会一条都命中不了
+    const key = this.normalizeScopeKey(userId);
+    const keyword = typeof query === 'string' ? query.trim() : '';
+    if (!keyword || !this.vectorStore || !this.vectorStore.isEnabled()) {
+      return this.getRelevantMemories(key, keyword, limit);
+    }
+
+    const userStore = this.getUserMemoryStore(key);
+    try {
+      const hits = await this.vectorStore.search(key, keyword, limit * 2);
+      if (hits === null) {
+        // null = 云端链路失败（不是"没命中"）；回退本地字面召回
+        return this.getRelevantMemories(userId, keyword, limit);
+      }
+
+      const byMid = new Map(
+        userStore.memories
+          .filter((m) => m && typeof m.data === 'string' && m.data.trim())
+          .map((m) => [String(m.id), m])
+      );
+
+      const picked = [];
+      const seenTexts = new Set();
+      // 🚫 和向量库同一套准入：原话自命中、最近 10 分钟的眼前对话、纯语气词短条目都不召回
+      const recentCutoff = Date.now() - 10 * 60 * 1000;
+      const effectiveLen = (s) => String(s || '').replace(/[\s\p{P}，。！？、~…“”‘’（）()【】《》,.!?;:'"…·-]/gu, '').length;
+      const eligible = (memory) => {
+        const t = String((memory && memory.data) || '').trim();
+        if (!t || t === keyword) return false;
+        if ((memory.timestamp || 0) >= recentCutoff) return false;
+        if (effectiveLen(t) < 4) return false;
+        return true;
+      };
+      const pushOnce = (memory) => {
+        const t = String((memory && memory.data) || '').trim();
+        if (t && !seenTexts.has(t)) {
+          seenTexts.add(t);
+          picked.push(memory);
+        }
+      };
+
+      // 1) 向量召回优先（已按相似度排序 + 已在向量层过滤自命中/近期/短条目），逐条回本地校验
+      hits.forEach((hit) => {
+        const local = byMid.get(hit.mid);
+        if (local && eligible(local)) pushOnce(local);
+      });
+
+      // 2) 字面 bigram 补充：向量可能漏掉「用词不同但字眼重合」的强匹配
+      const grams = this.toBigrams(keyword);
+      const lexical = userStore.memories
+        .filter(eligible)
+        .map((memory) => ({ memory, score: this.scoreMemoryRelevance(memory, grams) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
+      lexical.slice(0, limit).forEach((item) => pushOnce(item.memory));
+
+      // 3) 还不够 limit 条就补最近的记忆，保证总有素材可用
+      if (picked.length < limit) {
+        userStore.memories
+          .filter(eligible)
+          .slice(-limit)
+          .reverse()
+          .forEach((memory) => pushOnce(memory));
+      }
+
+      // 4) 按话题补齐同系列的兄弟记忆，让一系列相关的事被整组利用
+      const expanded = this.expandByTopic(userStore, picked, limit);
+
+      // 5) 还有余量就接着吃「与当前话题字面相关」的下一批，避免同系列只捞到前几条
+      for (const item of lexical) {
+        if (expanded.length >= limit + TOPIC_EXPAND_MAX_TOTAL) break;
+        const t = String((item.memory && item.memory.data) || '').trim();
+        if (t && !seenTexts.has(t)) {
+          seenTexts.add(t);
+          expanded.push(item.memory);
+        }
+      }
+
+      return expanded
+        .slice(0, limit + TOPIC_EXPAND_MAX_TOTAL)
+        .map((memory) => String((memory && memory.data) || '').trim())
+        .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
+    } catch (error) {
+      console.warn('[Memory] 向量召回异常，退回字面召回:', error.message);
+      return this.getRelevantMemories(userId, keyword, limit);
+    }
+  }
+
+  // AI 态：按记忆分区分别召回，返回 { ai: [...], role: [...] }
+  // 分成两块而不是混成一坨，是为了让提示词能标明每条记忆来自哪个区（AI 人格知道人格分类）
+  async retrieveMemoriesByScopes(baseUserId, query = '', limit = 5, scopes = ['ai', 'role']) {
+    const result = {};
+    for (const scope of scopes) {
+      const key = this.normalizeScopeKey(baseUserId, scope);
+      let list = [];
+      try {
+        list = await this.retrieveMemories(key, query, limit);
+      } catch (error) {
+        console.warn(`[Memory] 分档 ${key} 召回失败，改走字面召回:`, error.message);
+        list = this.getRelevantMemories(key, query, limit);
+      }
+      result[scope] = Array.isArray(list) ? list : [];
+    }
+    return result;
+  }
+
+  getRelationshipScore(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    return userStore.relationshipScore;
+  }
+
+  getMemoryCount(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    return userStore.memories.length;
+  }
+
+  getUserPreferences(userId = 'default') {
+    const userStore = this.getUserMemoryStore(userId);
+    const preferences = {
+      favoriteInputTypes: {},
+      positiveInteractions: 0,
+      negativeInteractions: 0
+    };
+    
+    userStore.memories.forEach(memory => {
+      if (!preferences.favoriteInputTypes[memory.type]) {
+        preferences.favoriteInputTypes[memory.type] = 0;
+      }
+      preferences.favoriteInputTypes[memory.type] += 1;
+      
+      if (memory.value > 0) {
+        preferences.positiveInteractions++;
+      } else if (memory.value < 0) {
+        preferences.negativeInteractions++;
+      }
+    });
+    
+    return preferences;
+  }
+
+  cleanOldMemories(userId = 'default', days = 7) {
+    const userStore = this.getUserMemoryStore(userId);
+    const cutoffTime = Date.now() - (days * 24 * 60 * 60 * 1000);
+    userStore.memories = userStore.memories.filter(memory => memory.timestamp > cutoffTime);
+  }
+  
+  close() {
+  }
+}
+
+module.exports = MemoryModule;

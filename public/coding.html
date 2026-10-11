@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>情感中枢系统 - 编程沙箱</title>
+<style>
+  /* 编程沙箱：跟主界面 / 研究平台同一路深色科技风 */
+  :root {
+    --bg: #0b1120;
+    --panel: #111a2e;
+    --panel-2: #16203a;
+    --line: #23304f;
+    --text: #dbe4ff;
+    --dim: #8393bb;
+    --cyan: #38bdf8;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  button {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 12px; font-size: 12.5px; cursor: pointer;
+  }
+  button:hover { border-color: var(--cyan); color: var(--cyan); }
+  button.primary { background: #0e7490; border-color: #0e7490; color: #fff; }
+  button.primary:hover { background: #0891b2; color: #fff; }
+  button.ok { background: #065f46; border-color: #059669; color: #fff; }
+  button.ok:hover { background: #047857; color: #fff; }
+  button.danger { background: #7f1d1d; border-color: #b91c1c; color: #fff; }
+  button.danger:hover { background: #991b1b; color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type=text], input[type=password], input[type=number], textarea, select {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 10px; font-size: 13px; font-family: inherit;
+  }
+  textarea { resize: none; }
+
+  /* ---------- 顶栏 ---------- */
+  .topbar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 9px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  .topbar h1 { font-size: 15px; letter-spacing: .5px; font-weight: bold; }
+  .topbar h1 span { color: var(--cyan); }
+  .topbar .who { font-size: 12px; color: var(--dim); }
+  .topbar .spacer { flex: 1; }
+
+  /* 信任三档：只读 / 询问 / 放手 */
+  .trust { display: flex; align-items: center; gap: 6px; }
+  .trust .lbl { font-size: 12px; color: var(--dim); }
+  .trust .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .trust .seg button { border: none; border-radius: 0; padding: 5px 11px; font-size: 12px; background: transparent; }
+  .trust .seg button + button { border-left: 1px solid var(--line); }
+  .trust .seg button.on[data-lv="readonly"] { background: #334155; color: #e2e8f0; }
+  .trust .seg button.on[data-lv="ask"] { background: #78350f; color: var(--amber); }
+  .trust .seg button.on[data-lv="auto"] { background: #065f46; color: var(--green); }
+  .trust .seg button:disabled { opacity: .4; }
+
+  /* ---------- 三栏 ---------- */
+  .main { flex: 1; display: grid; grid-template-columns: 250px minmax(0, 1fr) 400px; overflow: hidden; }
+  .col { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
+  .col + .col { border-left: 1px solid var(--line); }
+  .col-head {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+    padding: 10px 12px; border-bottom: 1px solid var(--line);
+    font-size: 12px; color: var(--cyan);
+  }
+  .col-head .sub { color: var(--dim); font-size: 11px; margin-left: auto; }
+  .col-body { flex: 1; overflow: auto; padding: 10px 12px; }
+
+  /* 左栏：工作区 */
+  .ws-item {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 7px; cursor: pointer; font-size: 12.5px;
+  }
+  .ws-item:hover { border-color: var(--cyan); }
+  .ws-item.active { border-color: var(--cyan); background: #0e3a52; }
+  .ws-item .w-name { font-family: Consolas, monospace; }
+  .ws-item .w-meta { color: var(--dim); font-size: 11px; margin-top: 3px; }
+  .new-ws { display: flex; gap: 6px; margin-bottom: 10px; }
+  .new-ws input { flex: 1; min-width: 0; font-size: 12px; padding: 6px 8px; }
+  .new-ws button { padding: 6px 10px; }
+
+  /* 中栏：对话流 */
+  .chat { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 11px; }
+  .msg { max-width: 88%; font-size: 13.5px; line-height: 1.78; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { align-self: flex-end; background: #0e3a52; border: 1px solid #0e7490; border-radius: 12px 12px 2px 12px; padding: 9px 13px; }
+  .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 12px 12px 12px 2px; padding: 9px 13px; }
+  .msg.sys { align-self: center; color: var(--dim); font-size: 12px; text-align: center; }
+  .msg.sys.err { color: var(--red); }
+  .round-div { align-self: center; color: var(--dim); font-size: 11px; border-top: 1px dashed var(--line); width: 100%; text-align: center; margin: 4px 0; }
+  .round-div span { background: var(--bg); padding: 0 10px; position: relative; top: -8px; }
+
+  /* 工具调用折叠卡 */
+  .tool-card { align-self: stretch; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 12.5px; }
+  .tool-card.running { border-color: #0e7490; }
+  .tool-card.ok { border-color: #14532d; }
+  .tool-card.fail { border-color: #7f1d1d; }
+  .tc-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; background: var(--panel-2); }
+  .tc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
+  .tool-card.running .tc-dot { background: var(--cyan); animation: blink 1s infinite; }
+  .tool-card.ok .tc-dot { background: var(--green); }
+  .tool-card.fail .tc-dot { background: var(--red); }
+  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+  .tc-name { font-weight: bold; white-space: nowrap; }
+  .tc-arg { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, monospace; font-size: 11.5px; }
+  .tc-state { color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .tc-caret { color: var(--dim); transition: transform .15s; }
+  .tool-card.open .tc-caret { transform: rotate(90deg); }
+  .tc-body { display: none; border-top: 1px solid var(--line); padding: 8px 12px; }
+  .tool-card.open .tc-body { display: block; }
+  .tc-label { color: var(--dim); font-size: 11px; margin: 6px 0 3px; }
+  .tc-body pre {
+    background: #0b1120; border: 1px solid var(--line); border-radius: 6px;
+    padding: 7px 9px; font-family: Consolas, monospace; font-size: 11.5px;
+    color: #a5b4fc; white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto;
+  }
+
+  /* 判据卡 */
+  .check-card { align-self: flex-start; font-size: 12.5px; border-radius: 8px; padding: 7px 12px; border: 1px solid var(--line); background: var(--panel); max-width: 88%; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+  .check-card.ok { border-color: var(--green); color: var(--green); }
+  .check-card.fail { border-color: var(--amber); color: var(--amber); }
+
+  /* 思考链折叠气泡 */
+  .think-card { align-self: stretch; background: #1a1228; border: 1px solid var(--purple); border-radius: 10px; overflow: hidden; font-size: 12px; }
+  .think-card .tc-head { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer; background: rgba(167,139,250,.08); }
+  .think-card .tc-head .badge { color: var(--purple); font-size: 11px; white-space: nowrap; }
+  .think-card .tc-head .preview { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+  .think-card .tc-head .caret { color: var(--dim); transition: transform .15s; }
+  .think-card.open .tc-head .caret { transform: rotate(90deg); }
+  .think-card .tc-body { display: none; padding: 8px 12px; border-top: 1px solid rgba(167,139,250,.2); }
+  .think-card.open .tc-body { display: block; }
+  .think-card .tc-body pre { white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.65; color: #c4b5fd; font-family: Consolas, monospace; max-height: 360px; overflow: auto; }
+
+  /* 审批卡 */
+  .approval-card { align-self: stretch; background: #2a1a0a; border: 1px solid var(--amber); border-radius: 10px; padding: 10px 13px; }
+  .approval-card h4 { color: var(--amber); font-size: 13px; margin-bottom: 7px; }
+  .approval-card pre {
+    background: #0b1120; border: 1px solid var(--line); border-radius: 6px;
+    padding: 7px 9px; font-size: 11.5px; color: #fcd34d;
+    white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto;
+    font-family: Consolas, monospace;
+  }
+  .approval-actions { display: flex; gap: 8px; margin-top: 9px; align-items: center; }
+  .approval-card.resolved { border-color: var(--line); background: var(--panel); }
+  .approval-card.resolved h4 { color: var(--dim); }
+
+  /* 底部输入区 */
+  .composer { flex: 0 0 auto; border-top: 1px solid var(--line); padding: 11px 14px; background: var(--panel); }
+  .composer .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .composer .row label { font-size: 12px; color: var(--dim); display: flex; align-items: center; gap: 5px; }
+  .composer textarea { width: 100%; min-height: 46px; max-height: 160px; line-height: 1.6; }
+  .composer .send-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .composer .hint { color: var(--dim); font-size: 11px; flex: 1; }
+
+  /* 右栏：文件树 + 代码 */
+  .tree { flex: 0 0 42%; overflow: auto; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--line); }
+  .tree-item { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; cursor: pointer; font-size: 12.5px; font-family: Consolas, monospace; white-space: nowrap; }
+  .tree-item:hover { background: var(--panel-2); }
+  .tree-item.active { background: #0e3a52; color: var(--cyan); }
+  .tree-item.dir { color: var(--cyan); cursor: default; }
+  .tree-item.dir:hover { background: transparent; }
+  .tree-item .ti-size { color: var(--dim); font-size: 10.5px; margin-left: auto; padding-left: 8px; }
+  .tabs { flex: 0 0 auto; display: flex; gap: 4px; overflow-x: auto; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .tab { display: flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; cursor: pointer; color: var(--dim); font-family: Consolas, monospace; }
+  .tab.active { border-color: var(--cyan); color: var(--cyan); background: #0e3a52; }
+  .tab .x { color: var(--dim); font-size: 12px; }
+  .tab .x:hover { color: var(--red); }
+  .code-view { flex: 1; overflow: auto; padding: 8px 10px; background: #0b1120; font-family: Consolas, monospace; font-size: 12px; line-height: 1.62; white-space: pre; color: #b9c6f0; }
+  .code-meta { flex: 0 0 auto; padding: 5px 12px; font-size: 11px; color: var(--dim); border-bottom: 1px solid var(--line); }
+
+  .empty { color: var(--dim); font-size: 12.5px; text-align: center; padding: 16px 0; }
+  .toast {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    background: #064e3b; color: var(--green); border: 1px solid var(--green);
+    padding: 8px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 99;
+  }
+  .toast.err { background: #450a0a; color: var(--red); border-color: var(--red); }
+
+  /* 自定义API弹窗 */
+  .modal-mask { position: fixed; inset: 0; background: rgba(2, 6, 23, .72); display: none; align-items: center; justify-content: center; z-index: 120; }
+  .modal-mask.open { display: flex; }
+  .modal { width: min(560px, 92vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .modal h3 { font-size: 14px; color: var(--cyan); margin-bottom: 5px; }
+  .modal .desc { font-size: 11.5px; color: var(--dim); margin-bottom: 13px; line-height: 1.65; }
+  .modal .field { margin-bottom: 10px; }
+  .modal .field > label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+  .modal .field input { width: 100%; }
+  .modal .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .modal .row-inline { display: flex; gap: 8px; align-items: center; }
+  .modal .check-row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); }
+  .modal .actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+  .modal .actions .hint { font-size: 11.5px; color: var(--dim); flex: 1; }
+  .modal .result { display: none; margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px; white-space: pre-wrap; word-break: break-word; background: var(--panel-2); border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>💻 编程沙箱 <span>/ 她的编程团队</span></h1>
+  <span class="who" id="who">…</span>
+  <div class="spacer"></div>
+  <div class="trust">
+    <span class="lbl">信任档</span>
+    <div class="seg" id="trust-seg">
+      <button data-lv="readonly" onclick="setTrust('readonly')" title="只读：写文件 / 跑命令 / 提交一律拒绝">只读</button>
+      <button data-lv="ask" onclick="setTrust('ask')" title="询问：每次写改跑都弹窗等你点头（默认）">询问</button>
+      <button data-lv="auto" onclick="setTrust('auto')" title="放手：不再逐次确认，直接执行">放手</button>
+    </div>
+  </div>
+  <button onclick="revealDir()" title="在文件管理器中打开当前工作区目录">📂 打开目录</button>
+  <button onclick="openVscode()">🛠 VS Code</button>
+  <button onclick="location.href='/research.html'">🔬 研究平台</button>
+  <button onclick="location.href='/'">← 返回主界面</button>
+</div>
+
+<div class="main">
+  <!-- 左：工作区 / 任务 -->
+  <div class="col">
+    <div class="col-head">🗂 工作区 <span class="sub" id="ws-count"></span></div>
+    <div class="col-body">
+      <div class="new-ws">
+        <input type="text" id="new-taskid" placeholder="新任务名（字母数字_-）">
+        <button class="primary" onclick="createWorkspace()">＋</button>
+      </div>
+      <button class="primary" onclick="openImportModal()" style="width:100%;margin-bottom:10px;">📂 导入本地目录</button>
+      <div id="ws-list"><div class="empty">还没有工作区</div></div>
+    </div>
+  </div>
+
+  <!-- 中：对话流 -->
+  <div class="col">
+    <div class="col-head">💬 执行对话流 <span class="sub" id="loop-state">空闲</span></div>
+    <div class="chat" id="chat">
+      <div class="msg sys">在下面写下目标，她会带着编码工具自己迭代到通过判据。<br>每一步的模型正文、工具调用与结果都会实时落在这一栏。</div>
+    </div>
+    <div class="composer">
+      <div class="row">
+        <label>底模
+          <select id="c-model"></select>
+        </label>
+        <button onclick="toggleCustomApi()" title="填写并启用自定义API（OpenAI 兼容），底模选 custom 时生效">⚙ 自定义API</button>
+        <label>最大轮数
+          <input type="text" id="c-iters" value="5" style="width:52px;padding:5px 7px;font-size:12px;">
+        </label>
+        <label>通过判据（可选命令）
+          <input type="text" id="c-pass" placeholder="如 npm test" style="min-width:170px;">
+        </label>
+      </div>
+      <textarea id="c-goal" placeholder="说清这次要达成什么目标，例如：把 fetch.py 改成带重试和去重，并让现有用法不变"></textarea>
+      <div class="send-row">
+        <span class="hint" id="c-hint">目标会绑到当前选中的工作区：<b id="c-task">（未选）</b></span>
+        <button class="primary" id="btn-send" onclick="sendGoal()">▶ 开始执行</button>
+        <button class="danger" id="btn-stop" onclick="stopLoop()" style="display:none;">■ 停止</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右：文件树 + 代码 -->
+  <div class="col">
+    <div class="col-head">📁 工作区文件 <span class="sub" id="tree-note"></span></div>
+    <div class="tree" id="tree"><div class="empty">选个工作区</div></div>
+    <div class="tabs" id="tabs"></div>
+    <div class="code-meta" id="code-meta">未打开文件</div>
+    <div class="code-view" id="code-view"></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="custom-api-modal">
+  <div class="modal">
+    <h3>自定义API</h3>
+    <div class="desc">只支持 OpenAI 兼容端点（中转站 / OpenRouter 等），填到 /v1 即可，系统会自动补上 /chat/completions。<br>这里填的是你的个人配置，与主界面「自定义API配置」是同一份，两边实时同步；底模选 custom 时本页闭环会走它。</div>
+    <div class="field">
+      <label>API地址</label>
+      <input type="text" id="ca-url" placeholder="https://api.example.com/v1">
+    </div>
+    <div class="field">
+      <label>API密钥</label>
+      <input type="password" id="ca-key" placeholder="sk-xxx...">
+    </div>
+    <div class="field">
+      <label>模型名称</label>
+      <div class="row-inline">
+        <input type="text" id="ca-model" placeholder="gpt-4o-mini" style="flex:1;">
+        <button id="ca-fetch" onclick="fetchCustomModels()" style="white-space:nowrap;">获取模型</button>
+      </div>
+      <select id="ca-model-select" onchange="applyCustomModel()" style="display:none;margin-top:6px;width:100%;"></select>
+    </div>
+    <div class="grid2">
+      <div class="field">
+        <label>最大Token</label>
+        <input type="number" id="ca-max-tokens" value="2048">
+      </div>
+      <div class="field">
+        <label>温度系数</label>
+        <input type="number" step="0.1" id="ca-temperature" value="0.7">
+      </div>
+    </div>
+    <div class="field">
+      <label class="check-row"><input type="checkbox" id="ca-enabled"> 启用自定义API（底模选 custom 时必须勾选）</label>
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="saveCustomConfig()">保存</button>
+      <button onclick="testCustomConfig()">测试连接</button>
+      <button class="danger" onclick="clearCustomConfig()">删除</button>
+      <span class="hint" id="ca-hint"></span>
+    </div>
+    <div class="result" id="ca-result"></div>
+    <div class="actions">
+      <span class="hint"></span>
+      <button onclick="toggleCustomApi(false)">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导入本地目录弹窗 -->
+<div class="modal-mask" id="import-modal">
+  <div class="modal">
+    <h3>导入本地目录</h3>
+    <div class="desc">选一个本地文件夹，系统会用 junction 链接成工作区（不复制文件，直接在原目录改）。先填工作区名，再选目录。</div>
+    <div class="field">
+      <label>工作区名（字母数字_-）</label>
+      <input type="text" id="im-taskid" placeholder="my-project">
+    </div>
+    <div class="field">
+      <label>当前路径</label>
+      <input type="text" id="im-path" placeholder="点下方目录进入" readonly>
+    </div>
+    <div id="im-browser" style="max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-bottom:10px;"></div>
+    <div class="field">
+      <label>手动输入路径（可直接粘贴）</label>
+      <input type="text" id="im-manual" placeholder="D:\\Projects\\my-app">
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="confirmImport()">导入</button>
+      <button onclick="closeImportModal()">取消</button>
+      <span class="hint" id="im-hint"></span>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ===== 身份与请求 =====
+let ME = null;                                  // { username, role, cloudMode }
+let TASKS = [];                                 // 工作区列表
+let CURRENT_TASK = '';                          // 当前选中的工作区
+let TRUST = 'ask';                              // 当前工作区信任档
+let OPEN_FILES = [];                            // 打开的文件（形如 taskId::path，按用户记忆）
+let ACTIVE_FILE = '';                           // 当前激活文件（同格式）
+let WS = null;
+let MODELS = [];
+let RUNNING = false;
+let SAVE_TIMER = null;
+let pendingToolCard = null;                     // 正在跑的工具卡，等 tool_result 回来填
+let seenApprovals = {};                         // 已渲染过的审批 requestId
+let CA_API_HAS_KEY = false;                     // 自定义API：服务端已存有真实密钥（表单留空即沿用）
+
+function toast(msg, isErr) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast' + (isErr ? ' err' : '');
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, 2800);
+}
+
+function sessionHeader() {
+  const sid = localStorage.getItem('sessionId') || '';
+  return sid ? { 'x-session-id': sid } : {};
+}
+
+async function api(url, options) {
+  const opts = Object.assign({}, options || {});
+  opts.headers = Object.assign({}, sessionHeader(), opts.headers || {});
+  const res = await fetch(url, opts);
+  let data;
+  try { data = await res.json(); } catch (e) { data = { success: false, message: '返回不是 JSON' }; }
+  if (res.status === 401) { location.href = '/login.html'; throw new Error('未登录'); }
+  if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status));
+  return data;
+}
+function post(url, body) {
+  return api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+}
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+// 把值安全地嵌进内联 onclick 的 JS 字符串字面量（路径可能含单引号/反斜杠）
+function jsq(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// ===== 文件 key：<taskId>::<path>，这样一个人的多个工作区都能记住 =====
+function fileKey(path) { return CURRENT_TASK + '::' + path; }
+function parseKey(key) {
+  const i = String(key || '').indexOf('::');
+  return i < 0 ? { taskId: '', path: String(key || '') } : { taskId: key.slice(0, i), path: key.slice(i + 2) };
+}
+
+// ===== 启动 =====
+async function boot() {
+  try {
+    ME = await api('/api/coding/me');
+  } catch (e) {
+    // 401 已在 api() 内跳登录页；这里只剩 403（非本机且未开云端模式）等情形
+    document.getElementById('who').textContent = '不可用';
+    addSys('无法进入编程沙箱：' + e.message, true);
+    return;
+  }
+  document.getElementById('who').textContent = `${ME.username}（${ME.role}）`;
+  document.getElementById('c-task').textContent = '（未选）';
+
+  await Promise.all([loadState(), loadWorkspaces(), loadModels(), refreshStatus()]);
+  // 恢复上次打开的文件，并选中它所在的工作区
+  const active = parseKey(ACTIVE_FILE);
+  const first = (active.taskId ? active.taskId : (TASKS[0] && TASKS[0].taskId)) || '';
+  if (first) await selectTask(first);
+
+  connectWs();
+  loadPendingApprovals();
+}
+
+async function loadState() {
+  try {
+    const data = await api('/api/coding/state');
+    const st = data.state || {};
+    OPEN_FILES = Array.isArray(st.openFiles) ? st.openFiles : [];
+    ACTIVE_FILE = st.activeFile || '';
+  } catch (e) { /* 无状态时保持空 */ }
+}
+
+function saveState() {
+  clearTimeout(SAVE_TIMER);
+  SAVE_TIMER = setTimeout(() => {
+    post('/api/coding/state', { openFiles: OPEN_FILES, activeFile: ACTIVE_FILE })
+      .catch(() => { /* 记忆失败不打扰用户 */ });
+  }, 400);
+}
+
+async function loadModels() {
+  try {
+    const st = await api('/api/coding/loop/status');
+    MODELS = st.models || [];
+    const sel = document.getElementById('c-model');
+    const def = st.modelDefault || (MODELS[0] || '');
+    sel.innerHTML = MODELS.map(m => `<option value="${esc(m)}"${m === def ? ' selected' : ''}>${esc(m)}</option>`).join('');
+  } catch (e) { /* 忽略 */ }
+}
+
+// ===== 自定义API（与主界面「自定义API配置」共用同一份个人配置，服务端同一套 /api/user/custom-api）=====
+function toggleCustomApi(show) {
+  const mask = document.getElementById('custom-api-modal');
+  const open = show === undefined ? !mask.classList.contains('open') : !!show;
+  mask.classList.toggle('open', open);
+  if (open) loadCustomConfig();
+}
+
+function showCaHint(text, isErr) {
+  const el = document.getElementById('ca-hint');
+  el.textContent = text || '';
+  el.style.color = isErr ? 'var(--red)' : 'var(--green)';
+  clearTimeout(el._t);
+  if (text) el._t = setTimeout(() => { el.textContent = ''; }, 5000);
+}
+
+async function loadCustomConfig() {
+  try {
+    const r = await api('/api/user/custom-api');
+    const c = r.config || null;
+    CA_API_HAS_KEY = !!(c && c.apiKey);
+    document.getElementById('ca-url').value = (c && c.apiUrl) || '';
+    document.getElementById('ca-model').value = (c && c.model) || '';
+    document.getElementById('ca-max-tokens').value = (c && c.maxTokens != null) ? c.maxTokens : 2048;
+    document.getElementById('ca-temperature').value = (c && c.temperature != null) ? c.temperature : 0.7;
+    document.getElementById('ca-enabled').checked = !!(c && c.enabled);
+    const key = document.getElementById('ca-key');
+    key.value = '';
+    key.placeholder = (c && c.apiKey) ? `已保存（${c.apiKey}），留空则不修改` : 'sk-xxx...';
+    document.getElementById('ca-model-select').style.display = 'none';
+  } catch (e) { showCaHint(e.message, true); }
+}
+
+function readCustomForm() {
+  return {
+    apiType: 'openai',
+    apiUrl: document.getElementById('ca-url').value.trim(),
+    apiKey: document.getElementById('ca-key').value.trim(),
+    model: document.getElementById('ca-model').value.trim(),
+    maxTokens: parseInt(document.getElementById('ca-max-tokens').value, 10) || 2048,
+    temperature: parseFloat(document.getElementById('ca-temperature').value) || 0.7,
+    enabled: document.getElementById('ca-enabled').checked
+  };
+}
+
+async function saveCustomConfig() {
+  const cfg = readCustomForm();
+  if (!cfg.apiUrl) { showCaHint('请先填 API 地址', true); return; }
+  if (!cfg.model) { showCaHint('请先填模型名称，或点「获取模型」选一个', true); return; }
+  if (!cfg.apiKey && !CA_API_HAS_KEY) { showCaHint('请先填 API 密钥', true); return; }
+  try {
+    const r = await post('/api/user/custom-api', cfg);
+    if (r.success === false) throw new Error(r.message || '保存失败');
+    showCaHint('已保存');
+    await loadCustomConfig();
+  } catch (e) { showCaHint(e.message, true); }
+}
+
+async function fetchCustomModels() {
+  const apiUrl = document.getElementById('ca-url').value.trim();
+  const apiKey = document.getElementById('ca-key').value.trim();
+  if (!apiUrl) { showCaHint('请先填 API 地址', true); return; }
+  const btn = document.getElementById('ca-fetch');
+  btn.disabled = true;
+  try {
+    const r = await post('/api/user/custom-api/models', { apiUrl, apiKey });
+    if (r.success && Array.isArray(r.models) && r.models.length) {
+      const sel = document.getElementById('ca-model-select');
+      sel.innerHTML = '';
+      sel.appendChild(new Option('— 选择模型 —', ''));
+      r.models.forEach(m => sel.appendChild(new Option(m, m)));
+      const cur = document.getElementById('ca-model').value.trim();
+      sel.value = r.models.indexOf(cur) >= 0 ? cur : '';
+      sel.style.display = 'block';
+      showCaHint(`已获取 ${r.models.length} 个模型，请在下方下拉中选择`);
+    } else {
+      showCaHint('获取失败：' + (r.message || '该地址没有返回模型列表'), true);
+    }
+  } catch (e) { showCaHint('获取失败：' + e.message, true); }
+  finally { btn.disabled = false; }
+}
+
+function applyCustomModel() {
+  const v = document.getElementById('ca-model-select').value;
+  if (v) document.getElementById('ca-model').value = v;
+}
+
+async function testCustomConfig() {
+  const cfg = readCustomForm();
+  cfg.enabled = true; // 测试必须带 enabled，否则会被 requestApi 直接拦下
+  const box = document.getElementById('ca-result');
+  box.style.display = 'block';
+  box.style.border = '1px solid var(--line)';
+  box.style.color = 'var(--dim)';
+  box.textContent = '正在测试连接…';
+  try {
+    const r = await post('/api/user/custom-api/test', cfg);
+    if (r.success) {
+      box.style.border = '1px solid var(--green)';
+      box.style.color = 'var(--green)';
+      box.textContent = '连接成功！响应示例：' + (r.response || '');
+    } else {
+      box.style.border = '1px solid var(--red)';
+      box.style.color = 'var(--red)';
+      box.textContent = '连接失败：' + (r.message || '');
+    }
+  } catch (e) {
+    box.style.border = '1px solid var(--red)';
+    box.style.color = 'var(--red)';
+    box.textContent = '连接失败：' + e.message;
+  }
+}
+
+async function clearCustomConfig() {
+  if (!confirm('确定删除自定义API配置吗？（主界面同一份配置也会被清空）')) return;
+  try {
+    const r = await api('/api/user/custom-api', { method: 'DELETE' });
+    if (r.success === false) throw new Error(r.message || '删除失败');
+    CA_API_HAS_KEY = false;
+    await loadCustomConfig();
+    document.getElementById('ca-result').style.display = 'none';
+    showCaHint('配置已删除');
+  } catch (e) { showCaHint(e.message, true); }
+}
+
+// ===== 工作区 =====
+async function loadWorkspaces() {
+  try {
+    const data = await api('/api/coding/tree');
+    TASKS = data.workspaces || [];
+    renderWorkspaces();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderWorkspaces() {
+  const box = document.getElementById('ws-list');
+  document.getElementById('ws-count').textContent = TASKS.length ? TASKS.length + ' 个' : '';
+  if (!TASKS.length) { box.innerHTML = '<div class="empty">还没有工作区</div>'; return; }
+  box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${esc(w.taskId)}')">
+    <div class="w-name">${esc(w.taskId)}</div>
+    <div class="w-meta">${w.gitReady ? 'git 就绪' : '未初始化'} · ${esc((w.mtime || '').replace('T', ' ').slice(5, 16))}</div>
+  </div>`).join('');
+}
+
+async function createWorkspace() {
+  const input = document.getElementById('new-taskid');
+  const taskId = input.value.trim();
+  if (!taskId) { toast('先填任务名', true); return; }
+  try {
+    const r = await post('/api/coding/workspace/create', { taskId });
+    if (r.success === false) throw new Error(r.error || '创建失败');
+    input.value = '';
+    await loadWorkspaces();
+    await selectTask(r.taskId || taskId);
+    toast('工作区已就绪');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function selectTask(taskId) {
+  CURRENT_TASK = taskId || '';
+  document.getElementById('c-task').textContent = CURRENT_TASK || '（未选）';
+  renderWorkspaces();
+  await Promise.all([loadTree(), loadTrust()]);
+  renderTabs();
+  const active = parseKey(ACTIVE_FILE);
+  if (active.taskId === CURRENT_TASK && active.path) openFile(active.path);
+  else { document.getElementById('code-view').textContent = ''; document.getElementById('code-meta').textContent = '未打开文件'; }
+}
+
+async function loadTrust() {
+  try {
+    const data = await api('/api/coding/trust?taskId=' + encodeURIComponent(CURRENT_TASK));
+    TRUST = data.level || 'ask';
+  } catch (e) { TRUST = 'ask'; }
+  renderTrust();
+}
+
+function renderTrust() {
+  const seg = document.getElementById('trust-seg');
+  const disabled = !CURRENT_TASK;
+  seg.querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', b.dataset.lv === TRUST);
+    b.disabled = disabled;
+  });
+}
+
+async function setTrust(level) {
+  if (!CURRENT_TASK) { toast('先选一个工作区', true); return; }
+  try {
+    const r = await post('/api/coding/trust', { taskId: CURRENT_TASK, level });
+    if (r.success === false) throw new Error(r.error || '设置失败');
+    TRUST = r.level || level;
+    renderTrust();
+    const label = { readonly: '只读', ask: '询问', auto: '放手' }[TRUST] || TRUST;
+    toast('信任档已切到「' + label + '」');
+  } catch (e) { toast(e.message, true); }
+}
+
+// ===== 文件树 =====
+async function loadTree() {
+  const box = document.getElementById('tree');
+  const note = document.getElementById('tree-note');
+  if (!CURRENT_TASK) { box.innerHTML = '<div class="empty">选个工作区</div>'; note.textContent = ''; return; }
+  note.textContent = CURRENT_TASK;
+  try {
+    const data = await api('/api/coding/tree?taskId=' + encodeURIComponent(CURRENT_TASK));
+    const entries = (data.entries || []).filter(e => !/(^|\/)\.git(\/|$)/.test(e.path));
+    if (data.note) { box.innerHTML = `<div class="empty">${esc(data.note)}</div>`; return; }
+    if (!entries.length) { box.innerHTML = '<div class="empty">空工作区</div>'; return; }
+    box.innerHTML = entries.map(e => {
+      const depth = e.path.split('/').length - 1;
+      const base = e.path.split('/').pop();
+      const isDir = e.type === 'dir';
+      const pad = 6 + depth * 13;
+      const size = (!isDir && e.size != null) ? `<span class="ti-size">${e.size} B</span>` : '';
+      return `<div class="tree-item${isDir ? ' dir' : ''}" style="padding-left:${pad}px"${isDir ? '' : ` onclick="openFile('${jsq(e.path)}')"`} title="${esc(e.path)}">
+        <span>${isDir ? '📁' : '📄'}</span><span>${esc(base)}</span>${size}
+      </div>`;
+    }).join('');
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+function renderTabs() {
+  const box = document.getElementById('tabs');
+  const mine = OPEN_FILES
+    .map(parseKey)
+    .filter(f => f.taskId === CURRENT_TASK);
+  if (!mine.length) { box.innerHTML = ''; return; }
+  box.innerHTML = mine.map(f => {
+    const active = fileKey(f.path) === ACTIVE_FILE;
+    return `<div class="tab${active ? ' active' : ''}" onclick="openFile('${jsq(f.path)}')">
+      <span>${esc(f.path.split('/').pop())}</span>
+      <span class="x" onclick="event.stopPropagation();closeFile('${jsq(f.path)}')">✕</span>
+    </div>`;
+  }).join('');
+}
+
+async function openFile(path) {
+  if (!CURRENT_TASK) return;
+  const key = fileKey(path);
+  if (!OPEN_FILES.includes(key)) OPEN_FILES.push(key);
+  ACTIVE_FILE = key;
+  if (OPEN_FILES.length > 50) OPEN_FILES = OPEN_FILES.slice(-50);
+  saveState();
+  renderTabs();
+  document.getElementById('tree').querySelectorAll('.tree-item').forEach(el => {
+    el.classList.toggle('active', el.title === path);
+  });
+  const meta = document.getElementById('code-meta');
+  const view = document.getElementById('code-view');
+  meta.textContent = '读取中…';
+  try {
+    const data = await api('/api/coding/ws/file?taskId=' + encodeURIComponent(CURRENT_TASK) + '&path=' + encodeURIComponent(path));
+    if (data.success === false) throw new Error(data.error || '读取失败');
+    meta.textContent = `${data.path} · ${data.totalLines} 行${data.truncated ? '（已截断）' : ''}`;
+    view.textContent = data.content || '';
+  } catch (e) { meta.textContent = '读取失败'; view.textContent = e.message; }
+}
+
+function closeFile(path) {
+  const key = fileKey(path);
+  OPEN_FILES = OPEN_FILES.filter(k => k !== key);
+  if (ACTIVE_FILE === key) {
+    const rest = OPEN_FILES.filter(k => parseKey(k).taskId === CURRENT_TASK);
+    ACTIVE_FILE = rest.length ? rest[rest.length - 1] : '';
+    if (ACTIVE_FILE) openFile(parseKey(ACTIVE_FILE).path);
+    else { document.getElementById('code-view').textContent = ''; document.getElementById('code-meta').textContent = '未打开文件'; }
+  }
+  saveState();
+  renderTabs();
+}
+
+// ===== 对话流渲染 =====
+const chat = () => document.getElementById('chat');
+
+function addNode(html) {
+  const box = chat();
+  const wrap = document.createElement('div');
+  wrap.innerHTML = html.trim();
+  const node = wrap.firstElementChild;
+  box.appendChild(node);
+  box.scrollTop = box.scrollHeight;
+  return node;
+}
+
+function addUser(text) { addNode(`<div class="msg user">${esc(text)}</div>`); }
+function addAssistant(text) { addNode(`<div class="msg assistant">${esc(text)}</div>`); }
+function addSys(text, isErr) { addNode(`<div class="msg sys${isErr ? ' err' : ''}">${esc(text)}</div>`); }
+function addThinking(text) {
+  const preview = String(text).replace(/\n/g, ' ').slice(0, 80);
+  addNode(`<div class="think-card open">
+    <div class="tc-head" onclick="this.parentElement.classList.toggle('open')">
+      <span class="badge">💭 思考链</span>
+      <span class="preview">${esc(preview)}</span>
+      <span class="caret">▸</span>
+    </div>
+    <div class="tc-body"><pre>${esc(text)}</pre></div>
+  </div>`);
+}
+function addRound(iteration, max) {
+  addNode(`<div class="round-div"><span>第 ${iteration}/${max} 轮</span></div>`);
+}
+function addCheck(ok, reason) {
+  addNode(`<div class="check-card ${ok ? 'ok' : 'fail'}">${ok ? '✔ 判据通过' : '✘ 判据未过'}：${esc(reason || '')}</div>`);
+}
+
+const TOOL_LABELS = {
+  code_list_dir: '列目录', code_read_range: '读文件', code_search: '搜索代码',
+  code_apply_patch: '改代码', code_run_tests: '跑测试', code_diagnose: '静态诊断',
+  code_git: 'git 操作', code_write: '写文件', code_read: '读文件', code_run: '运行脚本',
+  open_in_vscode: '打开 VS Code'
+};
+function toolLabel(name) { return TOOL_LABELS[name] || name; }
+// 从参数里挑一个最有辨识度的字段做摘要
+function argSummary(args) {
+  if (!args || typeof args !== 'object') return '';
+  return args.path || args.taskId || args.pattern || args.command || args.name || '';
+}
+
+function addToolCall(name, args) {
+  const card = addNode(`<div class="tool-card running open">
+    <div class="tc-head" onclick="this.parentElement.classList.toggle('open')">
+      <span class="tc-dot"></span>
+      <span class="tc-name">${esc(toolLabel(name))}</span>
+      <span class="tc-arg">${esc(argSummary(args))}</span>
+      <span class="tc-state">运行中…</span>
+      <span class="tc-caret">▸</span>
+    </div>
+    <div class="tc-body">
+      <div class="tc-label">参数</div>
+      <pre>${esc(JSON.stringify(args || {}, null, 2))}</pre>
+      <div class="tc-label">结果</div>
+      <pre class="tc-result">等待返回…</pre>
+    </div>
+  </div>`);
+  pendingToolCard = card;
+  return card;
+}
+
+function finishToolCall(ok, output) {
+  const card = pendingToolCard;
+  pendingToolCard = null;
+  if (!card) return;
+  card.classList.remove('running');
+  card.classList.add(ok ? 'ok' : 'fail');
+  const state = card.querySelector('.tc-state');
+  if (state) state.textContent = ok ? '完成' : '失败';
+  const pre = card.querySelector('.tc-result');
+  if (pre) pre.textContent = output || '（空）';
+  card.classList.remove('open');
+  const box = chat();
+  box.scrollTop = box.scrollHeight;
+}
+
+function addApprovalCard(req) {
+  if (seenApprovals[req.requestId]) return;
+  seenApprovals[req.requestId] = true;
+  const secs = Math.round((req.timeoutMs || 120000) / 1000);
+  const card = addNode(`<div class="approval-card" id="ap-${esc(req.requestId)}">
+    <h4>🔐 需要你授权：${esc(toolLabel(req.tool))}</h4>
+    <pre>${esc(JSON.stringify(req.args || {}, null, 2))}</pre>
+    <div class="approval-actions">
+      <button class="ok" onclick="respondApproval('${esc(req.requestId)}', true)">允许执行</button>
+      <button class="danger" onclick="respondApproval('${esc(req.requestId)}', false)">拒绝</button>
+      <span class="msg sys" style="margin-left:auto">${secs}s 内无响应会自动拒绝</span>
+    </div>
+  </div>`);
+  return card;
+}
+
+function resolveApprovalCard(requestId, approved, reason) {
+  const card = document.getElementById('ap-' + requestId);
+  if (!card) return;
+  card.classList.add('resolved');
+  const h = card.querySelector('h4');
+  if (h) h.textContent = (approved ? '✔ 已允许：' : '✘ 已拒绝：') + h.textContent.replace(/^🔐 需要你授权：/, '');
+  const actions = card.querySelector('.approval-actions');
+  if (actions) actions.remove();
+  if (reason) addSys(reason);
+}
+
+function respondApproval(requestId, approved) {
+  if (WS && WS.readyState === WebSocket.OPEN) {
+    WS.send(JSON.stringify({ type: 'tool-confirm-response', requestId, approved, reason: approved ? '编码页已允许' : '编码页已拒绝' }));
+  } else {
+    post('/api/coding/approvals/' + encodeURIComponent(requestId), { approved }).catch(e => toast(e.message, true));
+  }
+  resolveApprovalCard(requestId, approved);
+}
+
+async function loadPendingApprovals() {
+  try {
+    const data = await api('/api/coding/approvals');
+    (data.approvals || []).forEach(addApprovalCard);
+  } catch (e) { /* 忽略 */ }
+}
+
+// ===== 启动 / 停止闭环 =====
+async function refreshStatus() {
+  try {
+    const st = await api('/api/coding/loop/status');
+    setRunning(!!st.busy);
+    if (st.current) hydrateCurrent(st.current);
+  } catch (e) { /* 忽略 */ }
+}
+
+function hydrateCurrent(cur) {
+  if (document.getElementById('hydrated-' + cur.id)) return;
+  const box = chat();
+  const marker = document.createElement('div');
+  marker.id = 'hydrated-' + cur.id;
+  box.appendChild(marker);
+  addSys(`已恢复进行中的闭环：${cur.goal}`);
+  (cur.steps || []).forEach(s => {
+    if (s.summary) addAssistant(s.summary);
+    if (s.check) addCheck(s.check.ok, s.check.reason);
+  });
+}
+
+function setRunning(running) {
+  RUNNING = running;
+  document.getElementById('btn-send').disabled = running;
+  document.getElementById('btn-stop').style.display = running ? 'block' : 'none';
+  document.getElementById('loop-state').textContent = running ? '执行中…' : '空闲';
+}
+
+async function sendGoal() {
+  const goal = document.getElementById('c-goal').value.trim();
+  if (!goal) { toast('先写目标', true); return; }
+  if (!CURRENT_TASK) { toast('先在左边选一个工作区', true); return; }
+  const body = {
+    taskId: CURRENT_TASK,
+    goal,
+    model: document.getElementById('c-model').value || undefined,
+    maxIterations: parseInt(document.getElementById('c-iters').value, 10) || 5,
+    passCommand: document.getElementById('c-pass').value.trim()
+  };
+  addUser(goal);
+  try {
+    const r = await post('/api/coding/loop/start', body);
+    if (r.success === false) throw new Error(r.error || '启动失败');
+    document.getElementById('c-goal').value = '';
+    setRunning(true);
+  } catch (e) { addSys('启动失败：' + e.message, true); toast(e.message, true); }
+}
+
+async function stopLoop() {
+  try {
+    await post('/api/coding/loop/stop', { taskId: CURRENT_TASK || undefined });
+    toast('已请求停止，本轮结束后回滚到最近绿点');
+  } catch (e) { toast(e.message, true); }
+}
+
+// ===== WebSocket：编码事件 + 审批 =====
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  try { WS = new WebSocket(`${proto}://${location.host}`); }
+  catch (e) { return; }
+  WS.onopen = () => {
+    // 报上登录用户名，后端审批广播时按 owner 精准投递，不窜到主界面
+    if (ME && ME.username) WS.send(JSON.stringify({ type: 'ws-auth', username: ME.username }));
+    document.getElementById('loop-state').textContent = RUNNING ? '执行中…' : '空闲';
+  };
+  WS.onclose = () => {
+    WS = null;
+    setTimeout(() => { if (!WS) connectWs(); }, 2500);
+  };
+  WS.onerror = () => { /* 断线由 onclose 处理 */ };
+  WS.onmessage = (ev) => {
+    let data;
+    try { data = JSON.parse(ev.data); } catch (e) { return; }
+    if (data.type === 'coding-event') { handleCodingEvent(data); return; }
+    if (data.type === 'tool-confirm-request') {
+      // 只处理属于当前登录用户的编码审批（其它审批归主界面弹窗）
+      if (data.owner && ME && data.owner !== ME.username) return;
+      if (!data.owner) return;
+      addApprovalCard(data);
+    }
+  };
+}
+
+function handleCodingEvent(ev) {
+  if (ev.owner && ME && ev.owner !== ME.username) return;
+  if (ev.taskId && CURRENT_TASK && ev.taskId !== CURRENT_TASK) return;
+  switch (ev.kind) {
+    case 'run_start':
+      addSys(`闭环启动：${ev.goal}（底模 ${ev.model === 'custom' ? '自定义API' : ev.model} · 最多 ${ev.maxIterations} 轮 · 信任档 ${ev.trust}）`);
+      setRunning(true);
+      break;
+    case 'iteration':
+      addRound(ev.iteration, ev.maxIterations);
+      break;
+    case 'assistant':
+      if (ev.text) addAssistant(ev.text);
+      break;
+    case 'tool_call':
+      addToolCall(ev.name, ev.args);
+      break;
+    case 'tool_result':
+      finishToolCall(ev.ok !== false, ev.output);
+      break;
+    case 'check':
+      addCheck(ev.ok, ev.reason);
+      break;
+    case 'thinking':
+      if (ev.text) addThinking(ev.text);
+      break;
+    case 'run_end': {
+      setRunning(false);
+      const label = { passed: '通过', failed: '未过判据', stopped: '已停止', timeout: '超时熔断', error: '异常' }[ev.status] || ev.status;
+      addSys(`闭环结束：${label}${ev.rolledBackTo ? '（已回滚到 ' + ev.rolledBackTo.slice(0, 8) + '）' : ''}`, ev.status !== 'passed');
+      if (ev.error) addSys(ev.error, true);
+      loadTree();
+      const tab = parseKey(ACTIVE_FILE);
+      if (tab.taskId === CURRENT_TASK && tab.path) openFile(tab.path);
+      break;
+    }
+  }
+}
+
+function openVscode() {
+  post('/api/coding/open-vscode', {}).then(() => toast('已调用 VS Code')).catch(e => toast(e.message, true));
+}
+
+// 打开工作区目录到文件管理器
+function revealDir() {
+  if (!CURRENT_TASK) { toast('先选一个工作区', true); return; }
+  post('/api/coding/reveal', { taskId: CURRENT_TASK })
+    .then(r => { if (r.success) toast('已在文件管理器打开'); else toast(r.error || '打开失败', true); })
+    .catch(e => toast(e.message, true));
+}
+
+// 导入本地目录弹窗
+function openImportModal() {
+  const m = document.getElementById('import-modal');
+  m.classList.add('open');
+  document.getElementById('im-taskid').value = '';
+  document.getElementById('im-path').value = '';
+  document.getElementById('im-manual').value = '';
+  document.getElementById('im-hint').textContent = '';
+  browseImportDir('');
+}
+function closeImportModal() { document.getElementById('import-modal').classList.remove('open'); }
+
+async function browseImportDir(dir) {
+  const box = document.getElementById('im-browser');
+  try {
+    const r = await api('/api/coding/browse?dir=' + encodeURIComponent(dir || ''));
+    if (r.success === false) { box.innerHTML = `<div class="empty">${esc(r.error)}</div>`; return; }
+    document.getElementById('im-path').value = r.path || '';
+    const entries = r.entries || [];
+    if (!entries.length) { box.innerHTML = '<div class="empty">无子目录</div>'; return; }
+    box.innerHTML = entries.map(e => {
+      const isDrive = e.path && e.path.length <= 3 && e.path.endsWith(':\\');
+      const icon = isDrive ? '💽' : '📁';
+      return `<div class="tree-item" style="padding-left:6px;" onclick="browseImportDir('${jsq(e.path)}')">
+        <span>${icon}</span><span>${esc(e.name)}</span>
+      </div>`;
+    }).join('');
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function confirmImport() {
+  const taskId = document.getElementById('im-taskid').value.trim();
+  const manual = document.getElementById('im-manual').value.trim();
+  const current = document.getElementById('im-path').value.trim();
+  const sourcePath = manual || current;
+  const hint = document.getElementById('im-hint');
+  if (!taskId) { hint.textContent = '先填工作区名'; hint.style.color = 'var(--red)'; return; }
+  if (!sourcePath) { hint.textContent = '先选或填一个目录路径'; hint.style.color = 'var(--red)'; return; }
+  try {
+    const r = await post('/api/coding/import-dir', { taskId, sourcePath, trust: TRUST });
+    if (r.success === false) { hint.textContent = r.error || '导入失败'; hint.style.color = 'var(--red)'; return; }
+    closeImportModal();
+    await loadWorkspaces();
+    await selectTask(r.taskId || taskId);
+    toast('目录已导入为工作区');
+  } catch (e) { hint.textContent = e.message; hint.style.color = 'var(--red)'; }
+}
+
+boot();
+</script>
+</body>
+</html>

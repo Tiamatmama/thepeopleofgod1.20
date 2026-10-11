@@ -1,0 +1,62 @@
+@echo off
+title 情感中枢服务器
+cls
+
+echo.
+echo ====================================
+echo       情感中枢系统 - 服务器
+echo ====================================
+echo.
+
+cd /d "%~dp0.."
+
+set NODE_PATH=C:\Users\23703\.local\lib\nodejs\node.exe
+
+echo [1/3] Check Node.js...
+if not exist "%NODE_PATH%" (
+    echo ERROR: Node.js not found!
+    echo.
+    echo Please check: %NODE_PATH%
+    echo.
+    echo If path is wrong, edit this file.
+    echo.
+    pause
+    exit /b 1
+)
+echo OK: Node.js found
+
+echo.
+echo [2/3] Check project files...
+if not exist "src\server\index.js" (
+    echo ERROR: Server file not found!
+    echo.
+    pause
+    exit /b 1
+)
+echo OK: Project files found
+
+echo.
+echo [3/3] Starting server...
+echo.
+echo Address: http://localhost:41888
+echo Control: %~dp0..\public\continue.html
+echo.
+echo Press Ctrl+C to stop
+echo.
+echo ====================================
+echo.
+
+"%NODE_PATH%" "src\server\index.js"
+
+if %errorlevel% neq 0 (
+    echo.
+    echo ERROR: Server exited with code %errorlevel%
+    echo.
+    pause
+)
+
+if %errorlevel% equ 0 (
+    echo.
+    echo Server stopped
+    pause
+)

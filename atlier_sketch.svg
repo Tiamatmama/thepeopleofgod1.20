@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800">
+<rect width="800" height="800" fill="#ffffff"/>
+<g fill="none" stroke="#111" stroke-width="3">
+  <ellipse cx="400" cy="380" rx="170" ry="210"/>
+  <path d="M235 340 A 165 165 0 0 1 565 340"/>
+  <line x1="300" y1="250" x2="332" y2="362"/>
+  <line x1="500" y1="250" x2="468" y2="362"/>
+  <ellipse cx="400" cy="390" rx="115" ry="155"/>
+  <path d="M320 385 A 35 12 0 0 0 390 385"/>
+  <path d="M410 385 A 35 12 0 0 0 480 385"/>
+  <line x1="380" y1="470" x2="420" y2="470"/>
+</g>
+<polygon points="255,545 400,585 545,545 575,745 225,745" fill="#111"/>
+<polygon points="360,570 400,640 440,570" fill="#ffffff"/>
+</svg>
