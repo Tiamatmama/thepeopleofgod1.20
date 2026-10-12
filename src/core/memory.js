@@ -200,6 +200,7 @@ class MemoryModule {
         relationshipScore: 0,
         emotionHistory: [],
         summaryMemory: [],
+        tombstones: [],
         lastSummaryTime: Date.now(),
         eventsSinceLastSummary: 0,
         address: this.normalizeAddress(null),
@@ -225,6 +226,7 @@ class MemoryModule {
       memories: userStore.memories,
       relationshipScore: userStore.relationshipScore,
       summaryMemory: userStore.summaryMemory,
+      tombstones: userStore.tombstones || [],
       lastSummaryTime: userStore.lastSummaryTime,
       eventsSinceLastSummary: userStore.eventsSinceLastSummary,
       emotionHistory: userStore.emotionHistory,
@@ -253,6 +255,7 @@ class MemoryModule {
           relationshipScore: data.relationshipScore || 0,
           emotionHistory: data.emotionHistory || [],
           summaryMemory: data.summaryMemory || [],
+          tombstones: data.tombstones || [],
           lastSummaryTime: data.lastSummaryTime || Date.now(),
           eventsSinceLastSummary: data.eventsSinceLastSummary || 0,
           address: this.normalizeAddress(data.address),
@@ -294,6 +297,7 @@ class MemoryModule {
           relationshipScore: data.relationshipScore || 0,
           emotionHistory: [],
           summaryMemory: data.summaryMemory || [],
+          tombstones: data.tombstones || [],
           lastSummaryTime: data.lastSummaryTime || Date.now(),
           eventsSinceLastSummary: data.eventsSinceLastSummary || 0,
           address: this.normalizeAddress(data.address),
@@ -332,6 +336,8 @@ class MemoryModule {
     const text = (typeof rawText === 'string' && rawText.trim().length > 0)
       ? rawText.trim()
       : (typeof processedInput?.scene === 'string' ? processedInput.scene.trim() : '');
+    // 主情绪强度：写入时就拿得到的、除情绪值外的第二个 salience 信号（P2/DB-3）
+    const emotionIntensity = this.emotionIntensityOf(processedInput?.emotion);
 
     const memory = {
       id: Date.now() + Math.random(),
@@ -342,12 +348,13 @@ class MemoryModule {
       emotion: processedInput?.emotion || null,
       created_at: new Date(),
       // 🧠 类脑记忆生命周期字段（老数据缺字段时各方法按默认值兜底，向后兼容）
-      salience: memoryLifecycle.initialSalience(value), // 0~1 显著性：决定遗忘速度
+      salience: memoryLifecycle.initialSalience(value, { intensity: emotionIntensity }), // 0~1 显著性：决定遗忘速度
       recallCount: 0,        // 只归「提取强化」：被召回次数
       lastRecallAt: 0,       // 上次被召回时间（衰减基准）
       tier: 'episodic',      // 'episodic' | 'semantic' | 'archived'
       modality: 'text',      // 阶段 1 只占位，多模态汇入留到阶段 4
-      consolidatedInto: null // 被巩固进语义记忆时指向目标 id（阶段 2）
+      consolidatedInto: null, // 被巩固进语义记忆时指向目标 id（阶段 2）
+      pinned: false          // 被用户钉住：豁免衰减/归档/淘汰/强化改写（DB-4）
     };
 
     // 没有可记住的内容时不落库，避免留下只有 id 的空壳记忆
@@ -357,6 +364,9 @@ class MemoryModule {
       if (!text.startsWith('【')) {
         memory.topicId = this.assignTopicId(key, text, memory.id);
       }
+      // 新开话题=高新颖度，并入旧话题=低：作为 salience 初值的第三个可得信号（P2/DB-3）
+      const novelty = (memory.topicId && String(memory.topicId) !== String(memory.id)) ? 0 : 1;
+      memory.salience = memoryLifecycle.initialSalience(value, { intensity: emotionIntensity, novelty });
       userStore.memories.push(memory);
       // 淘汰改为按「记得多牢」决定：先做遗忘归档扫描（节流），再按 retention 淘汰超出容量的
       this.maintainStore(key);
@@ -403,6 +413,7 @@ class MemoryModule {
       tier: 'episodic',
       modality: mode,          // 'vision' | 'screen'：与文本模态共享同一套生命周期
       consolidatedInto: null,
+      pinned: false,           // 视觉记忆默认不钉住（可由用户钉住，DB-4）
       visualSource: mode,      // 便于将来区分「她看到的」与「他说的」
       imagePath: imagePath ? String(imagePath) : '',
       question: typeof question === 'string' ? question.trim() : ''
@@ -1282,6 +1293,30 @@ class MemoryModule {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
     return memoryLifecycle.lifecycleStats(userStore, Date.now());
+  }
+
+  // 从情绪对象里取主情绪强度（0~1），缺失/非法一律回 0：只作为 salience 的一个弱信号
+  emotionIntensityOf(emotion) {
+    const raw = Number(emotion && emotion.intensity);
+    return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+  }
+
+  // 遗忘留痕只读读取（元记忆/反思用）：最近 limit 条「曾忘过什么」
+  getMemoryTombstones(userId = 'default', limit = 20) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return memoryLifecycle.listTombstones(userStore, limit);
+  }
+
+  // 钉住/取消钉住某条记忆（DB-4）：被钉住的记忆豁免衰减/归档/淘汰/强化改写，持久化生效
+  setMemoryPinned(userId = 'default', memoryId, pinned = true) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const memory = userStore.memories.find((m) => m && String(m.id) === String(memoryId));
+    if (!memory) return false;
+    memory.pinned = !!pinned;
+    this.saveUserMemories(key);
+    return true;
   }
 
   close() {

@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-    isProtected, isDurable, clamp01, initialSalience, computeRetention,
-    applyForgetting, evictOverflow, reinforce, lifecycleStats
+    isProtected, isPinned, isDurable, clamp01, initialSalience, computeRetention,
+    applyForgetting, evictOverflow, reinforce, lifecycleStats, listTombstones
 } = require('../src/core/memoryLifecycle');
 
 const DAY = 86400000;
@@ -246,4 +246,98 @@ test('lifecycleStats：语义记忆单独计档且不计入平均保留度', () 
     assert.equal(stats.archived, 0);
     // 语义记忆被跳过，只剩新鲜情景记忆参与统计 → 平均保留度为 1
     assert.ok(Math.abs(stats.avgRetention - 1) < 1e-9);
+});
+
+test('initialSalience：情感强度与新颖度作为可得信号抬高初值，不传时向后兼容', () => {
+    // 旧调用（不传 extra）结果不变
+    assert.equal(initialSalience(0), 0.3);
+    assert.equal(initialSalience(0.5), 0.55);
+    assert.equal(initialSalience(2), 1);
+    // 情绪强度 0.15 权重、新颖度 0.05 权重
+    assert.ok(Math.abs(initialSalience(0, { intensity: 1 }) - 0.45) < 1e-9);
+    assert.ok(Math.abs(initialSalience(0, { intensity: 1, novelty: 1 }) - 0.5) < 1e-9);
+    // 仍受上限 1 约束
+    assert.equal(initialSalience(2, { intensity: 1, novelty: 1 }), 1);
+    // 单调：加信号只会更显著
+    assert.ok(initialSalience(0, { intensity: 1 }) > initialSalience(0));
+});
+
+test('isPinned / isDurable：钉住的记忆视为耐久', () => {
+    assert.equal(isPinned({ pinned: true }), true);
+    assert.equal(isPinned({ pinned: false }), false);
+    assert.equal(isPinned({}), false);
+    assert.equal(isPinned(null), false);
+    assert.equal(isDurable({ data: '普通原话', pinned: true }), true);
+});
+
+test('applyForgetting：钉住的记忆不参与归档/删除', () => {
+    const now = Date.now();
+    const pinned = mem(400, { pinned: true, salience: 0.3, recallCount: 0 });
+    const store = { memories: [pinned, mem(400)] };
+    const r = applyForgetting(store, now);
+    assert.equal(r.scanned, 1);          // 钉住的不计入扫描
+    assert.equal(r.pruned, 1);           // 只有没钉住的那条被删
+    assert.equal(store.memories.length, 1);
+    assert.equal(store.memories[0], pinned);
+    assert.equal(pinned.tier, 'episodic'); // 钉住条目 tier 不变
+});
+
+test('evictOverflow：钉住的记忆不会被溢出淘汰挤掉', () => {
+    const now = Date.now();
+    const pinned = mem(400, { pinned: true });
+    const store = { memories: [pinned, mem(40), mem(30), mem(20), mem(10)] };
+    const removed = evictOverflow(store, now, { evictLimit: 3 });
+    assert.equal(removed, 2);
+    assert.equal(store.memories.length, 3);
+    assert.ok(store.memories.includes(pinned));
+});
+
+test('reinforce：钉住的记忆不被提取强化改写', () => {
+    const now = Date.now();
+    const pinned = mem(0, { pinned: true, salience: 0.5, recallCount: 0 });
+    assert.equal(reinforce([pinned], now), 0);
+    assert.equal(pinned.recallCount, 0);
+    assert.equal(pinned.salience, 0.5);
+    assert.equal(pinned.lastRecallAt, undefined);
+});
+
+test('applyForgetting：删除时留下遗忘痕迹（tombstone）', () => {
+    const now = Date.now();
+    const store = { memories: [mem(400, { topicId: 'T1', salience: 0.35 })] };
+    applyForgetting(store, now);
+    assert.equal(store.memories.length, 0);
+    assert.equal(store.tombstones.length, 1);
+    assert.equal(store.tombstones[0].topicId, 'T1');
+    assert.equal(store.tombstones[0].prunedAt, now);
+    assert.ok(Math.abs(store.tombstones[0].lastSalience - 0.35) < 1e-9);
+});
+
+test('applyForgetting：老数据没有 tombstones 字段也能正常工作', () => {
+    const now = Date.now();
+    const store = { memories: [mem(400)] };   // 无 tombstones 字段
+    assert.doesNotThrow(() => applyForgetting(store, now));
+    assert.equal(store.tombstones.length, 1);
+});
+
+test('applyForgetting：遗忘痕迹容量封顶，超出按 FIFO 丢弃最早的', () => {
+    const now = Date.now();
+    const store = {
+        memories: [mem(400)],
+        tombstones: [
+            { topicId: 'old', prunedAt: 1, lastSalience: 0.1 },
+            { topicId: 'newer', prunedAt: 2, lastSalience: 0.1 }
+        ]
+    };
+    applyForgetting(store, now, { tombstoneLimit: 2 });
+    assert.equal(store.tombstones.length, 2);
+    assert.equal(store.tombstones[0].topicId, 'newer'); // 最早的 'old' 被挤掉
+    assert.equal(store.tombstones[1].topicId, null);    // 新留痕 topicId 缺失回 null
+});
+
+test('listTombstones：只读返回最近 limit 条，非法输入安全兜底', () => {
+    const store = { tombstones: [{ prunedAt: 1 }, { prunedAt: 2 }, { prunedAt: 3 }] };
+    assert.equal(listTombstones(store, 2).length, 2);
+    assert.equal(listTombstones(store, 2)[1].prunedAt, 3); // 取最近的两条
+    assert.equal(listTombstones(null).length, 0);
+    assert.equal(listTombstones(store, 0).length, 0);
 });

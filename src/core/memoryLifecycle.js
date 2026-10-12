@@ -16,7 +16,10 @@ const DEFAULTS = {
   archiveRetention: 0.3,     // retention 低于此值 → 转 tier='archived'（移出默认召回池，不删除）
   pruneRetention: 0.05,      // retention 低于此值且从未被召回 → 真正删除
   reinforceSalienceStep: 0.05, // 每被召回一次，salience 的增量
-  reinforceSalienceMax: 1    // salience 上限
+  reinforceSalienceMax: 1,   // salience 上限
+  tombstoneLimit: 200,       // 遗忘留痕（tombstone）容量上限，超出按 FIFO 丢弃
+  salienceEmotionWeight: 0.15, // 主情绪强度对 salience 初值的增益权重（P2/DB-3）
+  salienceNoveltyWeight: 0.05  // 新颖度（是否开新话题）对 salience 初值的增益权重（P2/DB-3）
 };
 
 // 系统生成的条目（滚动归档摘要等，正文以【开头）不参与衰减/归档/淘汰/强化：
@@ -25,13 +28,21 @@ function isProtected(memory) {
   return !!(memory && typeof memory.data === 'string' && memory.data.startsWith('【'));
 }
 
+// 被用户「钉住」的记忆：豁免衰减/归档/淘汰，也不被提取强化改写。
+// 这是角色共识「有一格不许任何人替我动」的直接落地（见《记忆系统融合方案》DB-4）
+function isPinned(memory) {
+  return !!(memory && memory.pinned);
+}
+
 // 耐久条目：不参与遗忘衰减、不进淘汰池、不被提取强化改写。
 //  - 系统生成的摘要（isProtected）本来就是旁路产物
+//  - 用户钉住的记忆（isPinned）：由用户显式要求长期保留
 //  - 语义记忆（tier='semantic'）是「学到的稳定认识」，不是一次经历：它应长期留存，
 //    被遗忘曲线淡出或被归档降级都会把它这条学习成果弄丢（务必与 isProtected 区别开：
 //    isProtected 只看正文前缀，语义记忆正文不是【开头）
 function isDurable(memory) {
   if (isProtected(memory)) return true;
+  if (isPinned(memory)) return true;
   return !!(memory && memory.tier === 'semantic');
 }
 
@@ -41,9 +52,19 @@ function clamp01(x) {
   return Math.max(0, Math.min(1, n));
 }
 
-// salience 初值：情感越强越不容易忘，落在 [0.3, 0.8]
-function initialSalience(value) {
-  return clamp01(0.3 + 0.5 * Math.abs(Number(value) || 0));
+// salience 初值：情感越强越不容易忘，落在 [0.3,1]。
+// 可选 extra 传入另外两个「写入时就拿得到」的信号（P2/DB-3）：
+//   intensity —— 主情绪强度 0~1；novelty —— 是否开启新话题 0/1。
+// 不传 extra 时与旧版单维公式完全等价（向后兼容）。
+function initialSalience(value, extra = {}) {
+  const intensity = clamp01(extra && extra.intensity);
+  const novelty = clamp01(extra && extra.novelty);
+  return clamp01(
+    0.3
+    + 0.5 * Math.abs(Number(value) || 0)
+    + DEFAULTS.salienceEmotionWeight * intensity
+    + DEFAULTS.salienceNoveltyWeight * novelty
+  );
 }
 
 // 记忆稳定性 S（天）与当前保留度 retention ∈ (0,1]
@@ -79,6 +100,17 @@ function applyForgetting(store, now = Date.now(), opts = {}) {
 
     // 忘到阈值以下且从没被想起过 → 真正删除，腾出容量
     if (retention <= cfg.pruneRetention && recallCount === 0) {
+      // 遗忘留痕：删除前记一笔「曾忘过什么」，供反思/元记忆读取（角色共识「别当成从没发生过」）
+      if (!Array.isArray(store.tombstones)) store.tombstones = [];
+      store.tombstones.push({
+        topicId: memory.topicId || null,
+        prunedAt: now,
+        lastSalience: clamp01(memory.salience != null ? memory.salience : initialSalience(memory.value))
+      });
+      // 容量封顶：超出按 FIFO 丢弃最早的留痕，避免无限膨胀
+      if (store.tombstones.length > cfg.tombstoneLimit) {
+        store.tombstones.splice(0, store.tombstones.length - cfg.tombstoneLimit);
+      }
       result.pruned++;
       continue;
     }
@@ -170,9 +202,17 @@ function lifecycleStats(store, now = Date.now(), opts = {}) {
   return stats;
 }
 
+// 只读：取最近 limit 条遗忘留痕（元记忆/反思用），不改动 store
+function listTombstones(store, limit = 20) {
+  const list = store && Array.isArray(store.tombstones) ? store.tombstones : [];
+  const n = Math.max(0, Math.floor(Number(limit)) || 0);
+  return n > 0 ? list.slice(-n) : [];
+}
+
 module.exports = {
   DEFAULTS,
   isProtected,
+  isPinned,
   isDurable,
   clamp01,
   initialSalience,
@@ -180,5 +220,6 @@ module.exports = {
   applyForgetting,
   evictOverflow,
   reinforce,
-  lifecycleStats
+  lifecycleStats,
+  listTombstones
 };
