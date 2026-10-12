@@ -1,7 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 const OptimizedStorage = require('../storage/optimizedStorage');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 const MemoryVectorStore = require('../learning/memoryVectorStore');
+// 🧠 类脑记忆生命周期（遗忘/强化/归档/淘汰）纯逻辑，见《类脑记忆生命周期设计方案（v2）》
+const memoryLifecycle = require('./memoryLifecycle');
+// 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见方案 §4.5
+const memoryConsolidation = require('./memoryConsolidation');
+// 🧠 自我模型（反思落地）的规范化/去重/解析纯逻辑，见方案 §4.6
+const selfModelModule = require('./selfModel');
 
 // 滚动版归档摘要的固定前缀：只认这个前缀，历史上老格式的【早期对话摘要】不会被改动
 const ARCHIVE_SUMMARY_PREFIX = '【早期对话摘要·滚动】';
@@ -62,10 +69,23 @@ class MemoryModule {
     }
     
     this.storagePath = path.join(__dirname, '../../data');
-    
+
+    // 🧠 自我模型（关于「她自己」的稳定认知）：按「用户基础身份」存，
+    // 不分角色态/AI 态——她对「他这个人」的认知是跨分档共享的
+    this.selfModels = {};
+    this.selfModelDir = path.join(this.storagePath, 'self_model');
+
     this.ensureStorageDir();
     
     this.loadAllUserMemories();
+
+    // 🧠 提取强化会产生写入，但召回在正式回复主链路上——不能每次召回都同步写盘。
+    // 这里用「脏键 + 节流落盘」合并写入：内存里先改，flushDirty 定时批量落盘
+    this._dirtyKeys = new Set();
+    this._flushTimer = null;
+    this._flushDelayMs = 30 * 1000;          // 30s 合并写一次
+    this._lastSweepAt = 0;                    // 上次全量遗忘扫描时间
+    this.SWEEP_INTERVAL_MS = 10 * 60 * 1000;  // 遗忘扫描节流：10 分钟跑一次
   }
   
   ensureStorageDir() {
@@ -77,6 +97,10 @@ class MemoryModule {
     if (!fs.existsSync(userMemDir)) {
       fs.mkdirSync(userMemDir, { recursive: true });
     }
+
+    if (!fs.existsSync(this.selfModelDir)) {
+      fs.mkdirSync(this.selfModelDir, { recursive: true });
+    }
   }
   
   // 记忆分区键：把裸 userId 规范成「用户 + 记忆分区」的档名
@@ -87,6 +111,13 @@ class MemoryModule {
     const base = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
     if (/__(?:role|ai)$/.test(base)) return base;
     return `${base}__${scope === 'ai' ? 'ai' : 'role'}`;
+  }
+
+  // 自我模型的存储键：剥掉角色态/AI 态分档后缀，回到「这个用户本人」。
+  // 这样 ledger（用裸 userId 写）与提示词注入（用分档键读）能对齐到同一份自我认知
+  baseUserKey(userId) {
+    const base = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
+    return base.replace(/__(?:role|ai)$/, '') || 'default';
   }
 
   // 称呼表：角色对用户这个人的认知——她把用户叫什么、用户把她叫什么。
@@ -202,7 +233,7 @@ class MemoryModule {
     
     const filePath = path.join(userMemDir, `${key}.json`);
     try {
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+      writeJsonAtomicSync(filePath, data);
       console.log(`[Memory] 用户 ${key} 的记忆已保存`);
     } catch (error) {
       console.error(`[Memory] 保存用户 ${key} 记忆失败:`, error);
@@ -309,7 +340,14 @@ class MemoryModule {
       value,
       data: text,
       emotion: processedInput?.emotion || null,
-      created_at: new Date()
+      created_at: new Date(),
+      // 🧠 类脑记忆生命周期字段（老数据缺字段时各方法按默认值兜底，向后兼容）
+      salience: memoryLifecycle.initialSalience(value), // 0~1 显著性：决定遗忘速度
+      recallCount: 0,        // 只归「提取强化」：被召回次数
+      lastRecallAt: 0,       // 上次被召回时间（衰减基准）
+      tier: 'episodic',      // 'episodic' | 'semantic' | 'archived'
+      modality: 'text',      // 阶段 1 只占位，多模态汇入留到阶段 4
+      consolidatedInto: null // 被巩固进语义记忆时指向目标 id（阶段 2）
     };
 
     // 没有可记住的内容时不落库，避免留下只有 id 的空壳记忆
@@ -320,9 +358,8 @@ class MemoryModule {
         memory.topicId = this.assignTopicId(key, text, memory.id);
       }
       userStore.memories.push(memory);
-      if (userStore.memories.length > 1000) {
-        userStore.memories.shift();
-      }
+      // 淘汰改为按「记得多牢」决定：先做遗忘归档扫描（节流），再按 retention 淘汰超出容量的
+      this.maintainStore(key);
       // 🧠 本地落完后异步双写一份向量，不 await、不阻塞回复，云端挂了只警告
       this.queueVectorUpsert(key, memory);
     }
@@ -337,6 +374,46 @@ class MemoryModule {
     
     this.saveUserMemories(key);
     
+    return memory;
+  }
+
+  // 🧠 阶段 4｜多模态汇入：把视觉/屏幕记忆（camera/screen 的文字总结）写进主记忆生命周期。
+  // 与 storeMemory 的差异：没有「用户原话」，不参与好感度与滚动摘要计数，
+  // 但和普通情景记忆一样进入 salience / 遗忘 / 提取强化 / 巩固链路（modality 标明来源）。
+  // scope 走与文本记忆一致的分区规则：camera/screen 是 AI 态专属，正常落到 *__ai 档
+  storeVisualMemory(userId = 'default', { summary = '', imagePath = '', modality = 'vision', scope = 'role', question = '' } = {}) {
+    const key = this.normalizeScopeKey(userId, scope);
+    const text = typeof summary === 'string' ? summary.trim() : '';
+    if (text.length === 0) return null;
+    const userStore = this.getUserMemoryStore(key);
+    // 只认三种来源：vision（摄像头）/ screen（屏幕）/ audio（暂未接入）→ 其余一律归 vision
+    const mode = (modality === 'screen' || modality === 'audio') ? modality : 'vision';
+    const memory = {
+      id: Date.now() + Math.random(),
+      type: 'text',
+      timestamp: Date.now(),
+      value: 0,
+      data: text,
+      emotion: null,
+      created_at: new Date(),
+      // 看到的是一段「可见事实」，不按对话情感加权，给中性初值 0.3
+      salience: memoryLifecycle.initialSalience(0),
+      recallCount: 0,
+      lastRecallAt: 0,
+      tier: 'episodic',
+      modality: mode,          // 'vision' | 'screen'：与文本模态共享同一套生命周期
+      consolidatedInto: null,
+      visualSource: mode,      // 便于将来区分「她看到的」与「他说的」
+      imagePath: imagePath ? String(imagePath) : '',
+      question: typeof question === 'string' ? question.trim() : ''
+    };
+    // 与同期文本记忆做话题聚类，使其能被「按话题补齐」成组带出
+    memory.topicId = this.assignTopicId(key, text, memory.id);
+    userStore.memories.push(memory);
+    this.maintainStore(key);
+    this.queueVectorUpsert(key, memory);
+    this.saveUserMemories(key);
+    console.log(`[Memory] 已汇入${mode === 'screen' ? '屏幕' : '视觉'}记忆（${maskKey(key)}）：${text.slice(0, 40)}`);
     return memory;
   }
 
@@ -373,6 +450,173 @@ class MemoryModule {
     }
 
     return this.storeMemory({ value: 0, scene: text }, userId, text);
+  }
+
+  // 🧠 巩固（阶段 2）：挑出可被抽象成「语义结论」的情景记忆候选（纯逻辑在 memoryConsolidation）
+  getConsolidationCandidates(userId = 'default', opts = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return memoryConsolidation.selectCandidates(userStore.memories, opts);
+  }
+
+  // 🧠 批量取向量（巩固分组用）：向量库不可用或任一条失败都返回 null，
+  // 让上层退化为「字面相似」粗分组，功能不中断
+  async embedTexts(texts) {
+    const list = Array.isArray(texts) ? texts : [];
+    if (!this.vectorStore || !this.vectorStore.isEnabled()) return null;
+    try {
+      const vectors = [];
+      for (const text of list) {
+        const vector = await this.vectorStore.embed(text);
+        vectors.push(Array.isArray(vector) ? vector : null);
+      }
+      return vectors;
+    } catch (error) {
+      console.warn('[Memory] 巩固取向量失败，退化为字面聚类:', error.message);
+      return null;
+    }
+  }
+
+  // 🧠 写回一条语义记忆（学习产物）。直接构造而不走 storeMemory：
+  // 语义记忆没有「用户原话」语义，也没有话题聚类/好感度主链路，走 storeMemory 会产生副作用
+  upsertSemanticMemory(userId = 'default', text, { sourceIds = [] } = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const content = typeof text === 'string' ? text.trim() : '';
+    if (content.length === 0) return null;
+    const userStore = this.getUserMemoryStore(key);
+    const memory = {
+      id: Date.now() + Math.random(),
+      type: 'text',
+      timestamp: Date.now(),
+      value: 0,
+      data: content,
+      emotion: null,
+      created_at: new Date(),
+      salience: 0.7,          // 语义结论是「学到的稳定认识」，给较高初值
+      recallCount: 0,
+      lastRecallAt: 0,
+      tier: 'semantic',       // 耐久条目：不衰减/不归档/不进淘汰池（见 memoryLifecycle.isDurable）
+      modality: 'text',
+      consolidatedInto: null,
+      sourceMemoryIds: (Array.isArray(sourceIds) ? sourceIds : []).map(String)
+    };
+    userStore.memories.push(memory);
+    this.queueVectorUpsert(key, memory);
+    this.saveUserMemories(key);
+    console.log(`[Memory] 已巩固出语义记忆（${maskKey(key)}，源 ${memory.sourceMemoryIds.length} 条）: ${content.slice(0, 40)}`);
+    return memory;
+  }
+
+  // 🧠 标注源情景记忆：指向语义记忆并把 salience 减半、转 archived，
+  // 使其不再长期占召回池与 token（同时也让它们不再进入下一轮巩固候选）
+  linkConsolidated(userId = 'default', { sourceIds = [], semanticId = null } = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const ids = new Set((Array.isArray(sourceIds) ? sourceIds : []).map(String));
+    if (ids.size === 0) return 0;
+    let changed = 0;
+    for (const memory of userStore.memories) {
+      if (!memory || !ids.has(String(memory.id))) continue;
+      memory.consolidatedInto = semanticId != null ? String(semanticId) : null;
+      memory.tier = 'archived';
+      const base = memory.salience != null
+        ? memoryLifecycle.clamp01(memory.salience)
+        : memoryLifecycle.initialSalience(memory.value);
+      memory.salience = base * 0.5;
+      changed++;
+    }
+    if (changed > 0) this.saveUserMemories(key);
+    return changed;
+  }
+
+  // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本
+  getSemanticMemories(userId = 'default', limit = 5) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return userStore.memories
+      .filter(memory => memory && memory.tier === 'semantic'
+        && typeof memory.data === 'string' && memory.data.trim().length > 0)
+      .sort((a, b) => {
+        const diff = memoryConsolidation.salienceOf(b) - memoryConsolidation.salienceOf(a);
+        if (diff !== 0) return diff;
+        return (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0);
+      })
+      .slice(0, Math.max(0, limit))
+      .map(memory => memory.data.trim());
+  }
+
+  // 🧠 取语义记忆的完整条目（带 id/时间），供自我模型提炼时溯源与去重（§4.6）
+  getSemanticMemoryEntries(userId = 'default', limit = 5) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return userStore.memories
+      .filter(memory => memory && memory.tier === 'semantic'
+        && typeof memory.data === 'string' && memory.data.trim().length > 0)
+      .sort((a, b) => {
+        const diff = memoryConsolidation.salienceOf(b) - memoryConsolidation.salienceOf(a);
+        if (diff !== 0) return diff;
+        return (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0);
+      })
+      .slice(0, Math.max(0, limit))
+      .map(memory => ({ id: memory.id, data: memory.data.trim(), timestamp: Number(memory.timestamp) || 0 }));
+  }
+
+  // 🧠 自我模型（阶段 3）：关于「她自己」的稳定认知，存 data/self_model/{baseKey}.json。
+  // 懒加载 + 缓存，读写都按基础身份键（跨角色态/AI 态共享）
+  loadSelfModel(userId = 'default') {
+    const key = this.baseUserKey(userId);
+    if (this.selfModels[key] && this.selfModels[key].initialized) {
+      return this.selfModels[key];
+    }
+    const filePath = path.join(this.selfModelDir, `${key}.json`);
+    let model = selfModelModule.normalizeModel(null);
+    if (fs.existsSync(filePath)) {
+      try {
+        model = selfModelModule.normalizeModel(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+      } catch (error) {
+        console.error(`[Memory] 加载 ${maskKey(key)} 的自我模型失败:`, error.message);
+      }
+    }
+    this.selfModels[key] = { ...model, initialized: true };
+    return this.selfModels[key];
+  }
+
+  saveSelfModel(userId = 'default') {
+    const key = this.baseUserKey(userId);
+    const model = this.loadSelfModel(key);
+    model.updatedAt = Date.now();
+    const filePath = path.join(this.selfModelDir, `${key}.json`);
+    const data = {
+      version: model.version || 1,
+      updatedAt: model.updatedAt,
+      traits: model.traits || []
+    };
+    try {
+      writeJsonAtomicSync(filePath, data);
+      console.log(`[Memory] 用户 ${key} 的自我模型已保存（${data.traits.length} 条）`);
+    } catch (error) {
+      console.error(`[Memory] 保存用户 ${key} 的自我模型失败:`, error);
+    }
+    return model;
+  }
+
+  // 并入一条自我认知：规范化 → 去重合并 → 限条落盘。返回 { merged, traits } 或 null
+  upsertSelfTrait(userId = 'default', input = {}) {
+    const trait = selfModelModule.normalizeTrait(input);
+    if (!trait) return null;
+    const model = this.loadSelfModel(userId);
+    const { traits, merged } = selfModelModule.mergeTrait(model.traits, trait);
+    model.traits = traits;
+    this.saveSelfModel(userId);
+    const key = this.baseUserKey(userId);
+    console.log(`[Memory] 用户 ${key} 的自我认知${merged ? '已更新' : '已新增'}：${trait.text}`);
+    return { merged, traits };
+  }
+
+  // 供提示词注入：取前 limit 条高置信自我认知纯文本（§七「严格限条」）
+  getSelfTraits(userId = 'default', limit = 3) {
+    const model = this.loadSelfModel(userId);
+    return selfModelModule.selectForInjection(model.traits, limit);
   }
 
   shouldGenerateSummary(userId = 'default') {
@@ -625,8 +869,11 @@ class MemoryModule {
   // 有查询词时按字符片段重合度排序；没有命中或未提供查询词时退回最近的记忆
   getRelevantMemories(userId = 'default', query = '', limit = 5) {
     const userStore = this.getUserMemoryStore(userId);
+    // 语义记忆不混进通用召回池：它走独立分区注入（见 output.js buildSemanticSection），
+    // 否则同一条既当「经历」又当「结论」被注入两次
     const items = userStore.memories.filter(
       memory => memory && typeof memory.data === 'string' && memory.data.trim().length > 0
+        && (memory.tier || 'episodic') !== 'semantic'
     );
     if (items.length === 0) return [];
 
@@ -658,8 +905,10 @@ class MemoryModule {
       }
     }
 
-    return expanded
-      .slice(0, limit + TOPIC_EXPAND_MAX_TOTAL)
+    const finalList = expanded.slice(0, limit + TOPIC_EXPAND_MAX_TOTAL);
+    // 🧠 提取即强化：被召回的记忆权重上升（内存改 + 节流落盘，不阻塞）
+    this.reinforceRecalled(userId, finalList);
+    return finalList
       .map(memory => String(memory.data || '').trim())
       .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
   }
@@ -844,11 +1093,15 @@ class MemoryModule {
       const picked = [];
       const seenTexts = new Set();
       // 🚫 和向量库同一套准入：原话自命中、最近 10 分钟的眼前对话、纯语气词短条目都不召回
+      // 「归档」条目默认不进召回池，但被强线索（向量高相似命中）带出时可唤醒
       const recentCutoff = Date.now() - 10 * 60 * 1000;
       const effectiveLen = (s) => String(s || '').replace(/[\s\p{P}，。！？、~…“”‘’（）()【】《》,.!?;:'"…·-]/gu, '').length;
-      const eligible = (memory) => {
+      const eligible = (memory, { allowArchived = false } = {}) => {
         const t = String((memory && memory.data) || '').trim();
         if (!t || t === keyword) return false;
+        // 语义记忆走独立分区注入，不进通用召回池（避免与结论重复注入）
+        if (memory && memory.tier === 'semantic') return false;
+        if (!allowArchived && memory && memory.tier === 'archived') return false;
         if ((memory.timestamp || 0) >= recentCutoff) return false;
         if (effectiveLen(t) < 4) return false;
         return true;
@@ -864,13 +1117,13 @@ class MemoryModule {
       // 1) 向量召回优先（已按相似度排序 + 已在向量层过滤自命中/近期/短条目），逐条回本地校验
       hits.forEach((hit) => {
         const local = byMid.get(hit.mid);
-        if (local && eligible(local)) pushOnce(local);
+        if (local && eligible(local, { allowArchived: true })) pushOnce(local);
       });
 
       // 2) 字面 bigram 补充：向量可能漏掉「用词不同但字眼重合」的强匹配
       const grams = this.toBigrams(keyword);
       const lexical = userStore.memories
-        .filter(eligible)
+        .filter((m) => eligible(m))
         .map((memory) => ({ memory, score: this.scoreMemoryRelevance(memory, grams) }))
         .filter((item) => item.score > 0)
         .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
@@ -879,7 +1132,7 @@ class MemoryModule {
       // 3) 还不够 limit 条就补最近的记忆，保证总有素材可用
       if (picked.length < limit) {
         userStore.memories
-          .filter(eligible)
+          .filter((m) => eligible(m))
           .slice(-limit)
           .reverse()
           .forEach((memory) => pushOnce(memory));
@@ -898,8 +1151,10 @@ class MemoryModule {
         }
       }
 
-      return expanded
-        .slice(0, limit + TOPIC_EXPAND_MAX_TOTAL)
+      const finalList = expanded.slice(0, limit + TOPIC_EXPAND_MAX_TOTAL);
+      // 🧠 提取即强化：召回命中的记忆权重上升，并把归档条目唤醒（内存改 + 节流落盘）
+      this.reinforceRecalled(key, finalList);
+      return finalList
         .map((memory) => String((memory && memory.data) || '').trim())
         .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
     } catch (error) {
@@ -960,13 +1215,81 @@ class MemoryModule {
     return preferences;
   }
 
-  cleanOldMemories(userId = 'default', days = 7) {
-    const userStore = this.getUserMemoryStore(userId);
-    const cutoffTime = Date.now() - (days * 24 * 60 * 60 * 1000);
-    userStore.memories = userStore.memories.filter(memory => memory.timestamp > cutoffTime);
+  // 🧠 记忆生命周期维护：遗忘归档扫描（节流）+ 溢出淘汰。
+  // 原先是「按天数删」的死代码，现改为 retention 驱动——忘记 ≠ 删除，先降级归档，再谈清理
+  cleanOldMemories(userId = 'default') {
+    const key = this.normalizeScopeKey(userId);
+    const result = this.maintainStore(key, { force: true });
+    this.saveUserMemories(key);
+    return result;
   }
-  
+
+  // 维护单个 store：归档扫描按 SWEEP_INTERVAL_MS 节流（全量遍历别每次写入都跑），
+  // 溢出淘汰很便宜，每次写入都跑。force=true 时立刻做一次完整遗忘扫描
+  maintainStore(userId = 'default', { force = false } = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const now = Date.now();
+    let sweep = null;
+    if (force || now - this._lastSweepAt >= this.SWEEP_INTERVAL_MS) {
+      this._lastSweepAt = now;
+      sweep = memoryLifecycle.applyForgetting(userStore, now);
+    }
+    const evicted = memoryLifecycle.evictOverflow(userStore, now);
+    if (sweep && (sweep.archived || sweep.pruned)) {
+      console.log(`[Memory] 生命周期维护（${maskKey(key)}）：归档 ${sweep.archived} / 清理 ${sweep.pruned} / 唤醒 ${sweep.recovered}`);
+    }
+    if (evicted > 0) {
+      console.log(`[Memory] 容量淘汰（${maskKey(key)}）：按记忆牢度移除 ${evicted} 条`);
+    }
+    return { sweep, evicted };
+  }
+
+  // 提取即强化：召回命中的记忆加权重，并标记脏键等待节流落盘
+  reinforceRecalled(userId, memories) {
+    const key = this.normalizeScopeKey(userId);
+    const changed = memoryLifecycle.reinforce(memories);
+    if (changed > 0) this.markDirty(key);
+    return changed;
+  }
+
+  // 标记脏键并安排一次节流落盘（默认 30s 合并写；定时器 unref 不阻塞进程退出）
+  markDirty(userId) {
+    const key = this.normalizeScopeKey(userId);
+    this._dirtyKeys.add(key);
+    if (this._flushTimer) return;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      this.flushDirty();
+    }, this._flushDelayMs);
+    if (this._flushTimer && typeof this._flushTimer.unref === 'function') this._flushTimer.unref();
+  }
+
+  // 把当前所有脏键批量落盘（顺带做一次维护），返回落盘的用户数
+  flushDirty() {
+    if (!this._dirtyKeys || this._dirtyKeys.size === 0) return 0;
+    const keys = Array.from(this._dirtyKeys);
+    this._dirtyKeys.clear();
+    for (const key of keys) {
+      this.maintainStore(key);
+      this.saveUserMemories(key);
+    }
+    return keys.length;
+  }
+
+  // 遗忘的可观测性：某用户的记忆生命周期快照（调参用，见方案 §九.7）
+  getMemoryLifecycleStats(userId = 'default') {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return memoryLifecycle.lifecycleStats(userStore, Date.now());
+  }
+
   close() {
+    if (this._flushTimer) {
+      clearTimeout(this._flushTimer);
+      this._flushTimer = null;
+    }
+    this.flushDirty();
   }
 }
 

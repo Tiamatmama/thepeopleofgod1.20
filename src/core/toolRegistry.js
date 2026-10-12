@@ -7,6 +7,7 @@ const CodeIntegrity = require('../tools/codeIntegrity');
 const ResearchCenter = require('./research');
 const CodingCenter = require('./coding');
 const SkillLibrary = require('./skills');
+const { AutoToolStore } = require('./autoToolStore');
 
 // 把 HTML 实体还原成普通字符（联网工具解析网页时用）
 function decodeHtmlEntities(text = '') {
@@ -1052,6 +1053,20 @@ class ToolRegistry {
     this.cameraController = null;
     // 屏幕 / 屏幕记忆模块：由服务端注入，AI 态才有机会用到（只留文字，不存原图）
     this.screenController = null;
+    // 自建工具存储（§8.12/§8.13）：情感履历判定该自己造工具时落在这里，执行体只做编排、不生成代码。
+    // steps[].tool 必须落在外置内置工具名单里，故把 TOOL_DEFINITIONS 的名字喂进去校验
+    this.autoToolStore = new AutoToolStore({
+      projectRoot: this.projectRoot,
+      desktopDir: DESKTOP_DIR,
+      builtinNames: TOOL_DEFINITIONS.map(item => item.function.name)
+    });
+    // 自建工具被调用后，把「调用事件」回传给情感履历，用于后续 2 轮的情绪反馈回收（§8.15）
+    this.emotionLedger = null;
+  }
+
+  // 服务端注入情感履历：自建工具每次被调用时通知它开始观察反馈
+  setEmotionLedger(emotionLedger) {
+    this.emotionLedger = emotionLedger || null;
   }
 
   // 服务端注入：把审批请求发到前端（参数为 { requestId, tool, args, timeoutMs }）
@@ -1288,8 +1303,13 @@ class ToolRegistry {
       return [];
     }
     const resolvedScope = scope || (this.activeContext && this.activeContext.scope) || 'role';
+    // 自建工具（§8.13）：并进传给模型的清单，随之自动进入 describeCapabilities 与 validNames 兜底。
+    // 研究平台页面没有审批 UI，自建工具的子步骤可能触发审批，故不在研究平台下发
+    const autoTools = resolvedScope === 'research'
+      ? []
+      : this.autoToolStore.listActive().map(item => item.definition);
     if (resolvedScope === 'ai') {
-      return TOOL_DEFINITIONS.slice();
+      return TOOL_DEFINITIONS.concat(autoTools);
     }
     // 研究平台：既不给 AI 态专属工具，也不给任何需要人工审批的原始工具（页面没有审批 UI）
     if (resolvedScope === 'research') {
@@ -1297,7 +1317,7 @@ class ToolRegistry {
         !AI_ONLY_TOOL_NAMES.has(item.function.name)
         && !RESEARCH_FORBIDDEN_TOOL_NAMES.has(item.function.name));
     }
-    return TOOL_DEFINITIONS.filter(item => !AI_ONLY_TOOL_NAMES.has(item.function.name));
+    return TOOL_DEFINITIONS.filter(item => !AI_ONLY_TOOL_NAMES.has(item.function.name)).concat(autoTools);
   }
 
   // 由服务端注入会话管理器，让模型可以主动查历史
@@ -1407,7 +1427,8 @@ class ToolRegistry {
       return { success: false, error: '摄像头通道没有接上（服务端未启用）' };
     }
     const userId = this.activeContext ? this.activeContext.userId : 'default';
-    return await this.cameraController.look({ userId, question: args.question || '' });
+    const scope = this.activeContext ? this.activeContext.scope : 'role';
+    return await this.cameraController.look({ userId, question: args.question || '', scope });
   }
 
   // AI 态专属：翻阅自己的图片记忆（只有文字总结与原图路径）
@@ -1431,7 +1452,8 @@ class ToolRegistry {
       return { success: false, error: '屏幕通道没有接上（服务端未启用）' };
     }
     const userId = this.activeContext ? this.activeContext.userId : 'default';
-    return await this.screenController.look({ userId, question: args.question || '' });
+    const scope = this.activeContext ? this.activeContext.scope : 'role';
+    return await this.screenController.look({ userId, question: args.question || '', scope });
   }
 
   // AI 态专属：翻阅自己的屏幕记忆（只有文字总结与时间）
@@ -1580,8 +1602,19 @@ class ToolRegistry {
           return this.format(await this.lookAtScreen(args));
         case 'recall_screen_memory':
           return this.format(this.recallScreenMemory(args));
-        default:
+        default: {
+          // 自建工具（§8.13）：execute 的兜底分支前插入动态工具分支。
+          // 它自身不进 APPROVAL_REQUIRED_TOOLS，创建也免审批；但编排的每个子步骤仍走这里的 execute，逐次审批（§8.14）
+          const auto = this.autoToolStore.getActive(name);
+          if (auto) {
+            this.autoToolStore.recordCall(name);
+            if (this.emotionLedger && typeof this.emotionLedger.noteAutoToolCall === 'function') {
+              this.emotionLedger.noteAutoToolCall(name, this.activeContext);
+            }
+            return this.format(await this.runAutoTool(auto, args));
+          }
           return this.format({ error: `未知的系统工具: ${name}` });
+        }
       }
     } catch (error) {
       console.error(`[ToolRegistry] 执行 ${name} 失败:`, error.message);
@@ -2683,6 +2716,49 @@ class ToolRegistry {
       return null;
     }
     return { color, baseWidth, startedAt: Date.now(), points };
+  }
+
+  // 自建工具的执行体：按 steps 顺序调用既有工具（§8.12）。
+  // 不 eval、不 require、不生成 .js；每步都走 this.execute → 该审批的照旧审批。
+  async runAutoTool(auto, args = {}) {
+    const steps = Array.isArray(auto.steps) ? auto.steps : [];
+    const context = {};
+    const trace = [];
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const stepArgs = this.autoToolStore.resolvePlaceholders(step.args || {}, context);
+      let output;
+      try {
+        output = await this.execute(step.tool, stepArgs);
+      } catch (error) {
+        return { success: false, autoTool: auto.name, failedStep: i + 1, tool: step.tool, error: error.message, trace };
+      }
+      const parsed = this.parseToolOutput(output);
+      // 子步骤未获授权 → 整串中断，如实告诉模型是第几步被拒（不重试、不绕过）
+      if (parsed && parsed.approved === false) {
+        return {
+          success: false,
+          autoTool: auto.name,
+          failedStep: i + 1,
+          tool: step.tool,
+          reason: parsed.reason || '子步骤未获授权',
+          trace
+        };
+      }
+      if (step.bind) context[step.bind] = parsed !== null ? parsed : output;
+      trace.push({ step: i + 1, tool: step.tool, ok: true });
+    }
+    return { success: true, autoTool: auto.name, steps: steps.length, trace, result: context };
+  }
+
+  // execute 返回的是 format() 之后的 JSON 字符串；解析回对象以判定审批结果与绑定变量
+  parseToolOutput(output) {
+    if (typeof output !== 'string') return output;
+    try {
+      return JSON.parse(output);
+    } catch (error) {
+      return null;
+    }
   }
 
   format(payload) {

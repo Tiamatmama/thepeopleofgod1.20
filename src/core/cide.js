@@ -1,13 +1,77 @@
 const { UnifiedAPI } = require('./api');
 const UserApiClient = require('./userApi');
+// 复用类脑记忆的字面相似度工具：Φ 整合度、γ 特征绑定都是纯本地的语义近似，零新依赖
+const { bigrams, diceSimilarity, greedyCluster } = require('./memoryConsolidation');
 
-// CIDE 阶段一 MVP —— 意识启发式自主思考引擎（简化版）
-// 三要素：
+// CIDE 意识启发式自主思考引擎
+// 阶段一 MVP 三要素：
 //   1. 全局工作空间（GlobalWorkspace）：内存式工作记忆缓冲 + 容量淘汰 + 重要性衰减
 //   2. 循环推理回路（CIDEEngine.deliberate）：基于 LLM 的多轮自我思考，每轮「思考 → 评估 → 决定是否继续」
 //   3. 元认知监控（MetaCognition）：置信度自评 + 基本的继续 / 停止判断
+// 阶段二 意识核心机制（本地近似版，对应详细设计 4.5 / 5.1.2 / 5.2 / 5.3）：
+//   4. Φ 整合度（computePhi）：用字面相似度近似「一堆想法整合成一个整体」的程度
+//   5. 觉醒调节系统（ArousalSystem）：按困惑 / 流畅 / 卡壳 / 厌倦信号动态调节精神头、轮次与注意力宽度
+//   6. γ 特征绑定（GlobalWorkspace.rebind）：把高相似碎片合并成「超级块」
+//   7. 三驱力（DriveSources）：一致性 / 好奇心 / 目标合成思考张力，喂给元认知决定收不收手
 
-// 从模型返回文本中提取判决 JSON（兼容 ```json 围栏与夹杂说明文字）
+// 修复模型在字符串值里写出的「裸字符」：未转义的英文双引号、换行/制表符。
+// 模型常写 比如"还好有猫陪你"之类的 这种内容，双引号没转义会让 JSON 直接语法错误。
+// 用状态机逐字符扫描：只有「后面紧跟分隔符(, } ] :)」的引号才当结构引号，其余按内容引号转义。
+function repairJsonText(text) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      // 原样保留转义序列（连同被转义的字符一起跳过）
+      out += ch;
+      if (i + 1 < text.length) {
+        out += text[i + 1];
+        i++;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (!inString) {
+        inString = true;
+        out += ch;
+      } else {
+        // 判断这个引号是「字符串结束」还是「内容里的裸引号」：看它后面第一个非空白字符
+        let j = i + 1;
+        while (j < text.length && /\s/.test(text[j])) {
+          j++;
+        }
+        const next = text[j];
+        if (next === undefined || next === ',' || next === '}' || next === ']' || next === ':') {
+          inString = false;
+          out += ch;
+        } else {
+          out += '\\"';
+        }
+      }
+      continue;
+    }
+    if (inString) {
+      // 字符串值内的裸控制字符（换行/回车/制表）同样非法，就地转义
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+// 从模型返回文本中提取判决 JSON（兼容 ```json 围栏与夹杂说明文字；容忍字符串值里的裸引号）
 function parseVerdict(raw) {
   if (!raw || typeof raw !== 'string') {
     return null;
@@ -26,13 +90,22 @@ function parseVerdict(raw) {
     if (start === -1 || end <= start) {
       continue;
     }
+    const slice = text.slice(start, end + 1);
     try {
-      const parsed = JSON.parse(text.slice(start, end + 1));
+      const parsed = JSON.parse(slice);
       if (parsed && typeof parsed === 'object') {
         return parsed;
       }
     } catch (error) {
-      // 当前候选不是合法 JSON，继续尝试下一个
+      // 先直接解析；失败多半是字符串值里有裸引号/裸换行，修复后再试一次
+      try {
+        const repaired = JSON.parse(repairJsonText(slice));
+        if (repaired && typeof repaired === 'object') {
+          return repaired;
+        }
+      } catch (repairError) {
+        // 修复后仍非法，继续尝试下一个候选
+      }
     }
   }
 
@@ -50,6 +123,51 @@ function clamp01(value) {
 function readNumber(value, fallback) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+function clampRange(value, lo, hi) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return lo;
+  }
+  return Math.min(hi, Math.max(lo, num));
+}
+
+// Φ 整合度（本地近似，对应详细设计 5.1.2「语义内聚度法」）：
+//   Φ = 0.5 × 平均两两相似度 + 0.5 × 最大簇占比
+// 直觉：一堆想法越是「彼此咬合、几个抱成团」，越说明它们被整合成了一个连贯的整体；
+//       互不相关的碎片相似度低、簇也散，Φ 就低。纯本地算术，不调用任何外部服务。
+function computePhi(items = [], opts = {}) {
+  const texts = (Array.isArray(items) ? items : [])
+    .map((item) => (typeof item === 'string' ? item : item && item.content))
+    .map((text) => (typeof text === 'string' ? text.trim() : ''))
+    .filter(Boolean);
+  const n = texts.length;
+  if (n === 0) {
+    return 0;
+  }
+  if (n === 1) {
+    return 0.5; // 只有一条内容无所谓「整合」，取中性值
+  }
+
+  const grams = texts.map((text) => bigrams(text));
+  let sum = 0;
+  let pairs = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      sum += diceSimilarity(grams[i], grams[j]);
+      pairs++;
+    }
+  }
+  const meanSim = pairs > 0 ? sum / pairs : 0;
+
+  const threshold = readNumber(opts.clusterThreshold, 0.25);
+  const clusters = greedyCluster(texts, (a, b) => diceSimilarity(bigrams(a), bigrams(b)), threshold);
+  const dominant = clusters.length > 0
+    ? Math.max(...clusters.map((cluster) => cluster.length)) / n
+    : 0;
+
+  return clamp01(0.5 * meanSim + 0.5 * dominant);
 }
 
 // 人类主动发言思维——AI 要学的那一套。
@@ -179,6 +297,8 @@ class GlobalWorkspace {
   constructor(capacity = 20) {
     this.capacity = Math.max(1, Number(capacity) || 20);
     this.items = [];
+    this.bindingSeq = 0; // γ 特征绑定已生成的「超级块」编号
+    this.bindings = [];  // 最近若干次绑定的记录（便于观测）
   }
 
   // 添加内容；超出容量时淘汰重要性最低（并列则最旧）的条目
@@ -219,12 +339,52 @@ class GlobalWorkspace {
       .filter(item => item.importance >= threshold);
   }
 
-  // 输出按重要性排序的工作记忆文本
-  context() {
-    return [...this.items]
-      .sort((a, b) => b.importance - a.importance)
-      .map(item => `- ${item.content}`)
-      .join('\n');
+  // 输出按重要性排序的工作记忆文本；limit>0 时只取最重要的前 limit 条（觉醒系统按注意力宽度调用）
+  context(limit = 0) {
+    const sorted = [...this.items].sort((a, b) => b.importance - a.importance);
+    const picked = limit > 0 ? sorted.slice(0, limit) : sorted;
+    return picked.map(item => `- ${item.content}`).join('\n');
+  }
+
+  // γ 特征绑定（对应详细设计 5.2）：把字面高度相似的碎片合并成一个「超级块」。
+  // 作用有二：一是让松散碎片在后续思考里作为一个整体被引用（特征绑定），
+  // 二是给工作空间腾地方（几条并成一条）。纯本地聚类，无外部依赖。
+  rebind({ threshold = 0.5, now = Date.now() } = {}) {
+    if (this.items.length < 2) {
+      return { merged: 0, released: 0, bindings: [] };
+    }
+
+    const clusters = greedyCluster(
+      this.items,
+      (a, b) => diceSimilarity(bigrams(a.content), bigrams(b.content)),
+      threshold
+    );
+
+    const next = [];
+    const created = [];
+    for (const cluster of clusters) {
+      if (cluster.length === 1) {
+        next.push(cluster[0]);
+        continue;
+      }
+      const bindingId = `B${++this.bindingSeq}`;
+      const importance = Math.min(1, Math.max(...cluster.map((item) => item.importance)) + 0.05);
+      next.push({
+        content: cluster.map((item) => item.content).join('；').slice(0, 500),
+        importance,
+        source: 'binding',
+        timestamp: now,
+        binding: bindingId,
+        bound: cluster.length
+      });
+      created.push({ id: bindingId, size: cluster.length });
+    }
+
+    const released = this.items.length - next.length;
+    this.items = next;
+    this.bindings = [...this.bindings, ...created].slice(-20);
+    this.evict();
+    return { merged: created.length, released, bindings: created };
   }
 
   clear() {
@@ -249,7 +409,8 @@ class MetaCognition {
   }
 
   // 返回 true 继续下一轮，false 停止
-  shouldContinue({ round, confidence, previousConfidence, modelContinue }) {
+  // tension：三驱力合成的思考张力（越高越值得再想）；stuck：是否已判定卡壳（卡壳时倾向再想一轮换思路）
+  shouldContinue({ round, confidence, previousConfidence, modelContinue, tension = null, stuck = false }) {
     if (round < this.minRounds) {
       return true;
     }
@@ -257,7 +418,14 @@ class MetaCognition {
       return false;
     }
     if (confidence >= this.confidenceThreshold) {
-      return false;
+      // 已经想得够清楚、张力又不高时收手；张力高说明还有该琢磨的，继续
+      if (tension === null || tension < 0.4) {
+        return false;
+      }
+    }
+    // 卡壳：多轮几乎没进展，停下来更亏，给一次换思路的机会（仍受 maxRounds 限制）
+    if (stuck) {
+      return true;
     }
     // 收敛停滞：本轮相对上轮置信度几乎无提升
     if (
@@ -437,6 +605,154 @@ class ProactiveDrive {
   }
 }
 
+// DRIVE_WEIGHTS：不同任务类型下三驱力的相对权重（想得越散越偏好奇，越想收敛越偏一致性）
+const DRIVE_WEIGHTS = {
+  reply: { consistency: 0.5, curiosity: 0.3, goal: 0.2 },
+  task: { consistency: 0.6, curiosity: 0.15, goal: 0.25 },
+  explore: { consistency: 0.25, curiosity: 0.6, goal: 0.15 },
+  creative: { consistency: 0.25, curiosity: 0.4, goal: 0.35 }
+};
+
+// 三驱力（对应详细设计 5.3）：一致性 / 好奇心 / 目标，合成为「思考张力」
+//   一致性：当前整合度离「想要的整合度」还差多远（差得越多，越想再整合一轮）
+//   好奇心：中等整合度时最想探索——太散没头绪、太整没得挖，甜点在中间
+//   目标：本轮思考的确定程度，越确定越接近「想清楚了」
+// 张力越高越值得再想一轮；张力低了，元认知就该收手。
+class DriveSources {
+  constructor(options = {}) {
+    this.targetPhi = clamp01(readNumber(options.targetPhi, 0.8));
+  }
+
+  compute({ phi = 0, goal = 0, taskType = 'reply' } = {}) {
+    const p = clamp01(phi);
+    const consistency = clamp01(this.targetPhi - p);       // 离目标整合度的缺口
+    const curiosity = clamp01(4 * p * (1 - p));            // 中段最大（倒 U 形）
+    const goalDrive = clamp01(goal);
+    const weights = DRIVE_WEIGHTS[taskType] || DRIVE_WEIGHTS.reply;
+
+    const contributions = {
+      consistency: weights.consistency * consistency,
+      curiosity: weights.curiosity * curiosity,
+      goal: weights.goal * goalDrive
+    };
+    const dominant = Object.keys(contributions).reduce(
+      (best, key) => (contributions[key] > contributions[best] ? key : best),
+      'consistency'
+    );
+    const tension = clamp01(
+      contributions.consistency + contributions.curiosity + contributions.goal
+    );
+
+    return {
+      tension,
+      dominant,
+      consistency,
+      curiosity,
+      goal: goalDrive,
+      weights
+    };
+  }
+}
+
+// 上行觉醒调节系统（对应详细设计 4.5）：模拟「精神头」这个总开关
+//   觉醒 level 1~10 决定：还能再想几轮（maxRounds）、注意力一次能罩住几条（attentionWidth）
+//   本地产出四个信号：困惑（置信度低）/ 流畅（置信度高且 Φ 高）/ 卡壳（多轮几乎无进展）/ 厌倦（低唤醒停摆）
+//   「追问」「紧急」在单轮里没有可靠信号源，这里不假装有——宁可少一个信号，也不养死代码。
+class ArousalSystem {
+  constructor(options = {}) {
+    this.initialLevel = clampRange(readNumber(options.initialLevel, 5), 1, 10);
+    this.minLevel = clampRange(readNumber(options.minLevel, 3), 1, 10);
+    this.maxLevel = clampRange(readNumber(options.maxLevel, 10), 1, 10);
+    this.step = readNumber(options.step, 1.2);                          // 每次调节的档位幅度
+    this.confusionConfidence = clamp01(readNumber(options.confusionConfidence, 0.5));
+    this.flowConfidence = clamp01(readNumber(options.flowConfidence, 0.8));
+    this.flowPhi = clamp01(readNumber(options.flowPhi, 0.55));
+    this.stuckRounds = readNumber(options.stuckRounds, 2);              // 连续几轮无进展算卡壳
+    this.lowRounds = readNumber(options.lowRounds, 2);                  // 最低觉醒对应的轮次上限
+    this.highRounds = readNumber(options.highRounds, 5);                // 最高觉醒对应的轮次上限
+
+    this.level = this.initialLevel;
+    this.signal = 'neutral';
+    this.stuckStreak = 0;
+    this.flowStreak = 0;
+  }
+
+  // 每轮结束后观察一次，按信号升降觉醒档位
+  // progress：本轮进展（置信度变化与 Φ 变化取大者）；round<=1 时传 null（还没有基准，别误判卡壳）
+  observe({ confidence = 0, phi = 0, progress = null, urgent = false } = {}) {
+    const conf = clamp01(confidence);
+    const p = clamp01(phi);
+
+    if (urgent) {
+      this.level = this.maxLevel;
+      this.signal = 'urgency';
+      return this.snapshot();
+    }
+
+    if (typeof progress === 'number') {
+      this.stuckStreak = progress < 0.02 ? this.stuckStreak + 1 : 0;
+    }
+    const flowing = conf >= this.flowConfidence && p >= this.flowPhi;
+    this.flowStreak = flowing ? this.flowStreak + 1 : 0;
+
+    let delta;
+    if (this.stuckStreak >= this.stuckRounds) {
+      this.signal = 'stuck';
+      delta = this.step;               // 卡住了：提神，再给点算力换个思路
+    } else if (conf < this.confusionConfidence) {
+      this.signal = 'confusion';
+      delta = this.step * 0.5;         // 迷惑：小幅提神
+    } else if (flowing) {
+      this.signal = 'flow';
+      delta = -this.step;              // 顺畅：降一档，省点力气
+    } else if (this.level <= this.minLevel) {
+      this.signal = 'boredom';
+      delta = this.step * 0.5;         // 太闲了：抬起来找点事做
+    } else {
+      this.signal = 'neutral';
+      delta = 0;
+    }
+
+    this.level = clampRange(this.level + delta, this.minLevel, this.maxLevel);
+    return this.snapshot();
+  }
+
+  // 觉醒档位 → 本轮允许的最大思考轮次（线性映射，再夹到 lowRounds~highRounds）
+  maxRounds() {
+    const span = this.maxLevel - this.minLevel;
+    if (span <= 0) {
+      return this.lowRounds;
+    }
+    const t = (this.level - this.minLevel) / span;
+    return Math.max(
+      this.lowRounds,
+      Math.round(this.lowRounds + t * (this.highRounds - this.lowRounds))
+    );
+  }
+
+  // 注意力宽度：一次能把工作记忆里多少条纳入视野（按任务类型给窄 / 中 / 宽）
+  attentionWidth(taskType = 'reply') {
+    const map = { task: 4, reply: 6, creative: 9, explore: 9 };
+    return map[taskType] || 6;
+  }
+
+  isStuck() {
+    return this.stuckStreak >= this.stuckRounds;
+  }
+
+  snapshot() {
+    return {
+      level: this.level,
+      signal: this.signal,
+      maxRounds: this.maxRounds(),
+      attentionWidth: this.attentionWidth(),
+      stuck: this.isStuck(),
+      stuckStreak: this.stuckStreak,
+      flowStreak: this.flowStreak
+    };
+  }
+}
+
 class CIDEEngine {
   constructor(options = {}) {
     this.unifiedAPI = options.unifiedAPI || new UnifiedAPI();
@@ -446,15 +762,37 @@ class CIDEEngine {
     // 每个会话一份「自主发言驱动力」，独立于 CIDE_ENABLED：正式回复可以不开 CIDE，
     // 但自主发言通道始终需要它来判断「这会儿到底该不该开口」
     this.drives = new Map();
+    // 每个会话一份「觉醒状态」：精神头决定这一轮能想几轮、注意力罩多宽
+    this.arousals = new Map();
 
     const env = process.env;
     this.config = {
       enabled: env.CIDE_ENABLED === 'true',
+      // 最少思考轮数：实测设为 2 能把「回复模式」的多轮率从 0% 抬到 ≈99%、啊哈触发率提升数倍，
+      // 代价是 API 调用量约 1.6 倍；设 CIDE_MIN_ROUNDS=1 可退回「想到够清楚就收手」的省钱模式
+      minRounds: readNumber(env.CIDE_MIN_ROUNDS, 2),
       maxRounds: Number(env.CIDE_MAX_ROUNDS) || 3,
       confidenceThreshold: Number(env.CIDE_CONFIDENCE_THRESHOLD) || 0.75,
       workspaceCapacity: Number(env.CIDE_WORKSPACE_CAPACITY) || 20,
-      decayRate: Number(env.CIDE_DECAY_RATE) || 0.02
+      decayRate: Number(env.CIDE_DECAY_RATE) || 0.02,
+      // 阶段二开关：默认开启；设 CIDE_PHI_ENABLED=false 可退回「不带 Φ / 觉醒」的 MVP 行为
+      phiEnabled: env.CIDE_PHI_ENABLED !== 'false',
+      gammaRefreshEvery: readNumber(env.CIDE_GAMMA_REFRESH_EVERY, 3)
     };
+
+    // 觉醒调节参数（档位、轮次映射、信号阈值）可从环境变量覆盖
+    this.arousalConfig = {
+      initialLevel: readNumber(env.CIDE_AROUSAL_INITIAL, 5),
+      minLevel: readNumber(env.CIDE_AROUSAL_MIN, 3),
+      maxLevel: readNumber(env.CIDE_AROUSAL_MAX, 10),
+      lowRounds: readNumber(env.CIDE_AROUSAL_LOW_ROUNDS, 2),
+      highRounds: readNumber(env.CIDE_AROUSAL_HIGH_ROUNDS, 5)
+    };
+
+    // 三驱力：目标整合度越高，一致性驱力越想让结论更收敛
+    this.driveSources = new DriveSources({
+      targetPhi: readNumber(env.CIDE_DRIVE_TARGET_PHI, 0.8)
+    });
 
     this.driveConfig = {
       threshold: readNumber(env.PROACTIVE_SPEECH_THRESHOLD, 0.72),
@@ -470,6 +808,7 @@ class CIDEEngine {
 
     this.metaCognition = new MetaCognition({
       confidenceThreshold: this.config.confidenceThreshold,
+      minRounds: this.config.minRounds,
       maxRounds: this.config.maxRounds
     });
 
@@ -510,8 +849,10 @@ class CIDEEngine {
   clearWorkspace(sessionId) {
     if (sessionId) {
       this.workspaces.delete(sessionId);
+      this.arousals.delete(sessionId);
     } else {
       this.workspaces.clear();
+      this.arousals.clear();
     }
   }
 
@@ -529,6 +870,15 @@ class CIDEEngine {
     return this.drives.get(key);
   }
 
+  // 取该会话的觉醒状态
+  getArousal(sessionId) {
+    const key = sessionId || '__default__';
+    if (!this.arousals.has(key)) {
+      this.arousals.set(key, new ArousalSystem(this.arousalConfig));
+    }
+    return this.arousals.get(key);
+  }
+
   // 用户发来消息：给驱动力回血（自主发言调度在登记活跃时间时调用）
   noteUserMessage(sessionId) {
     this.getDrive(sessionId).noteUserMessage();
@@ -539,7 +889,7 @@ class CIDEEngine {
     this.getDrive(sessionId).noteSpoke(meta);
   }
 
-  // Φ 价值门控（近似）：工作空间里有多少「分量足、还没被讲过」的内容
+  // Φ 价值门控（近似）：工作空间里有多少「分量足、还没被讲过、并且彼此咬合」的内容
   workspaceValue(sessionId) {
     const items = this.getWorkspace(sessionId).items;
     if (items.length === 0) {
@@ -547,7 +897,9 @@ class CIDEEngine {
     }
     const avgImportance = items.reduce((sum, item) => sum + item.importance, 0) / items.length;
     const richness = Math.min(1, items.length / 12);
-    return clamp01(0.6 * avgImportance + 0.4 * richness);
+    // 阶段二：把 Φ 整合度纳进来——零散碎片再多，也可能不值得说；整合成整体的才更有价值
+    const phi = this.config.phiEnabled ? computePhi(items) : 0;
+    return clamp01(0.45 * avgImportance + 0.25 * richness + 0.30 * phi);
   }
 
   // 门控：这会儿到底该不该主动开口
@@ -572,20 +924,32 @@ class CIDEEngine {
     workspace.decay(this.config.decayRate);
 
     const drive = this.getDrive(sessionId);
+    const arousal = this.getArousal(sessionId);
+    // 觉醒度决定这一轮最多想几轮：精神头不足就少想，卡壳时观察信号会自动提神、多想几轮
+    const roundCeiling = Math.min(this.config.maxRounds, arousal.maxRounds());
+    // 注意力宽度：一次能把工作记忆里多少条纳入本轮思考
+    const attentionWidth = arousal.attentionWidth(mode === 'proactive' ? 'explore' : 'reply');
+
     const trace = [];
+    const phiTrace = [];
     let previousConfidence = null;
+    let previousPhi = null;
+    let aha = false;
+    let stuck = false;
     let strategy = '';
     let confidence = 0;
     let urge = null;
     let mindset = '';
+    let driveState = null;
+    let arousalState = arousal.snapshot();
 
-    for (let round = 1; round <= this.config.maxRounds; round++) {
+    for (let round = 1; round <= roundCeiling; round++) {
       const messages = this.buildDeliberationMessages({
         systemPrompt,
         userInput,
         emotion,
         relationStage,
-        workspaceContext: workspace.context(),
+        workspaceContext: workspace.context(attentionWidth),
         trace,
         mode,
         mindset: drive.mindset
@@ -638,23 +1002,55 @@ class CIDEEngine {
         }
       }
 
+      // Φ 整合度：这一轮工作记忆里所有想法「抱团」得有多紧
+      const phi = this.config.phiEnabled ? computePhi(workspace.items) : 0;
+      // 单轮进展：置信度与 Φ 谁涨得多算谁（卡壳判定用）；首轮没有基准，传 null 避免误判
+      const deltaConf = typeof previousConfidence === 'number' ? Math.abs(confidence - previousConfidence) : 0;
+      const deltaPhi = previousPhi === null ? 0 : Math.abs(phi - previousPhi);
+      const progress = round === 1 ? null : Math.max(deltaConf, deltaPhi);
+      // 啊哈时刻：Φ 一次性跃升，说明零散想法忽然咬合成一个整体
+      if (previousPhi !== null && phi - previousPhi >= 0.15) {
+        aha = true;
+      }
+
       trace.push({
         round,
         thought,
         confidence,
+        phi,
         continue: verdict.continue !== false
+      });
+      phiTrace.push(phi);
+
+      // γ 特征绑定：每隔几轮把高相似碎片合并成「超级块」，给工作记忆腾地方
+      if (this.config.gammaRefreshEvery > 0 && round % this.config.gammaRefreshEvery === 0) {
+        workspace.rebind({ threshold: 0.5 });
+      }
+
+      // 觉醒观察：按困惑 / 流畅 / 卡壳 / 厌倦信号调节精神头
+      arousalState = arousal.observe({ confidence, phi, progress });
+      stuck = arousalState.stuck;
+
+      // 三驱力张力：一致性 / 好奇心 / 目标谁最占上风，决定还值不值得再想
+      driveState = this.driveSources.compute({
+        phi,
+        goal: confidence,
+        taskType: mode === 'proactive' ? 'explore' : 'reply'
       });
 
       const shouldContinue = this.metaCognition.shouldContinue({
         round,
         confidence,
         previousConfidence,
-        modelContinue: verdict.continue
+        modelContinue: verdict.continue,
+        tension: driveState.tension,
+        stuck
       });
       if (!shouldContinue) {
         break;
       }
       previousConfidence = confidence;
+      previousPhi = phi;
     }
 
     // 把 API 自己总结的「人类主动发言思维」存回驱动力，下一轮思考与开口都带上它
@@ -669,7 +1065,15 @@ class CIDEEngine {
       rounds: trace.length,
       trace,
       urge,
-      mindset
+      mindset,
+      // 阶段二新增观测：末轮 Φ、Φ 轨迹、啊哈时刻、卡壳、觉醒信号、三驱力状态
+      phi: phiTrace.length > 0 ? phiTrace[phiTrace.length - 1] : 0,
+      phiTrace,
+      aha,
+      stuck,
+      signal: arousalState.signal,
+      arousal: arousalState,
+      drive: driveState
     };
   }
 
@@ -707,6 +1111,8 @@ confidence 表示你认为思考是否已经充分、可以直接生成回复；
     if (workspaceContext) {
       parts.push(`【工作记忆】\n${workspaceContext}`);
     }
+    // 两个标签之间用的是全角空格当分隔符（有意为之），不是乱码
+    // eslint-disable-next-line no-irregular-whitespace
     parts.push(`【当前情绪】${emotion}　【关系阶段】${relationStage}`);
     parts.push(
       mode === 'proactive'
@@ -738,4 +1144,13 @@ confidence 表示你认为思考是否已经充分、可以直接生成回复；
   }
 }
 
-module.exports = { CIDEEngine, GlobalWorkspace, MetaCognition, ProactiveDrive, EvidenceLayer };
+module.exports = {
+  CIDEEngine,
+  GlobalWorkspace,
+  MetaCognition,
+  ProactiveDrive,
+  EvidenceLayer,
+  ArousalSystem,
+  DriveSources,
+  computePhi
+};

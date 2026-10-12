@@ -97,6 +97,10 @@ class UnifiedAPI {
         this.apiManager = new APIManager();
         this.maxRetries = 2;
         this.timeout = 45000;
+        // 流式请求的空闲超时：只要还在持续吐数据就不算超时。
+        // qwen 在大上下文 + 思考模式下非流式会长时间不出首字节（实测 145KB 上下文 >180s 无响应），
+        // 只能走流式；流式下首字节约 4s，之后持续增量返回，用「空闲」而非「总时长」判定超时
+        this.streamIdleTimeout = 90000;
     }
 
     // 单次回复最大生成 token：MAX_TOKENS 填多大都行，这里按各通道服务端硬上限夹紧
@@ -119,6 +123,10 @@ class UnifiedAPI {
             : this.apiManager.getCurrentAPI();
         const config = customConfig || this.apiManager.config[currentAPI];
 
+        // qwen（DashScope compatible-mode）在大上下文 + 思考模式下非流式会长时间不返回任何字节，
+        // 因此该通道强制走流式（options.stream=true 也可显式开启）；其他通道维持原有非流式行为
+        const useStream = options.stream === true || currentAPI === 'qwen';
+
         console.log(`[API调用] 当前API: ${currentAPI}, 模型: ${config.modelId}`);
         console.log(`[API调用] 消息数量: ${messages.length}`);
         if (messages.length > 0) {
@@ -131,7 +139,7 @@ class UnifiedAPI {
             max_tokens: this.resolveMaxTokens(currentAPI),
             // 事实性发言（如自主发言走 RAG）可传低温压缩自由发挥，默认仍是 0.7
             temperature: Number.isFinite(options.temperature) ? options.temperature : 0.7,
-            stream: false
+            stream: useStream
         };
 
         // function calling：把系统框架能力清单透传给模型，允许模型主动发起工具调用
@@ -156,7 +164,9 @@ class UnifiedAPI {
 
         for (let retry = 0; retry <= this.maxRetries; retry++) {
             try {
-                const result = await this.makeRequest(config, postData, currentAPI);
+                const result = useStream
+                    ? await this.makeStreamRequest(config, postData, currentAPI)
+                    : await this.makeRequest(config, postData, currentAPI);
                 console.log(`[API成功] ${currentAPI} 调用成功（第${retry + 1}次尝试）`);
                 return result;
             } catch (error) {
@@ -260,6 +270,169 @@ class UnifiedAPI {
 
             req.on('timeout', () => {
                 console.error(`[API错误] ${currentAPI} 请求超时`);
+                req.destroy();
+                reject(new Error('API调用超时'));
+            });
+
+            req.write(postData);
+            req.end();
+        });
+    }
+
+    // 流式（SSE）请求：把 data: 增量聚合成与非流式一致的 choices[0].message 结构，
+    // 这样上层的工具循环（output.js callWithTools）无需感知传输方式即可照常读取
+    // content / reasoning_content / tool_calls
+    makeStreamRequest(config, postData, currentAPI) {
+        return new Promise((resolve, reject) => {
+            const url = new URL(config.apiUrl);
+            const isHttps = url.protocol === 'https:';
+            const protocol = isHttps ? https : http;
+
+            let role = 'assistant';
+            let finishReason = null;
+            let usage = null;
+            let reasoning = '';
+            const contentParts = [];
+            const toolCalls = [];   // 按 index 聚合：流式下 arguments 会分片到达
+
+            let settled = false;
+            let idleTimer = null;
+            // 用「空闲超时」而非「总超时」：只要还有增量到达就顺延，避免长生成被误杀
+            const armIdle = () => {
+                if (idleTimer) clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    req.destroy();
+                    console.error(`[API错误] ${currentAPI} 流式空闲超时`);
+                    reject(new Error('API调用超时'));
+                }, this.streamIdleTimeout);
+            };
+
+            const consumeEvent = (data) => {
+                if (!data || data === '[DONE]') return;
+                let json;
+                try { json = JSON.parse(data); } catch { return; }
+                if (json.usage) usage = json.usage;
+                const choice = Array.isArray(json.choices) ? json.choices[0] : null;
+                if (!choice) return;
+                if (choice.finish_reason) finishReason = choice.finish_reason;
+                const delta = choice.delta || {};
+                if (typeof delta.role === 'string') role = delta.role;
+                if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content;
+                if (typeof delta.content === 'string') contentParts.push(delta.content);
+                if (Array.isArray(delta.tool_calls)) {
+                    for (const piece of delta.tool_calls) {
+                        const index = Number.isInteger(piece.index) ? piece.index : toolCalls.length;
+                        if (!toolCalls[index]) {
+                            toolCalls[index] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+                        }
+                        const slot = toolCalls[index];
+                        if (piece.id) slot.id = piece.id;
+                        if (piece.type) slot.type = piece.type;
+                        if (piece.function) {
+                            if (piece.function.name) slot.function.name += piece.function.name;
+                            if (piece.function.arguments) slot.function.arguments += piece.function.arguments;
+                        }
+                    }
+                }
+            };
+
+            const buildResult = () => {
+                const message = { role, content: contentParts.join('') };
+                if (reasoning) message.reasoning_content = reasoning;
+                const calls = toolCalls.filter(Boolean);
+                if (calls.length > 0) message.tool_calls = calls;
+                return {
+                    id: `chatcmpl-stream-${Date.now()}`,
+                    object: 'chat.completion',
+                    model: config.modelId,
+                    choices: [{ index: 0, message, finish_reason: finishReason || 'stop' }],
+                    usage
+                };
+            };
+
+            console.log(`[API调用] 流式请求: ${url.hostname}${url.pathname} 模型: ${config.modelId}`);
+
+            armIdle();
+            const req = protocol.request({
+                hostname: url.hostname,
+                port: isHttps ? 443 : 80,
+                path: url.pathname + url.search,
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(postData),
+                    'Authorization': `Bearer ${config.bearerToken}`,
+                    'Accept': 'text/event-stream'
+                },
+                rejectUnauthorized: false,
+                keepAlive: true,
+                keepAliveMsecs: 30000
+            }, (res) => {
+                console.log(`[API响应] 状态码: ${res.statusCode}（流式）`);
+
+                // 非 2xx：把错误体读全再抛出，保持与 makeRequest 一致的错误文案
+                if (res.statusCode < 200 || res.statusCode >= 300) {
+                    let errBody = '';
+                    res.on('data', chunk => { errBody += chunk; });
+                    res.on('end', () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(idleTimer);
+                        let msg = errBody.substring(0, 300);
+                        try {
+                            const parsed = JSON.parse(errBody);
+                            if (parsed.error && parsed.error.message) msg = parsed.error.message;
+                        } catch { /* 保留原始文本 */ }
+                        console.error(`[API错误] ${currentAPI} API错误: ${msg}`);
+                        reject(new Error(`${currentAPI} API错误: ${msg}`));
+                    });
+                    return;
+                }
+
+                let buffer = '';
+                res.on('data', (chunk) => {
+                    armIdle();
+                    buffer += chunk.toString();
+                    let newlineIndex;
+                    while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
+                        const line = buffer.slice(0, newlineIndex).trim();
+                        buffer = buffer.slice(newlineIndex + 1);
+                        if (!line.startsWith('data:')) continue;
+                        consumeEvent(line.slice(5).trim());
+                    }
+                });
+
+                res.on('end', () => {
+                    clearTimeout(idleTimer);
+                    if (settled) return;
+                    settled = true;
+                    const tail = buffer.trim();
+                    if (tail.startsWith('data:')) consumeEvent(tail.slice(5).trim());
+                    const calls = toolCalls.filter(Boolean);
+                    if (!finishReason && contentParts.length === 0 && calls.length === 0) {
+                        console.error(`[API错误] ${currentAPI} 流式响应没有返回有效内容`);
+                        reject(new Error(`${currentAPI} 没有返回有效响应`));
+                        return;
+                    }
+                    console.log(`[API成功] ${currentAPI} 流式调用成功（正文 ${contentParts.join('').length} 字符 / 工具调用 ${calls.length}）`);
+                    resolve(buildResult());
+                });
+            });
+
+            req.on('error', (e) => {
+                clearTimeout(idleTimer);
+                if (settled) return;
+                settled = true;
+                console.error(`[API错误] ${currentAPI} 请求错误: ${e.message}`);
+                reject(e);
+            });
+
+            req.on('timeout', () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(idleTimer);
                 req.destroy();
                 reject(new Error('API调用超时'));
             });

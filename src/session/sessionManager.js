@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 // 在场对话硬下限：会话文件里始终保留最近这么多条，任何一次归档都不会把它削得更少
 const RESIDENT_CONVERSATION_MESSAGES = 300;
@@ -401,7 +402,7 @@ class SessionManager {
 
   saveArchive(sessionId, userId, entries) {
     try {
-      fs.writeFileSync(this.getArchiveFilePath(sessionId, userId), JSON.stringify(entries, null, 2));
+      writeJsonAtomicSync(this.getArchiveFilePath(sessionId, userId), entries);
       return true;
     } catch (error) {
       console.error('[SessionManager] 写入归档失败:', error.message);
@@ -681,7 +682,7 @@ class SessionManager {
     const session = this.sessions[sessionId];
     if (session) {
       const filePath = path.join(this.storagePath, `${sessionId}.json`);
-      fs.writeFileSync(filePath, JSON.stringify(session, null, 2));
+      writeJsonAtomicSync(filePath, session);
     }
   }
 

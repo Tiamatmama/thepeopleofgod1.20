@@ -127,10 +127,7 @@ class ProcessManager {
 
   // 停止所有进程
   stopAll() {
-    return new Promise(async (resolve) => {
-      await this.stopServer();
-      resolve({ success: true, message: '所有进程已停止' });
-    });
+    return this.stopServer().then(() => ({ success: true, message: '所有进程已停止' }));
   }
 }
 

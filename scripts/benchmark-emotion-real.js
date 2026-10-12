@@ -55,6 +55,7 @@ const RESUME = process.env.RESUME || ''; // 续跑：指向已有报告 json，�
 
 const SESSION_DIR = path.join(__dirname, '..', 'data', 'sessions');
 const OUT_DIR = path.join(__dirname, '..', 'data', 'benchmark-emotion');
+const CKPT_FILE = path.join(OUT_DIR, 'checkpoint.json'); // 逐组检查点：进程被杀也能续跑
 const HISTORY_TAIL = 16;
 const CHAR_TEMPERATURE = 0.85;
 const USER_TEMPERATURE = 0.9;
@@ -609,6 +610,10 @@ function userSystemPrompt(persona, charName) {
         const prev = JSON.parse(fs.readFileSync(RESUME, 'utf8'));
         prevDetails = (prev.details || []).filter((d) => !d.error);
         console.log(`续跑：旧报告已有 ${prevDetails.length} 组，将补齐缺失组并重判非法/缺失的判官\n`);
+    } else if (fs.existsSync(CKPT_FILE)) {
+        const ck = JSON.parse(fs.readFileSync(CKPT_FILE, 'utf8'));
+        prevDetails = (ck.details || []).filter((d) => !d.error);
+        console.log(`检测到检查点，自动续跑：已恢复 ${prevDetails.length} 组\n`);
     }
     const doneKeys = new Set(prevDetails.map((d) => keyOf(d.family, d.char, d.user)));
     const scenarios = allScenarios.filter((s) => !doneKeys.has(keyOf(s.family, s.char, s.user.key)));
@@ -622,8 +627,18 @@ function userSystemPrompt(persona, charName) {
     console.log(`社会人格：${SOCIAL.map((s) => s.key).join(' / ')}`);
     console.log(`待跑 ${scenarios.length} 组，预计请求数约 ${scenarios.length * TURNS * 3.1 | 0}\n`);
 
+    const writeCheckpoint = (list) => {
+        try {
+            fs.writeFileSync(CKPT_FILE, JSON.stringify({ time: new Date(RealNow()).toLocaleString('zh-CN'), model: MODEL, turns: TURNS, family: FAMILY, details: list }, null, 2));
+        } catch { /* 检查点写失败不阻断实验 */ }
+    };
     const t0 = RealNow();
-    const fresh = await runPool(scenarios, (sc, i) => runScenario(sc, i), CONCURRENCY);
+    const doneFresh = [];
+    const fresh = await runPool(scenarios, async (sc, i) => {
+        const r = await runScenario(sc, i);
+        if (!r.error) { doneFresh.push(r); writeCheckpoint(prevDetails.concat(doneFresh)); }
+        return r;
+    }, CONCURRENCY);
     const wallMs = RealNow() - t0;
     const results = prevDetails.concat(fresh.filter((r) => !r.error));
 
@@ -639,6 +654,7 @@ function userSystemPrompt(persona, charName) {
                 const j = await judge(sc, r.transcript);
                 r.judge = j.scores;
                 r.metrics.push({ who: 'judge', ms: j.judgeMs, usage: j.judgeUsage });
+                writeCheckpoint(results);
             } catch (e) {
                 r.judge = null;
                 r.judgeError = e.message;
@@ -670,6 +686,7 @@ function userSystemPrompt(persona, charName) {
     const report = { time: new Date(RealNow()).toLocaleString('zh-CN'), model: MODEL, turns: TURNS, family: FAMILY, stats, table, details: results };
     const file = path.join(OUT_DIR, `emo-${stamp}.json`);
     fs.writeFileSync(file, JSON.stringify(report, null, 2));
+    try { fs.unlinkSync(CKPT_FILE); } catch { /* 无检查点可删 */ }
 
     console.log('\n\n========== 汇总 ==========');
     console.log(JSON.stringify(stats, null, 2));

@@ -47,6 +47,34 @@ const FOOD_TOPIC_RE = /(吃饭|吃了|吃点|吃个|吃吗|吃吧|吃去|想去�
 // 事实性发言用低温，压缩「随机发挥」的空间（创作性表达才需要高温度）
 const PROACTIVE_TEMPERATURE = 0.3;
 
+// 🗣️ 饱和即停：同一主题在窗口内被反复当自主发言由头 → 冷却，宁可不说也不复读。
+// 这是治「白连续 6 条绕临摹」那类复读最直接的一步（见《类脑记忆生命周期设计方案（v2）》§4.3）。
+// 判定只看「发言文本的主题指纹」，不碰记忆字段、不依赖不稳定的 topicId
+const SPEECH_THEME_WINDOW_MS = 6 * 60 * 60 * 1000;  // 主题指纹窗口：6 小时
+const SPEECH_THEME_SIM_THRESHOLD = 0.35;            // 字面重合度达到这个比例视为同一主题
+const SPEECH_THEME_SATURATION_COUNT = 3;            // 同一主题累计说到第 3 次即饱和
+const SPEECH_THEME_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 饱和后的静默时长
+
+// 主题指纹：去空白/标点后的相邻二字片段集合
+function buildThemeGrams(text) {
+  const clean = String(text || '').replace(/[\s\p{P}，。！？、~…“”‘’（）()【】《》,.!?;:'"…·-]/gu, '');
+  const grams = new Set();
+  for (let i = 0; i < clean.length - 1; i++) grams.add(clean.slice(i, i + 2));
+  if (grams.size === 0 && clean.length > 0) grams.add(clean);
+  return grams;
+}
+
+// 两个主题指纹的重合度：交集 ÷ 较小集合（短句被长句「容纳」也算同主题）
+function themeSimilarity(a, b) {
+  if (!a || !b || a.size === 0 || b.size === 0) return 0;
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  let inter = 0;
+  for (const gram of small) {
+    if (large.has(gram)) inter++;
+  }
+  return inter / small.size;
+}
+
 class SystemNarrator {
   constructor(memoryModule, options = {}) {
     this.memoryModule = memoryModule;
@@ -80,6 +108,8 @@ class SystemNarrator {
     this.lastSpeechAt = 0;
     // 🍚 记她上次在自主发言里提吃的时间（sessionId -> 时间戳），喂给饭点硬闸门
     this.lastFoodMentionAt = new Map();
+    // 🗣️ 自主发言主题指纹（sessionId -> [{ grams, count, at }]），用于「饱和即停」防复读
+    this.speechThemes = new Map();
   }
 
   start() {
@@ -442,6 +472,15 @@ class SystemNarrator {
     if (!result || !result.text) return;
 
     const now = Date.now();
+
+    // 🗣️ 饱和即停：同一主题在窗口内被反复当由头 → 冷却期内掐掉这一句（不发 onSpeech）。
+    // 宁可冷场也不复读——人类不会因为「没什么可说的」就把同一件事说六遍
+    if (this.registerSpeechTheme(sessionId, result.text, now)) {
+      state.silenceUntil = now + SPEECH_THEME_COOLDOWN_MS;
+      console.log('[SystemNarrator] 自主发言主题饱和，本轮静默（避免复读）');
+      return;
+    }
+
     this.lastSpeechAt = now;
     state.lastSpeechAt = now;
     state.speechTimestamps.push(now);
@@ -469,6 +508,35 @@ class SystemNarrator {
         cide: result.cide || null
       });
     }
+  }
+
+  // 🗣️ 记录一次自主发言的主题并判断是否「饱和」：
+  //   - 与窗口内已有主题指纹相似度 ≥ 阈值 → 视为同一主题，累计计数 +1，返回是否已达饱和
+  //   - 否则作为新主题加入，返回 false
+  // 返回 true 时调用方应放弃这次发言（防止同一件事被反复说）
+  registerSpeechTheme(sessionId, text, now = Date.now()) {
+    const grams = buildThemeGrams(text);
+    if (grams.size === 0) return false;
+
+    let list = this.speechThemes.get(sessionId);
+    if (!list) {
+      list = [];
+      this.speechThemes.set(sessionId, list);
+    }
+    // 清掉窗口外的旧指纹，别让 Map 无限膨胀
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (now - list[i].at > SPEECH_THEME_WINDOW_MS) list.splice(i, 1);
+    }
+    for (const item of list) {
+      if (themeSimilarity(grams, item.grams) >= SPEECH_THEME_SIM_THRESHOLD) {
+        item.count += 1;
+        item.at = now;
+        item.grams = grams; // 用最新措辞当代表，避免主题随措辞缓慢漂移
+        return item.count >= SPEECH_THEME_SATURATION_COUNT;
+      }
+    }
+    list.push({ grams, count: 1, at: now });
+    return false;
   }
 
   // 自主发言前的证据检索（RAG 的检索层）：把在场对话、归档与长期记忆里真实存在的片段

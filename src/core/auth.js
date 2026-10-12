@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 class AuthModule {
     constructor() {
@@ -57,7 +58,7 @@ class AuthModule {
     
     saveUsers() {
         try {
-            fs.writeFileSync(this.usersFile, JSON.stringify(this.users, null, 2));
+            writeJsonAtomicSync(this.usersFile, this.users);
         } catch (error) {
             console.error('[Auth] 保存用户数据失败:', error);
         }
@@ -65,7 +66,7 @@ class AuthModule {
     
     saveSessions() {
         try {
-            fs.writeFileSync(this.sessionsFile, JSON.stringify(this.loginSessions, null, 2));
+            writeJsonAtomicSync(this.sessionsFile, this.loginSessions);
         } catch (error) {
             console.error('[Auth] 保存会话数据失败:', error);
         }

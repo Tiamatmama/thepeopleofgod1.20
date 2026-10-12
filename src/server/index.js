@@ -179,7 +179,7 @@ const sessionManager = new SessionManager();
 const cideEngine = new CIDEEngine();
 // 📅 事件簿：从聊天里提取约定/日程，到点前叮嘱、过点后追问；挂在正式回复与自主发言两条链路上
 const appointmentBook = new AppointmentBook();
-const outputModule = new OutputModule(memoryModule, sessionManager, cideEngine, toolRegistry, appointmentBook);
+const outputModule = new OutputModule(memoryModule, sessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
 // 让「查历史」工具能读到当前会话的在场记录与归档原文
 toolRegistry.setSessionManager(sessionManager);
 // 研究平台里的她：复用正式回复的工具循环，能在页面上对话，也能被定时器叫醒自己干活
@@ -197,8 +197,11 @@ const codingLoop = new CodingLoop({
     toolRegistry,
     sessionManager
 });
-// 对话超出 200 条后，溢出的旧对话会被剪进独立归档空间；这里再把它们蒸馏成摘要写进长期记忆
-sessionManager.setArchiveHandler((payload) => outputModule.summarizeArchivedConversation(payload));
+// 对话超出 200 条后，溢出的旧对话会被剪进独立归档空间；这里再把它们蒸馏成摘要写进长期记忆，
+// 随后触发一次语义巩固（情景 → 语义）与自我模型提炼（反思落地），复用同一条串行链，不会与蒸馏并发写同一份 store
+sessionManager.setArchiveHandler((payload) => outputModule.summarizeArchivedConversation(payload)
+    .then(() => outputModule.consolidateUserMemories({ userId: payload && payload.userId }))
+    .then(() => outputModule.refreshSelfModel({ userId: payload && payload.userId, sessionId: payload && payload.sessionId })));
 // 角色时间表：默认关闭，到点由角色自己开口；落 data/schedule.json
 const scheduleStore = new ScheduleStore();
 // 📚 书摘检索器（Qdrant 豆瓣书库）：自主发言时给证据层补一条书素材，云端不可用会自动静默降级
@@ -289,7 +292,7 @@ const biliSessionManager = new SessionManager({
     archivePath: path.join(__dirname, '../../data/bili_archives'),
     dedupeByName: false
 });
-const biliOutputModule = new OutputModule(memoryModule, biliSessionManager, cideEngine, toolRegistry, appointmentBook);
+const biliOutputModule = new OutputModule(memoryModule, biliSessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
 const biliBridge = new BiliLiveBridge({
     biliSessionManager,
     roleSourceManager: sessionManager, // 角色设定跟网页端那份走
@@ -459,6 +462,16 @@ toolRegistry.setApprovalNotifier((request) => {
     console.log(`[工具审批] 已向 ${sent} 个前端发送确认请求: ${request.tool} (${request.requestId})`);
 });
 
+// 🛠 自建工具闭环接线（§8.13 / §8.14 / §8.15）：
+// - 情感履历 → 自建工具存储：四判据 + 限流全过后把工具注册进 data/auto_tools.json
+// - 工具注册表 → 情感履历：自建工具每次被调用时回传调用事件，驱动「后续 2 轮」反馈回收与自动停用
+// - 创建通知：复用广播通道，只展示、不阻塞、不等回执（区别于上面的审批弹窗）
+toolRegistry.setEmotionLedger(emotionLedger);
+emotionLedger.setAutoToolStore(toolRegistry.autoToolStore);
+emotionLedger.setCreationNotifier((notification) => {
+    broadcastOutput(notification);
+});
+
 // 画板通道：模型调用画板工具（canvas_draw / canvas_clear）时，把转好的笔迹实时推给前端落笔上屏
 toolRegistry.setCanvasEmitter((payload) => {
     const message = JSON.stringify({
@@ -479,6 +492,8 @@ toolRegistry.setCanvasEmitter((payload) => {
 // 摄像头抓帧通道：把抓帧请求推给所有已连接前端，返回实际收到请求的客户端数量
 // （0 个接收方时 cameraModule 会立刻判失败，不必干等超时）
 toolRegistry.setCameraController(cameraModule);
+// 🧠 阶段 4｜视觉记忆汇入主记忆生命周期：注入 MemoryModule，识图后同步写一份到主 memories
+cameraModule.setMemoryModule(memoryModule);
 cameraModule.setFrameRequester((request) => {
     const message = JSON.stringify({ type: 'camera-request', requestId: request.requestId });
     let sent = 0;
@@ -494,6 +509,8 @@ cameraModule.setFrameRequester((request) => {
 
 // 屏幕抓帧通道：与摄像头同构，只是前端用 getDisplayMedia 抓屏幕
 toolRegistry.setScreenController(screenModule);
+// 🧠 阶段 4｜屏幕记忆汇入主记忆生命周期（与摄像头同构）
+screenModule.setMemoryModule(memoryModule);
 screenModule.setFrameRequester((request) => {
     const message = JSON.stringify({ type: 'screen-request', requestId: request.requestId });
     let sent = 0;
@@ -1538,7 +1555,8 @@ app.post('/api/coding/import-dir', requireCodingUser, (req, res) => {
         const userId = codingOwner(req);
         const result = toolRegistry.coding.importDir(userId, body.taskId, body.sourcePath);
         if (result.success && body.trust) {
-            const trust = toolRegistry.coding.setTrustLevel(userId, body.taskId, body.trust);
+            // 工作区名可能留空由后端自动派生，这里用返回的真实 taskId 落信任档，别用请求里的空值
+            const trust = toolRegistry.coding.setTrustLevel(userId, result.taskId || body.taskId, body.trust);
             result.trust = trust.success ? trust.level : undefined;
         }
         res.json(result);
@@ -2480,7 +2498,7 @@ const qqSessionManager = new SessionManager({
     dedupeByName: false // 同一个角色名对应多个 QQ，按名字去重会删掉别人的存档
 });
 // QQ 回复走自己的输出模块：绑定 QQ 独立存档，写不进网页端的角色会话
-const qqOutputModule = new OutputModule(memoryModule, qqSessionManager, cideEngine, toolRegistry, appointmentBook);
+const qqOutputModule = new OutputModule(memoryModule, qqSessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
 
 // 事件上报只认本机（NapCat 与我们在同一台机器上），避免服务端暴露到局域网后被外部伪造
 function isLoopbackRequest(req) {

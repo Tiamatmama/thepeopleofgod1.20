@@ -5,7 +5,10 @@
  *  - 只有 AI 态人格能看（角色态拿不到这两个工具，见 toolRegistry 的 AI_ONLY_TOOL_NAMES）
  *  - 伪开发者面板可以开关摄像头、设置抓帧最小间隔（初始 5 分钟）
  *  - 看不看由 AI 自己决定：她主动调用 look_at_user 才会抓，且两次之间受节流限制
- *  - 图片记忆独立成档：data/vision_memories/{userId}.json，只存文字总结与原图路径
+ *  - 图片记忆独立成档：data/vision_memories/{userId}.json，只存文字总结（不留原图路径）
+ *  - 🔒 隐私：原图仅作为识图的临时落盘，识图一完成立即删除，原始画面不在磁盘留存
+ *  - 阶段 4：同一段总结还会汇入主记忆（modality:'vision'），共享显著性/遗忘/召回/巩固；
+ *    独立档只留给 recall_vision_memory 主动翻阅
  *
  * 抓帧走浏览器：Node 端拿不到 getUserMedia，由服务页面（已授权摄像头的那台机器）
  * 抓到一帧 JPEG base64 后经 WebSocket 回传，这里只负责发起请求、等回帧、识图、落账。
@@ -107,6 +110,8 @@ class CameraModule {
     this.configPath = options.configPath || CONFIG_PATH;
     this.visionDir = options.visionDir || VISION_DIR;
     this.memoryDir = options.memoryDir || MEMORY_DIR;
+    // 🧠 阶段 4｜多模态汇入：由服务端注入 MemoryModule，把视觉记忆同时写进主记忆生命周期
+    this.memoryModule = null;
     // 由服务端注入：把抓帧请求推给前端页面，返回实际收到请求的客户端数量
     this.frameRequester = null;
     // requestId -> { resolve, timer }
@@ -190,6 +195,11 @@ class CameraModule {
 
   setFrameRequester(requester) {
     this.frameRequester = typeof requester === 'function' ? requester : null;
+  }
+
+  // 🧠 阶段 4｜注入主记忆模块：视觉记忆除了落独立档，还会汇入主 memories 共享生命周期
+  setMemoryModule(memoryModule) {
+    this.memoryModule = memoryModule || null;
   }
 
   // 前端把抓到的一帧塞回来，唤醒挂起的抓帧请求
@@ -286,7 +296,7 @@ class CameraModule {
     }
   }
 
-  // ========== 原图落盘 ==========
+  // ========== 原图落盘（识图后立即删除，不留存） ==========
 
   saveOriginalImage(userId, dataUrl) {
     const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl || '').trim());
@@ -309,6 +319,23 @@ class CameraModule {
     } catch (error) {
       return { success: false, error: `原图保存失败: ${error.message}` };
     }
+  }
+
+  // 🔒 隐私：识图完成后立即删除临时原图，确保原始画面不在磁盘留存
+  deleteOriginalImage(imagePath) {
+    if (!imagePath) {
+      return false;
+    }
+    const abs = path.isAbsolute(imagePath) ? imagePath : path.join(PROJECT_ROOT, imagePath);
+    try {
+      if (fs.existsSync(abs)) {
+        fs.unlinkSync(abs);
+        return true;
+      }
+    } catch (error) {
+      console.warn('[Camera] 原图删除失败（不影响识图结果）:', error.message);
+    }
+    return false;
   }
 
   // ========== 图片记忆（独立格式文件，只有 AI 态能读） ==========
@@ -355,7 +382,7 @@ class CameraModule {
   }
 
   // 每看一次就留一条：文字总结 + 原图路径 + 时间
-  addVisionMemory(userId, { summary, imagePath = '', question = '' }) {
+  addVisionMemory(userId, { summary, imagePath = '', question = '', scope = 'role' }) {
     const store = this.loadMemories(userId);
     const entry = {
       id: `vm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -366,6 +393,20 @@ class CameraModule {
     };
     store.entries.push(entry);
     this.saveMemories(userId, store);
+    // 🧠 阶段 4｜汇入主记忆生命周期：与文本记忆共享 salience/遗忘/召回/巩固（独立档仍保留给 recall_vision_memory）
+    if (this.memoryModule && typeof this.memoryModule.storeVisualMemory === 'function') {
+      try {
+        this.memoryModule.storeVisualMemory(userId, {
+          summary: entry.summary,
+          imagePath: entry.imagePath,
+          modality: 'vision',
+          scope,
+          question: entry.question
+        });
+      } catch (error) {
+        console.warn('[Camera] 视觉记忆汇入主记忆失败（独立档已落，不影响主流程）:', error.message);
+      }
+    }
     console.log(`[Camera] 已写入图片记忆（${safeUserId(userId)}）：${entry.summary.slice(0, 40)}…`);
     return entry;
   }
@@ -392,7 +433,7 @@ class CameraModule {
 
   // ========== 主入口：看一眼 ==========
 
-  async look({ userId = 'default', question = '' } = {}) {
+  async look({ userId = 'default', question = '', scope = 'role' } = {}) {
     const cfg = this.getConfig();
     if (!cfg.enabled) {
       return { success: false, error: '摄像头被伪开发者关掉了，现在看不了' };
@@ -413,7 +454,7 @@ class CameraModule {
       return this.capturing;
     }
 
-    this.capturing = this.performLook({ userId, question });
+    this.capturing = this.performLook({ userId, question, scope });
     try {
       return await this.capturing;
     } finally {
@@ -421,7 +462,7 @@ class CameraModule {
     }
   }
 
-  async performLook({ userId, question }) {
+  async performLook({ userId, question, scope }) {
     const frame = await this.captureFrame();
     if (!frame.success) {
       return { success: false, error: frame.error };
@@ -435,24 +476,32 @@ class CameraModule {
 
     const saved = this.saveOriginalImage(userId, frame.dataUrl);
     const described = await this.describeImage(frame.dataUrl, question);
+
+    // 🔒 隐私：识图一结束（无论成功与否）就删掉临时原图，不让原始画面留在磁盘
+    if (saved.success) {
+      this.deleteOriginalImage(saved.imagePath);
+    }
+
     if (!described.success) {
       return {
         success: false,
         error: `画面拿到了，但没能认出来：${described.error}`,
-        imagePath: saved.success ? saved.imagePath : ''
+        imagePath: ''
       };
     }
 
+    // 原图已即时删除，记忆只保留文字总结，不再保留 imagePath
     const entry = this.addVisionMemory(userId, {
       summary: described.text,
-      imagePath: saved.success ? saved.imagePath : '',
-      question
+      imagePath: '',
+      question,
+      scope
     });
 
     return {
       success: true,
       summary: entry.summary,
-      imagePath: entry.imagePath,
+      imagePath: '',
       capturedAt: entry.capturedAt,
       modelId: described.modelId
     };

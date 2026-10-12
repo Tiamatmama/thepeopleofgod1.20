@@ -7,6 +7,8 @@
  *  - 看不看由 AI 自己决定：她主动调用 look_at_screen 才会抓，且两次之间受节流限制
  *  - 抓完只留文字：原图一律不落盘，识图完成后这一帧即丢弃
  *  - 屏幕记忆独立成档：data/screen_memories/{userId}.json，只存文字总结与时间
+ *  - 阶段 4：同一段总结还会汇入主记忆（modality:'screen'），共享显著性/遗忘/召回/巩固；
+ *    独立档只留给 recall_screen_memory 主动翻阅
  *  - 屏幕上出现的密码 / 密钥 / 令牌 / 验证码等敏感内容不予保存（提示词约束 + 落盘前清洗）
  *
  * 抓帧走浏览器：Node 端拿不到 getDisplayMedia，由服务页面（用户点了「共享」的机器）
@@ -125,6 +127,8 @@ class ScreenModule {
   constructor(options = {}) {
     this.configPath = options.configPath || CONFIG_PATH;
     this.memoryDir = options.memoryDir || MEMORY_DIR;
+    // 🧠 阶段 4｜多模态汇入：由服务端注入 MemoryModule，把屏幕记忆同时写进主记忆生命周期
+    this.memoryModule = null;
     // 由服务端注入：把抓屏请求推给前端页面，返回实际收到请求的客户端数量
     this.frameRequester = null;
     // requestId -> { resolve, timer }
@@ -207,6 +211,11 @@ class ScreenModule {
 
   setFrameRequester(requester) {
     this.frameRequester = typeof requester === 'function' ? requester : null;
+  }
+
+  // 🧠 阶段 4｜注入主记忆模块：屏幕记忆除了落独立档，还会汇入主 memories 共享生命周期
+  setMemoryModule(memoryModule) {
+    this.memoryModule = memoryModule || null;
   }
 
   // 前端把抓到的一帧塞回来，唤醒挂起的抓帧请求
@@ -347,7 +356,7 @@ class ScreenModule {
   }
 
   // 每看一次就留一条：只有文字总结与时间，没有图片路径
-  addScreenMemory(userId, { summary, question = '' }) {
+  addScreenMemory(userId, { summary, question = '', scope = 'role' }) {
     const store = this.loadMemories(userId);
     const entry = {
       id: `scm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -357,6 +366,19 @@ class ScreenModule {
     };
     store.entries.push(entry);
     this.saveMemories(userId, store);
+    // 🧠 阶段 4｜汇入主记忆生命周期（用已清洗过的总结，避免敏感内容进主库）
+    if (this.memoryModule && typeof this.memoryModule.storeVisualMemory === 'function') {
+      try {
+        this.memoryModule.storeVisualMemory(userId, {
+          summary: entry.summary,
+          modality: 'screen',
+          scope,
+          question: entry.question
+        });
+      } catch (error) {
+        console.warn('[Screen] 屏幕记忆汇入主记忆失败（独立档已落，不影响主流程）:', error.message);
+      }
+    }
     console.log(`[Screen] 已写入屏幕记忆（${safeUserId(userId)}）：${entry.summary.slice(0, 40)}…`);
     return entry;
   }
@@ -382,7 +404,7 @@ class ScreenModule {
 
   // ========== 主入口：看一眼屏幕 ==========
 
-  async look({ userId = 'default', question = '' } = {}) {
+  async look({ userId = 'default', question = '', scope = 'role' } = {}) {
     const cfg = this.getConfig();
     if (!cfg.enabled) {
       return { success: false, error: '看屏幕被伪开发者关掉了，现在看不了' };
@@ -403,7 +425,7 @@ class ScreenModule {
       return this.capturing;
     }
 
-    this.capturing = this.performLook({ userId, question });
+    this.capturing = this.performLook({ userId, question, scope });
     try {
       return await this.capturing;
     } finally {
@@ -411,7 +433,7 @@ class ScreenModule {
     }
   }
 
-  async performLook({ userId, question }) {
+  async performLook({ userId, question, scope }) {
     const frame = await this.captureFrame();
     if (!frame.success) {
       return { success: false, error: frame.error };
@@ -431,7 +453,8 @@ class ScreenModule {
 
     const entry = this.addScreenMemory(userId, {
       summary: described.text,
-      question
+      question,
+      scope
     });
 
     return {

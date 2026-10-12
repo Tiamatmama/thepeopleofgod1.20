@@ -1,0 +1,184 @@
+// 🧠 类脑记忆生命周期（纯逻辑，不碰 fs / 网络，方便单测）
+//
+// 负责记忆「记得多牢」这条线：编码初值 → 时间衰减 → 提取强化 → 归档降级 → 溢出淘汰。
+// memory.js 只负责把这里算出来的结果落到 store 并做节流写盘；真正的策略都在本文件。
+//
+// 设计背景见《类脑记忆生命周期设计方案（v2）》：
+//  - recallCount 只归「提取强化」（越多越难忘）；自主发言的「饱和」不写这里（H1）
+//  - 回想对稳定性的贡献封顶 + 取对数，避免活跃条目「永不忘」（H2）
+
+// 可标定参数（S0/K 见方案 §4.2；evictLimit 沿用原 1000 条上限）
+const DEFAULTS = {
+  evictLimit: 1000,          // 单个 store 的记忆条数上限，超出按 retention 从低到高淘汰
+  s0Days: 7,                 // 基础记忆稳定性（天）
+  kSalience: 2,              // salience 对稳定性的线性放大系数
+  recallDurabilityCap: 10,   // 回想次数对稳定性的封顶（超过不再增益）
+  archiveRetention: 0.3,     // retention 低于此值 → 转 tier='archived'（移出默认召回池，不删除）
+  pruneRetention: 0.05,      // retention 低于此值且从未被召回 → 真正删除
+  reinforceSalienceStep: 0.05, // 每被召回一次，salience 的增量
+  reinforceSalienceMax: 1    // salience 上限
+};
+
+// 系统生成的条目（滚动归档摘要等，正文以【开头）不参与衰减/归档/淘汰/强化：
+// 它们不是「用户的经历」，用遗忘曲线衡量没有意义，反复召回还会污染曲线
+function isProtected(memory) {
+  return !!(memory && typeof memory.data === 'string' && memory.data.startsWith('【'));
+}
+
+// 耐久条目：不参与遗忘衰减、不进淘汰池、不被提取强化改写。
+//  - 系统生成的摘要（isProtected）本来就是旁路产物
+//  - 语义记忆（tier='semantic'）是「学到的稳定认识」，不是一次经历：它应长期留存，
+//    被遗忘曲线淡出或被归档降级都会把它这条学习成果弄丢（务必与 isProtected 区别开：
+//    isProtected 只看正文前缀，语义记忆正文不是【开头）
+function isDurable(memory) {
+  if (isProtected(memory)) return true;
+  return !!(memory && memory.tier === 'semantic');
+}
+
+function clamp01(x) {
+  const n = Number(x);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, n));
+}
+
+// salience 初值：情感越强越不容易忘，落在 [0.3, 0.8]
+function initialSalience(value) {
+  return clamp01(0.3 + 0.5 * Math.abs(Number(value) || 0));
+}
+
+// 记忆稳定性 S（天）与当前保留度 retention ∈ (0,1]
+function computeRetention(memory, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const last = Number(memory && memory.lastRecallAt) || Number(memory && memory.timestamp) || now;
+  const dtDays = Math.max(0, (now - last) / 86400000);
+  const salience = clamp01(memory && memory.salience != null ? memory.salience : initialSalience(memory && memory.value));
+  const recallCount = Math.max(0, Number(memory && memory.recallCount) || 0);
+  // 回想贡献有界：cap 之外不再增益（H2）
+  const recallLever = 1 + Math.log1p(Math.min(recallCount, cfg.recallDurabilityCap));
+  const S = Math.max(0.1, cfg.s0Days * (1 + cfg.kSalience * salience) * recallLever);
+  return Math.exp(-dtDays / S);
+}
+
+// 遗忘扫描：把已经想不起来的条目转 archived、把彻底忘掉的删除、把被重新想起的唤醒。
+// 就地改写 store.memories，返回本次的统计，供日志/调参用
+function applyForgetting(store, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const result = { scanned: 0, archived: 0, pruned: 0, recovered: 0 };
+  if (!store || !Array.isArray(store.memories)) return result;
+
+  const kept = [];
+  for (const memory of store.memories) {
+    if (!memory || typeof memory !== 'object') continue;
+    if (isDurable(memory)) {
+      kept.push(memory);
+      continue;
+    }
+    result.scanned++;
+    const retention = computeRetention(memory, now, cfg);
+    const recallCount = Number(memory.recallCount) || 0;
+
+    // 忘到阈值以下且从没被想起过 → 真正删除，腾出容量
+    if (retention <= cfg.pruneRetention && recallCount === 0) {
+      result.pruned++;
+      continue;
+    }
+    // 淡出但还留着线索，移出默认召回池
+    if (retention <= cfg.archiveRetention) {
+      if (memory.tier !== 'archived') {
+        memory.tier = 'archived';
+        result.archived++;
+      }
+      kept.push(memory);
+      continue;
+    }
+    // 保留度回升（被强线索召回强化过）→ 从归档里唤醒
+    if (memory.tier === 'archived') {
+      memory.tier = 'episodic';
+      result.recovered++;
+    }
+    kept.push(memory);
+  }
+
+  store.memories = kept;
+  return result;
+}
+
+// 溢出淘汰：超过 evictLimit 时，按 retention 从低到高淘汰（最先忘的先走），
+// 取代原先「无脑 shift 最旧一条」的队列式硬淘汰
+function evictOverflow(store, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  if (!store || !Array.isArray(store.memories)) return 0;
+  const overflow = store.memories.length - cfg.evictLimit;
+  if (overflow <= 0) return 0;
+
+  const protectedList = [];
+  const evictable = [];
+  for (const memory of store.memories) {
+    if (!memory || typeof memory !== 'object') continue;
+    if (isDurable(memory)) protectedList.push(memory);
+    else evictable.push(memory);
+  }
+  if (evictable.length === 0) return 0;
+
+  evictable.sort((a, b) => computeRetention(a, now, cfg) - computeRetention(b, now, cfg));
+  const removed = Math.min(overflow, evictable.length);
+  const survivors = evictable.slice(removed);
+
+  store.memories = [...protectedList, ...survivors]
+    .sort((a, b) => (Number(a && a.timestamp) || 0) - (Number(b && b.timestamp) || 0));
+  return removed;
+}
+
+// 提取即强化：召回命中的记忆增加 recallCount / salience、刷新 lastRecallAt，并把归档唤醒为情景记忆
+function reinforce(memories, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const list = Array.isArray(memories) ? memories : [memories];
+  let changed = 0;
+  for (const memory of list) {
+    if (!memory || typeof memory !== 'object' || isDurable(memory)) continue;
+    memory.recallCount = (Number(memory.recallCount) || 0) + 1;
+    memory.lastRecallAt = now;
+    const base = memory.salience != null ? clamp01(memory.salience) : initialSalience(memory.value);
+    memory.salience = Math.min(cfg.reinforceSalienceMax, base + cfg.reinforceSalienceStep);
+    if (memory.tier === 'archived') memory.tier = 'episodic';
+    changed++;
+  }
+  return changed;
+}
+
+// 遗忘的可观测性：给调参一个只读快照，避免盲调
+function lifecycleStats(store, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const memories = store && Array.isArray(store.memories) ? store.memories : [];
+  const stats = { total: memories.length, episodic: 0, semantic: 0, archived: 0, atRisk: 0, avgRetention: 0 };
+  let sum = 0;
+  let counted = 0;
+  for (const memory of memories) {
+    if (!memory || typeof memory !== 'object') continue;
+    const tier = memory.tier || 'episodic';
+    if (tier === 'archived') stats.archived++;
+    else if (tier === 'semantic') stats.semantic++;
+    else stats.episodic++;
+
+    if (isDurable(memory)) continue;
+    const retention = computeRetention(memory, now, cfg);
+    sum += retention;
+    counted++;
+    if (retention <= cfg.archiveRetention) stats.atRisk++;
+  }
+  stats.avgRetention = counted > 0 ? sum / counted : 0;
+  return stats;
+}
+
+module.exports = {
+  DEFAULTS,
+  isProtected,
+  isDurable,
+  clamp01,
+  initialSalience,
+  computeRetention,
+  applyForgetting,
+  evictOverflow,
+  reinforce,
+  lifecycleStats
+};

@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 // 情感履历 ledger：记「系统在什么情绪下缺过什么能力」，与「记住用户说过什么」的长期记忆分开存。
 // P0：observe() 折算 frustration，把够格的信号落盘。
@@ -89,15 +90,42 @@ function extractJsonObject(text) {
 }
 
 class EmotionLedger {
-  constructor({ emotionModule, memoryModule, toolRegistry, inputModule } = {}) {
+  constructor({ emotionModule, memoryModule, toolRegistry, inputModule, selfModelLive, autoToolLive } = {}) {
     this.emotionModule = emotionModule;
     // M 判据要召回用户长期记忆，N 判据要现有工具能力清单和一条模型通道，都从主流程注入
     this.memoryModule = memoryModule;
     this.toolRegistry = toolRegistry;
     this.inputModule = inputModule;
+    // 🧠 自我模型灰度开关（§4.6）：关闭时 ledger 行为与现状完全一致，只记影子日志；
+    // 打开时，过阈值的诉求会顺带把一句「关于她自己」的稳定认知写进 self_model
+    this.selfModelLive = typeof selfModelLive === 'boolean'
+      ? selfModelLive
+      : String(process.env.SELF_MODEL_LIVE || '').toLowerCase() === 'true';
+    // 🛠 P2 开关（§8.14 / §8.18）：关闭时与 P1 完全一致，只写影子日志、永不发起创建；
+    // 打开后，四判据 + 限流全过的诉求会直接注册成自建工具（创建免审批）。
+    // 默认关闭——§8.18 明确「P1 影子校准是 P2 的前置条件」，须先跑够真实样本再手动开
+    this.autoToolLive = typeof autoToolLive === 'boolean'
+      ? autoToolLive
+      : String(process.env.AUTO_TOOL_LIVE || '').toLowerCase() === 'true';
+    // 自建工具存储：由服务端注入（toolRegistry.autoToolStore）。未注入时 P2 整段跳过
+    this.autoToolStore = null;
+    // 创建通知通道：复用 toolRegistry 的审批推送（§8.14「不是审批、不阻塞、不等回执」）
+    this.creationNotifier = null;
+    // P3 反馈回收：自建工具每次被调用后，观察后续 2 轮内用户的 frustration 变化（§8.15）
+    this.pendingFeedback = [];
     this.storagePath = path.join(__dirname, '../../data/emotion_ledger.json');
     this.logPath = path.join(__dirname, '../../data/tool_creation_logs.json');
     this.data = this.load();
+  }
+
+  // 服务端注入自建工具存储（§8.13）
+  setAutoToolStore(autoToolStore) {
+    this.autoToolStore = autoToolStore || null;
+  }
+
+  // 服务端注入创建通知通道：签名 (notification) => void，只展示、不等待回执（§8.14）
+  setCreationNotifier(notifier) {
+    this.creationNotifier = typeof notifier === 'function' ? notifier : null;
   }
 
   ensureStorageDir() {
@@ -140,7 +168,7 @@ class EmotionLedger {
   save() {
     try {
       this.ensureStorageDir();
-      fs.writeFileSync(this.storagePath, JSON.stringify(this.data, null, 2), 'utf8');
+      writeJsonAtomicSync(this.storagePath, this.data);
     } catch (error) {
       console.error('[情感工具] 情感履历落盘失败:', error.message);
     }
@@ -159,11 +187,17 @@ class EmotionLedger {
 
   async observe(processedInput, { sessionId, userId, text, source } = {}) {
     const { value, frustration, positiveInterest } = this.computeScores(processedInput, sessionId, userId);
+    const owner = userId || 'default';
+
+    // P3 反馈回收（§8.15）：先用「上轮基线」结算待观察的自建工具调用，再更新基线。
+    // 必须放在 frustration < RECORD_THRESHOLD 的提前返回之前——否则「调用后用户情绪回落」
+    // 这种最典型的好反馈（frustration 降到 0.35 以下）反而永远结算不到
+    this.updateAutoToolFeedback(owner, frustration);
+
     if (frustration < RECORD_THRESHOLD) {
       return { recorded: false, frustration };
     }
 
-    const owner = userId || 'default';
     const timestamp = Date.now();
     // 情绪记本次输入的语义判定（用户带着什么情绪提的诉求）。
     // 不用会话主导情绪：calm 的默认值会恒压过刚叠加的 sad/anxious，记下来恒为 calm，没有参考价值。
@@ -329,6 +363,33 @@ class EmotionLedger {
     }
   }
 
+  // 🧠 自我模型落地（§4.6）：把一个「反复让她受挫/在意」的诉求，提炼成一句关于她自己的稳定认知。
+  // 只在 live 模式且过了准入门槛时调用；模型不可用退回模板句，绝不让这条链路断在这里
+  async summarizeSelfTrait(cluster) {
+    const needText = String(cluster.needText || '').slice(0, 40);
+    const messages = [
+      {
+        role: 'system',
+        content: [
+          '你在提炼一句「关于她自己」的稳定自我认知，用第一人称「我」。',
+          '基于她反复受挫、反复在意的这件事，写一句她因此更看清自己的一句话。',
+          '只输出一句话，不超过 24 个字，不要解释、不要引号、不要列点。',
+          `她反复在意的事：${needText}`
+        ].join('\n')
+      }
+    ];
+    try {
+      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.4 });
+      const trait = String(result?.choices?.[0]?.message?.content || '')
+        .replace(/[\s"'“”]/g, '')
+        .slice(0, 60);
+      return trait || (needText ? `我最近总在意${needText}` : '');
+    } catch (error) {
+      console.error('[情感工具] 自我认知生成调用失败，退回模板:', error.message);
+      return needText ? `我最近总在意${needText}` : '';
+    }
+  }
+
   // —— P1：四判据打分 ——
 
   // R 的计数基础：30 天窗口内同一簇的信号，同会话 10 分钟内的重复算 1 次
@@ -456,6 +517,11 @@ class EmotionLedger {
   }
 
   async scoreCreation(signal, cluster, similarity) {
+    // 该簇已经自主造过工具：不重复创建（§8.19.4 不允许改写自身 steps），也不再刷影子日志
+    if (cluster.toolName) {
+      return { scores: null, decision: 'created' };
+    }
+
     const now = Date.now();
     const scores = this.computeCreationScores(cluster, now);
     const { R, E, M, independent, daySpread, members } = scores;
@@ -477,7 +543,7 @@ class EmotionLedger {
       log.timestamp >= now - SESSION_DEDUPE_MS
     );
     if (debounced) {
-      console.log(`[情感工具] P1 影子 ${cluster.fingerprint} 10 分钟内已记过一次，本次不再留痕`);
+      console.log(`[情感工具] ${cluster.fingerprint} 10 分钟内已记过一次，本次不再留痕`);
       return { scores: { S: null, R, E, N: null, M }, decision: 'debounced' };
     }
 
@@ -512,14 +578,57 @@ class EmotionLedger {
     const limited = this.checkRateLimits(cluster, signal.userId, logs, now);
     const passed = gateFailures.length === 0 && !limited;
 
-    const record = {
+    // 🧠 灰度落地（§4.6）：仅当 live 开关打开、且该诉求过了准入门槛时，
+    // 顺带把一句「关于她自己」的稳定认知写进 self_model。
+    // 关闭开关时这里整段跳过 → record 与现状逐字段一致（§八硬约束）
+    const liveReady = passed && this.selfModelLive
+      && this.memoryModule && typeof this.memoryModule.upsertSelfTrait === 'function';
+    let selfTrait = null;
+    if (liveReady) {
+      selfTrait = await this.summarizeSelfTrait(cluster);
+      if (selfTrait) {
+        this.memoryModule.upsertSelfTrait(signal.userId, {
+          text: selfTrait,
+          confidence: 0.5,
+          source: cluster.id
+        });
+      }
+    }
+
+    // 🛠 P2 自动注册（§8.14 创建免审批）：四判据 + 限流全过，且 live 开关打开、store 已注入，才走到这里。
+    // 走的是「让模型出草案 → 本地白名单强校验 → 落盘」这条线；不生成任何代码，执行体只是编排（§8.12）
+    const autoReady = passed && this.autoToolLive && this.autoToolStore;
+    const scoresPayload = { S: round3(S), R, E: round3(E), N, M: round3(M) };
+    let createdTool = null;
+    let rejectReason = null;
+    if (autoReady) {
+      const draft = await this.generateToolDraft(cluster, scores);
+      if (draft) {
+        const result = this.autoToolStore.register(draft, {
+          fingerprint: cluster.fingerprint,
+          needText: cluster.needText,
+          scores: scoresPayload,
+          userIds: [...new Set(members.map(item => item.userId))],
+          signalIds: members.map(item => item.id)
+        });
+        if (result.ok) {
+          createdTool = result.tool;
+          cluster.toolName = createdTool.name;
+          cluster.status = 'created';
+        } else {
+          rejectReason = result.reason;
+        }
+      } else {
+        rejectReason = '工具草案生成失败，未注册';
+      }
+    }
+
+    const base = {
       timestamp: now,
-      event: limited ? 'cooldown' : 'shadow',
-      toolName: null,                       // P1 不生成草案，工具名留空
       fingerprint: cluster.fingerprint,
       clusterId: cluster.id,
       userId: signal.userId,
-      scores: { S: round3(S), R, E: round3(E), N, M: round3(M) },
+      scores: scoresPayload,
       counts: { independent, daySpread, createdIn30d },
       similarity: round3(similarity),       // 本次原话与最佳簇的 Jaccard，供校准 §8.6 的 0.6 阈值
       emotionContext: {
@@ -527,18 +636,249 @@ class EmotionLedger {
         intensity: signal.emotion?.intensity ?? null,
         frustration: round3(signal.frustration)
       },
-      decision: limited ? 'cooldown' : (passed ? 'would_create' : 'would_reject'),
-      decidedBy: 'shadow_mode',
-      reason: limited || (passed ? '影子模式：分数达标，换到 P2 会发起申请' : gateFailures.join('; ')),
       necessityReason
     };
+
+    let record;
+    if (createdTool) {
+      // §8.16：创建留痕
+      record = {
+        ...base,
+        event: 'created',
+        toolName: createdTool.name,
+        decision: 'auto_created',
+        decidedBy: 'auto',
+        reason: '四判据与限流全过，创建免审批（§8.14）'
+      };
+    } else if (autoReady && rejectReason) {
+      // §8.16：过了闸门但草案没通过注册校验 → 记 rejected（不再区分管理员拒绝）
+      record = {
+        ...base,
+        event: 'rejected',
+        toolName: null,
+        decision: 'rejected_validation',
+        decidedBy: 'auto',
+        reason: rejectReason
+      };
+    } else {
+      // P1 影子：维持与现状逐字段一致（关闭 P2 时行为不变，§八硬约束）
+      record = {
+        ...base,
+        event: limited ? 'cooldown' : 'shadow',
+        toolName: null,
+        decision: limited ? 'cooldown' : (passed ? 'would_create' : 'would_reject'),
+        decidedBy: liveReady ? 'live_mode' : 'shadow_mode',
+        reason: limited || (passed ? '影子模式：分数达标，换到 P2 会发起申请' : gateFailures.join('; '))
+      };
+    }
+    // 仅在真正落地了自我认知时才追加该字段，保证关闭开关时 record 结构与现状完全一致
+    if (selfTrait) record.selfTrait = selfTrait;
     this.appendLog(logs, record);
 
     console.log(
-      `[情感工具] P1 影子 ${cluster.fingerprint} S=${S.toFixed(2)} R=${R.toFixed(2)} ` +
+      `[情感工具] ${cluster.fingerprint} S=${S.toFixed(2)} R=${R.toFixed(2)} ` +
       `E=${E.toFixed(2)} N=${N.toFixed(2)} M=${M.toFixed(2)} → ${record.decision} | ${record.reason}`
     );
+
+    // 创建后立刻推通知：只展示、不阻塞、不等回执（§8.14）
+    if (createdTool) {
+      this.notifyCreation(createdTool, cluster, scoresPayload, independent, daySpread);
+      this.save();   // 回写 cluster.toolName / status
+    }
     return { scores: record.scores, decision: record.decision, record };
+  }
+
+  // —— P2：工具草案生成（§8.11）——
+  // 复用「让模型出 JSON + 本地白名单收敛」范式：模型只负责把诉求翻译成编排步骤，
+  // 能不能落地由 autoToolStore.validateDraft() 说了算，模型越界一律拒
+  async generateToolDraft(cluster, scores) {
+    const capabilitiesText = this.toolRegistry ? this.toolRegistry.describeCapabilities() : '';
+    if (!capabilitiesText) return null;
+
+    const messages = [
+      {
+        role: 'system',
+        content: [
+          '你在为用户反复提出、现有工具又做不到的需求，设计一个新工具的「编排步骤」。',
+          '你不写代码：新工具的执行体只是把下面这些现有工具按顺序串起来。',
+          '',
+          '现有工具清单：',
+          capabilitiesText,
+          '',
+          '用户的诉求：', String(cluster.needText || '').slice(0, 60),
+          '',
+          '硬性约束（违反则草案作废）：',
+          '1. name 必须以 auto_ 开头，后续只用小写字母、数字、下划线；',
+          '2. steps 里每一步的 tool 必须来自上面「现有工具清单」，且不得使用 run_command / run_python / run_node / delete_file；',
+          '3. steps 最多 8 步；用 bind 把某一步结果存成变量，后续用 $变量名 引用，变量引用链最多 2 层；',
+          '4. 路径里只能用 %DESKTOP% 或 %PROJECT_ROOT% 两个占位符，不得写死绝对路径；',
+          '5. parameters 用 JSON Schema，类型只允许 string/number/integer/boolean/array/object，嵌套不超过 2 层。',
+          '',
+          '只输出一个 JSON 对象，不要解释、不要加 markdown 代码块：',
+          '{"name":"auto_xxx","description":"一句话说明何时用它","parameters":{"type":"object","properties":{},"required":[]},"steps":[{"tool":"某现有工具","args":{},"bind":"变量名或null"}]}'
+        ].join('\n')
+      }
+    ];
+
+    try {
+      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.2 });
+      const parsed = extractJsonObject(result?.choices?.[0]?.message?.content);
+      if (!parsed || typeof parsed !== 'object') return null;
+      return {
+        name: parsed.name,
+        description: parsed.description,
+        parameters: parsed.parameters,
+        steps: parsed.steps
+      };
+    } catch (error) {
+      console.error('[情感工具] 工具草案生成调用失败:', error.message);
+      return null;
+    }
+  }
+
+  // 创建通知（§8.14）：内容含需求、指纹、次数、五项分数、步骤的人话描述与「可随时手动停用」提示
+  notifyCreation(tool, cluster, scores, independent, daySpread) {
+    if (!this.creationNotifier) return;
+    const description = this.autoToolStore && typeof this.autoToolStore.describeSteps === 'function'
+      ? this.autoToolStore.describeSteps(tool)
+      : '';
+    const notification = {
+      type: 'auto-tool-created',
+      toolName: tool.name,
+      needText: cluster.needText || '',
+      fingerprint: cluster.fingerprint,
+      independent,
+      daySpread,
+      scores,
+      description,
+      note: '这是系统自己新建的工具（创建免审批），未经人工确认，可随时手动停用'
+    };
+    try {
+      this.creationNotifier(notification);
+    } catch (error) {
+      console.error('[情感工具] 创建通知推送失败:', error.message);
+    }
+  }
+
+  // —— P3：反馈回收与自动停用（§8.15）——
+
+  // 自建工具被调用时登记一条待观察记录。
+  // 基线留空、由本轮收尾的 observe() 补：调用发生在该轮回复生成期间，此刻还拿不到本轮
+  // frustration，硬取上一轮的值会把「后续 2 轮」的窗口整体算早一轮
+  noteAutoToolCall(toolName, context = {}) {
+    if (!toolName) return;
+    const owner = (context && context.userId) || 'default';
+    this.pendingFeedback.push({
+      toolName,
+      userId: owner,
+      baseline: null,
+      remaining: 2
+    });
+  }
+
+  // 每次 observe 推进一次：第一次观察只锁基线（本轮收尾），之后 2 轮内出现 |Δ| ≥ 0.20 即定档，
+  // 否则 2 轮后记 neutral（§8.15）
+  updateAutoToolFeedback(owner, frustration) {
+    if (this.pendingFeedback.length === 0) return;
+    const settled = [];
+    for (const item of this.pendingFeedback) {
+      if (item.userId !== owner) continue;
+      if (item.baseline === null) {
+        item.baseline = frustration;
+        continue;
+      }
+      item.remaining -= 1;
+      const delta = frustration - item.baseline;
+      if (delta <= -0.20) {
+        this.recordAutoToolFeedback(item.toolName, 'positive', owner);
+        settled.push(item);
+      } else if (delta >= 0.20) {
+        this.recordAutoToolFeedback(item.toolName, 'negative', owner);
+        settled.push(item);
+      } else if (item.remaining <= 0) {
+        this.recordAutoToolFeedback(item.toolName, 'neutral', owner);
+        settled.push(item);
+      }
+    }
+    if (settled.length > 0) {
+      this.pendingFeedback = this.pendingFeedback.filter(item => !settled.includes(item));
+    }
+  }
+
+  recordAutoToolFeedback(toolName, kind, owner) {
+    if (!this.autoToolStore || typeof this.autoToolStore.applyFeedback !== 'function') return;
+    const result = this.autoToolStore.applyFeedback(toolName, kind);
+    if (!result || !result.tool) return;
+
+    this.applyTrustFromFeedback(result.tool, kind);
+
+    const logs = this.readLogs();
+    const baseRecord = {
+      timestamp: Date.now(),
+      toolName,
+      fingerprint: result.tool.origin?.fingerprint || null,
+      clusterId: null,
+      userId: owner || 'default',
+      scores: null,
+      emotionContext: null,
+      decidedBy: 'auto',
+      emotionFeedback: result.emotionFeedback
+    };
+    if (result.disabled) {
+      // §8.16 / §8.15：连续 3 次 negative → 自动停用留痕
+      this.appendLog(logs, {
+        ...baseRecord,
+        event: 'disabled',
+        decision: 'auto_disabled',
+        reason: '连续 3 次 negative，自动停用（§8.15）'
+      });
+    } else {
+      // §8.16：每次调用后的反馈结算
+      this.appendLog(logs, {
+        ...baseRecord,
+        event: 'called',
+        decision: `feedback_${kind}`,
+        reason: `调用后 2 轮内反馈：${kind}`
+      });
+    }
+    if (result.needsReview) {
+      // 30 天累计 5 次 negative：标记待复议，留给管理员决定是否删（§8.15）
+      this.appendLog(logs, {
+        ...baseRecord,
+        event: 'reconsider',
+        decision: 'needs_review',
+        reason: '30 天内累计 5 次 negative，待人工复议'
+      });
+      this.notifyCreation({
+        type: 'auto-tool-reconsider',
+        toolName,
+        needText: result.tool.origin?.needText || '',
+        note: '该自建工具 30 天内累计 5 次负面反馈，请人工决定是否停用'
+      }, { fingerprint: result.tool.origin?.fingerprint || '', needText: result.tool.origin?.needText || '' }, null, null, null);
+    }
+
+    if (result.disabled) {
+      console.log(`[情感工具] 自建工具 ${toolName} 连续 3 次负面反馈，已自动停用`);
+    }
+  }
+
+  // trust 只由工具实测反馈驱动，且只在累计跨过 3 次时结算一次（§8.9）：
+  // 「创建成功就加分」会自激——创建免审批后尤其如此，故创建动作本身不触碰 trust
+  applyTrustFromFeedback(tool, kind) {
+    const users = (tool.origin && Array.isArray(tool.origin.userIds)) ? tool.origin.userIds : [];
+    if (users.length === 0) return;
+    let delta = 0;
+    if (kind === 'positive' && tool.emotionFeedback.positive === 3) {
+      delta = 0.15;
+    } else if (kind === 'negative' && tool.emotionFeedback.negative === 3) {
+      delta = -0.10;
+    }
+    if (delta === 0) return;
+    for (const owner of users) {
+      const current = Number.isFinite(this.data.trust[owner]) ? this.data.trust[owner] : 0.5;
+      this.data.trust[owner] = clamp01(current + delta);
+    }
+    this.save();
   }
 
   // —— P1：留痕（data/tool_creation_logs.json，与 affection_logs.json 同一套追溯风格） ——
@@ -558,7 +898,7 @@ class EmotionLedger {
     try {
       this.ensureStorageDir();
       logs.push(record);
-      fs.writeFileSync(this.logPath, JSON.stringify(logs.slice(-LOG_LIMIT), null, 2), 'utf8');
+      writeJsonAtomicSync(this.logPath, logs.slice(-LOG_LIMIT));
     } catch (error) {
       console.error('[情感工具] 创建留痕落盘失败:', error.message);
     }

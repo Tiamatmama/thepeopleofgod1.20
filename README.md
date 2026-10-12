@@ -134,8 +134,12 @@ npm install
 | 配置项 | 用途 | 说明 |
 | --- | --- | --- |
 | `CIDE_ENABLED` | 是否开启 CIDE | 默认 `false`；开启后正式回复前多轮内部思考，增加 API 调用与耗时 |
-| `CIDE_MAX_ROUNDS` / `CIDE_CONFIDENCE_THRESHOLD` | 最多思考轮数 / 停止置信度阈值 | 默认 `3` / `0.75` |
-| `CIDE_WORKSPACE_CAPACITY` / `CIDE_DECAY_RATE` | 全局工作空间容量 / 工作记忆衰减速率 | 默认 `7` / `0.1` |
+| `CIDE_MIN_ROUNDS` / `CIDE_MAX_ROUNDS` / `CIDE_CONFIDENCE_THRESHOLD` | 最少 / 最多思考轮数、停止置信度阈值 | 默认 `2` / `3` / `0.75`；`CIDE_MIN_ROUNDS=1` 退回「够清楚就收手」的省钱模式 |
+| `CIDE_WORKSPACE_CAPACITY` / `CIDE_DECAY_RATE` | 全局工作空间容量 / 工作记忆衰减速率 | 默认 `20` / `0.02` |
+| `CIDE_PHI_ENABLED` / `CIDE_GAMMA_REFRESH_EVERY` | 是否启用 Φ 整合度 / 每几轮做一次 γ 特征绑定 | 默认 `true` / `3`；`CIDE_PHI_ENABLED=false` 退回阶段一行为 |
+| `CIDE_AROUSAL_INITIAL` / `CIDE_AROUSAL_MIN` / `CIDE_AROUSAL_MAX` | 觉醒档位初值 / 下限 / 上限 | 默认 `5` / `3` / `10` |
+| `CIDE_AROUSAL_LOW_ROUNDS` / `CIDE_AROUSAL_HIGH_ROUNDS` | 最低 / 最高觉醒对应的思考轮次上限 | 默认 `2` / `5` |
+| `CIDE_DRIVE_TARGET_PHI` | 三驱力的目标整合度 | 默认 `0.8` |
 
 **QQ / OneBot**
 
@@ -308,7 +312,8 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 - 由 AI 自己决定看不看：她主动调用工具 `look_at_user` 才会抓一帧，两次之间受节流限制（默认最小间隔 **5 分钟**）。
 - 抓帧走浏览器：Node 端拿不到 `getUserMedia`，由已授权摄像头的那台机器打开服务页面（41888），抓到一帧 JPEG base64 后经 WebSocket 回传。页面没开或没授权 → 按「看不到」处理（15 秒超时）。
 - 识图只描述**看得见的客观事实**（有没有人、姿态表情、环境、光线、显眼物品），限 120 字，不替角色下结论、不编造身份关系。
-- 图片记忆独立成档：`data/vision_memories/{userId}.json`（只存文字总结 + 原图路径，每人最多 200 条），原图落 `data/vision/`。
+- **原图不落盘留存**：这一帧只作为识图的临时文件短暂写入 `data/vision/`，识图一完成（无论成功与否）立即删除，原始画面不在磁盘留存。
+- 图片记忆独立成档：`data/vision_memories/{userId}.json`（只存文字总结与时间，**不留原图路径**，每人最多 200 条）。
   只有 AI 态能通过工具 `recall_vision_memory` 回看这些记忆。
 - 面板开关与间隔：`GET/POST /api/camera`，落盘 `data/camera_config.json`。
 - 识图模型走 `VISION_*`（留空回退 DeepSeek）。⚠️ 若用的是带思考的模型，注意 `MAX_TOKENS` 要留够（思考段会占额度）。
@@ -387,15 +392,22 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 
 `POST /api/backup/create` 会把整个 `data/`（含画板草稿）打成带时间戳的 zip 放到 `backups/`，只保留最近 `5` 份（`KEEP_COUNT`）。**不加密**，解压即可读。`GET /api/backup/list` 查看现有存档。
 
-### 5.10 CIDE 自主思考引擎（阶段一 MVP）
+### 5.10 CIDE 自主思考引擎（阶段一 MVP + 阶段二 意识核心机制）
 
 实现见 [src/core/cide.js](src/core/cide.js)，接入点在 [src/core/output.js](src/core/output.js) 的 `generateOutputAsync`：
 
+**阶段一 MVP**
 - **全局工作空间**：内存式工作记忆缓冲（容量淘汰 + 重要性衰减），随会话删除自动清理；
 - **循环推理回路**：正式回复前基于 LLM 的多轮内部思考（思考 → 评估 → 决定是否继续）；
 - **元认知监控**：对每轮思考做置信度自评，决定是否继续。
 
-开关与参数全在 `.env`：`CIDE_ENABLED`（默认关闭）、`CIDE_MAX_ROUNDS`、`CIDE_CONFIDENCE_THRESHOLD`、`CIDE_WORKSPACE_CAPACITY`、`CIDE_DECAY_RATE`。
+**阶段二 意识核心机制（纯本地近似，零新依赖）**
+- **Φ 整合度**：用字面相似度（Dice + 贪心聚类）近似「一堆想法整合成一个整体」的程度，Φ 越高越成系统；也参与「自主发言价值」门控；
+- **觉醒调节系统**：按困惑 / 流畅 / 卡壳 / 厌倦四种信号动态升降「精神头」档位（1~10），档位决定本轮最多想几轮、注意力一次罩住几条工作记忆；
+- **γ 特征绑定**：每隔几轮把字面高度相似的碎片合并成「超级块」（特征绑定 + 给工作记忆腾地方）；
+- **三驱力**：一致性 / 好奇心 / 目标合成「思考张力」，张力高才值得再想，低了元认知就收手。
+
+开关与参数全在 `.env`：`CIDE_ENABLED`（默认关闭）、`CIDE_MIN_ROUNDS`（默认 `2`）、`CIDE_MAX_ROUNDS`、`CIDE_CONFIDENCE_THRESHOLD`、`CIDE_WORKSPACE_CAPACITY`、`CIDE_DECAY_RATE`；阶段二另加 `CIDE_PHI_ENABLED`（默认开启）、`CIDE_GAMMA_REFRESH_EVERY`、`CIDE_AROUSAL_*`（觉醒档位与轮次映射）、`CIDE_DRIVE_TARGET_PHI`（目标整合度）。设 `CIDE_PHI_ENABLED=false` 可退回纯阶段一行为。
 
 ### 5.11 用户自定义 API
 
@@ -460,7 +472,7 @@ node src/server/index.js
 - `data/` 目录及用户、会话、记忆等 JSON 文件；
 - 默认管理员账号（由 [src/core/auth.js](src/core/auth.js) 自动创建）；
 - `data/globalConfig.json`（在网页端保存全局配置时才生成）；
-- `data/camera_config.json`、`data/vision/`、`data/vision_memories/`（用到摄像头时生成）；
+- `data/camera_config.json`、`data/vision/`、`data/vision_memories/`（用到摄像头时生成；`data/vision/` 只是识图期间的临时原图目录，识图后即时清空，**原图不留存**）；
 - `data/screen_config.json`、`data/screen_memories/`（用到看屏幕时生成；**只存文字，无原图**）；
 - `data/oneBotConfig.json`、`data/biliLiveConfig.json`（配置 QQ / B 站时生成）；
 - `data/schedule.json`、`data/appointments.json`、`data/tool_creation_logs.json`；
@@ -487,7 +499,7 @@ node src/server/index.js
 │   ├── learning/              # 向量检索（对话 / 知识 / 用户记忆）
 │   ├── session/               # 会话与人格态管理
 │   ├── security/              # 数据加解密
-│   ├── storage/               # 存储优化
+│   ├── storage/               # 存储优化、JSON 原子写（写 .tmp → rename，防写坏半截文件）
 │   └── tools/                 # 语料抓取、代码完整性、开发者工具、进程管理
 ├── public/                    # 前端页面（index.html / continue.html / login.html / live2d.html）
 ├── scripts/                   # 启动与维护脚本

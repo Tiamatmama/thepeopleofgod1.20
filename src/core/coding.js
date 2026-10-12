@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 const { execSync, exec } = require('child_process');
 
 // 编程沙箱（她的代码自留地）😀
@@ -40,7 +41,7 @@ class CodingCenter {
     fs.mkdirSync(this.discussionsDir, { recursive: true });
     fs.mkdirSync(this.uiStateDir, { recursive: true });
     if (!fs.existsSync(this.tasksFile)) {
-      fs.writeFileSync(this.tasksFile, JSON.stringify({ seq: 0, tasks: [] }, null, 2), 'utf8');
+      writeJsonAtomicSync(this.tasksFile, { seq: 0, tasks: [] });
     }
   }
 
@@ -56,7 +57,7 @@ class CodingCenter {
   }
 
   saveTasks(store) {
-    fs.writeFileSync(this.tasksFile, JSON.stringify(store, null, 2), 'utf8');
+    writeJsonAtomicSync(this.tasksFile, store);
   }
 
   listTasks(status) {
@@ -219,7 +220,7 @@ class CodingCenter {
         : current.trust
     };
     try {
-      fs.writeFileSync(this.uiStateFile(userId), JSON.stringify(next, null, 2), 'utf8');
+      writeJsonAtomicSync(this.uiStateFile(userId), next);
       return { success: true, state: next };
     } catch (error) {
       return { success: false, error: `保存 UI 状态失败: ${error.message}` };
@@ -244,7 +245,7 @@ class CodingCenter {
     const current = this.getUiState(userId);
     const trust = { ...current.trust, [id]: lv };
     try {
-      fs.writeFileSync(this.uiStateFile(userId), JSON.stringify({ ...current, trust }, null, 2), 'utf8');
+      writeJsonAtomicSync(this.uiStateFile(userId), { ...current, trust });
       return { success: true, taskId: id, level: lv };
     } catch (error) {
       return { success: false, error: `保存信任档失败: ${error.message}` };
@@ -401,7 +402,17 @@ class CodingCenter {
   _listWorkspacesIn(root) {
     try {
       return fs.readdirSync(root, { withFileTypes: true })
-        .filter(entry => entry.isDirectory())
+        // 导入的工作区是 junction/symlink：Dirent 会判成 isSymbolicLink 而非 isDirectory，
+        // 只按 isDirectory 过滤会把它们全漏掉（侧栏看不到，用户切到的根本不是导入目录）；
+        // 因此这里放行两类，再用 statSync（会跟随链接）复核确实是目录
+        .filter(entry => {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) return false;
+          try {
+            return fs.statSync(path.join(root, entry.name)).isDirectory();
+          } catch {
+            return false;
+          }
+        })
         .map(entry => {
           const dir = path.join(root, entry.name);
           const stat = fs.statSync(dir);
@@ -422,7 +433,7 @@ class CodingCenter {
 
   saveDiscussion(id, payload) {
     const file = path.join(this.discussionsDir, `${id}.json`);
-    fs.writeFileSync(file, JSON.stringify(payload, null, 2), 'utf8');
+    writeJsonAtomicSync(file, payload);
     return file;
   }
 
@@ -524,19 +535,42 @@ class CodingCenter {
     }
   }
 
+  // 从源目录名派生一个合法的工作区名（导入时用户可以不给名字，直接拿目录名当默认）
+  defaultTaskIdFromPath(sourcePath) {
+    const base = path.basename(path.resolve(String(sourcePath || '').trim()));
+    const id = base.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+    // 目录名全是非法字符（比如纯中文）时派生出空串，退回时间戳兜底
+    return id || `ws-${Date.now().toString(36)}`;
+  }
+
   // 导入本地目录为工作区：在工作区建目录，再用 Windows junction（mklink /J，免管理员）链接进去
   importDir(userId, taskId, sourcePath) {
-    const id = this.safeTaskId(taskId);
     const key = this.userKey(userId);
-    if (!id || !key) return { success: false, error: '缺少用户身份或 taskId 非法' };
+    if (!key) return { success: false, error: '缺少用户身份' };
     const src = String(sourcePath || '').trim();
     if (!src || !fs.existsSync(src)) return { success: false, error: '源目录不存在' };
     const srcStat = fs.statSync(src);
     if (!srcStat.isDirectory()) return { success: false, error: '源路径不是目录' };
-    const target = path.join(this.workspaces, key, id);
-    // 目标不存在才建；已存在则报错（别覆盖已有工作区）
-    if (fs.existsSync(target)) return { success: false, error: `工作区 ${id} 已存在，请换个名字或先删除` };
-    fs.mkdirSync(path.join(this.workspaces, key), { recursive: true });
+    // 工作区名可留空：留空就按源目录名自动派生；显式传入但非法才报错
+    const rawTaskId = String(taskId || '').trim();
+    let id;
+    if (rawTaskId) {
+      id = this.safeTaskId(rawTaskId);
+      if (!id) return { success: false, error: 'taskId 只能包含字母、数字、下划线和连字符' };
+    } else {
+      id = this.safeTaskId(this.defaultTaskIdFromPath(src));
+    }
+    const rootDir = path.join(this.workspaces, key);
+    // 目标不存在才建；显式命名撞车就报错（别覆盖已有工作区），自动命名撞车则加 -2/-3 后缀
+    if (rawTaskId) {
+      if (fs.existsSync(path.join(rootDir, id))) return { success: false, error: `工作区 ${id} 已存在，请换个名字或先删除` };
+    } else {
+      const base = id;
+      let n = 2;
+      while (fs.existsSync(path.join(rootDir, id))) { id = `${base}-${n}`; n += 1; }
+    }
+    const target = path.join(rootDir, id);
+    fs.mkdirSync(rootDir, { recursive: true });
     try {
       if (process.platform === 'win32') {
         // junction 不需要管理员权限，跟 symlink 行为一致

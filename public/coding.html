@@ -328,10 +328,10 @@
 <div class="modal-mask" id="import-modal">
   <div class="modal">
     <h3>导入本地目录</h3>
-    <div class="desc">选一个本地文件夹，系统会用 junction 链接成工作区（不复制文件，直接在原目录改）。先填工作区名，再选目录。</div>
+    <div class="desc">选一个本地文件夹，系统会用 junction 链接成工作区（不复制文件，直接在原目录改）。工作区名可留空，默认用原目录名。</div>
     <div class="field">
-      <label>工作区名（字母数字_-）</label>
-      <input type="text" id="im-taskid" placeholder="my-project">
+      <label>工作区名（可留空，默认取目录名；字母数字_-）</label>
+      <input type="text" id="im-taskid" placeholder="留空则用原目录名">
     </div>
     <div class="field">
       <label>当前路径</label>
@@ -1031,9 +1031,9 @@ async function confirmImport() {
   const current = document.getElementById('im-path').value.trim();
   const sourcePath = manual || current;
   const hint = document.getElementById('im-hint');
-  if (!taskId) { hint.textContent = '先填工作区名'; hint.style.color = 'var(--red)'; return; }
   if (!sourcePath) { hint.textContent = '先选或填一个目录路径'; hint.style.color = 'var(--red)'; return; }
   try {
+    // taskId 可留空：留空时后端按源目录名自动派生工作区名
     const r = await post('/api/coding/import-dir', { taskId, sourcePath, trust: TRUST });
     if (r.success === false) { hint.textContent = r.error || '导入失败'; hint.style.color = 'var(--red)'; return; }
     closeImportModal();

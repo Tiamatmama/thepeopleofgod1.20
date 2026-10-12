@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { UnifiedAPI } = require('./api');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 // 📅 事件簿：把聊天里出现的「约定 / 日程 / 会发生的事」挑出来单独记账，
 // 到点前叮嘱一句、过点后追问一句，并且随时把待发生的事喂给她的上下文，
@@ -61,7 +62,7 @@ class AppointmentBook {
 
     save() {
         try {
-            fs.writeFileSync(DATA_PATH, JSON.stringify({ appointments: this.appointments }, null, 2));
+            writeJsonAtomicSync(DATA_PATH, { appointments: this.appointments });
         } catch (error) {
             console.error('[事件簿] 保存失败:', error.message);
         }

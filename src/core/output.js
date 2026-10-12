@@ -2,6 +2,10 @@ const { UnifiedAPI } = require('./api');
 const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer } = require('./toolRegistry');
 const UserApiClient = require('./userApi');
+// 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见《类脑记忆生命周期设计方案（v2）》§4.5
+const memoryConsolidation = require('./memoryConsolidation');
+// 🧠 自我模型（反思落地）的规范化/解析纯逻辑，见方案 §4.6
+const selfModelModule = require('./selfModel');
 
 // 一次蒸馏交给模型的素材上限：一批 100 条可能超限，超了就掐头留尾地截，不整段丢
 const ARCHIVE_DIGEST_SOURCE_LIMIT = 8000;
@@ -143,7 +147,7 @@ ${listed}
 }
 
 class OutputModule {
-  constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null) {
+  constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null) {
     this.memoryModule = memoryModule;
     this.unifiedAPI = new UnifiedAPI();
     // 每个登录用户自带的自定义 API 客户端（由服务端把该用户的原始配置传进来）
@@ -156,6 +160,8 @@ class OutputModule {
     this.toolRegistry = toolRegistry;
     // 📅 事件簿：从用户消息里提取约定/日程并记账（没传就不启用）
     this.appointmentBook = appointmentBook;
+    // 🧠 情绪模块：自我模型提炼时要读慢层心境轨迹（没传就只用语义记忆，不阻断）
+    this.emotionModule = emotionModule;
   }
 
   async generateOutputAsync(emotionState, relationshipStatus, inputData, history = [], sessionId = null, userId = null, userApiConfig = null, personaScope = 'role') {
@@ -395,6 +401,8 @@ class OutputModule {
     // 兜底：解析失败时也不能把 JSON/围栏原文返回给用户
     dialogueText = this.stripJsonBlocks(dialogueText);
     dialogueText = this.stripMetaNotes(dialogueText);
+    // 剥掉正文开头的段位标记（[在场]/[余温]/[沉底]），防止泄漏给用户并被历史继续喂回去
+    dialogueText = this.stripTierMark(dialogueText);
     dialogueText = this.normalizeDialogueFormat(dialogueText);
     if (!dialogueText) {
       dialogueText = '……';
@@ -614,7 +622,11 @@ class OutputModule {
     // 不传时完全无副作用（普通角色对话、自动发言等链路不受影响）
     const onEvent = typeof options.onEvent === 'function' ? options.onEvent : null;
     // 工具清单按 scope 下发：摄像头与图片记忆只给 AI 态，角色态看不到这两个工具
-    const registryTools = this.toolRegistry ? this.toolRegistry.getToolDefinitions(scope) : [];
+    let registryTools = this.toolRegistry ? this.toolRegistry.getToolDefinitions(scope) : [];
+    // 调用方可按名称过滤工具（编码闭环只放行 code_*，避免模型误用通用写/跑工具触发无关审批）
+    if (typeof options.toolFilter === 'function') {
+      registryTools = registryTools.filter(options.toolFilter);
+    }
     // 好感度工具常驻清单：它和正文在同一条响应里回来，不额外多跑请求
     // 自主发言链路没有好感度判定任务，用 includeAffectionTool:false 把这条旁路摘掉
     const tools = options.includeAffectionTool === false
@@ -623,8 +635,11 @@ class OutputModule {
     const maxRounds = this.resolveMaxRounds(options.maxRounds);
     // 让查历史这类工具知道当前正在和谁聊，并带上 scope（AI 态专属工具靠它放行）、
     // taskId 与 origin（审批分流：主界面只弹 chat 来源，编码页只弹 coding 来源）
+    // 注意：toolRegistry.activeContext 是全局单例，并发会话会互相覆盖；因此每次执行工具前都要重设，
+    // 保证审批判定（origin/信任档）用的是本次会话的身份，而不是别的会话残留的上下文
+    const toolContext = { sessionId, userId, scope, taskId, origin };
     if (this.toolRegistry && typeof this.toolRegistry.setActiveContext === 'function') {
-      this.toolRegistry.setActiveContext({ sessionId, userId, scope, taskId, origin });
+      this.toolRegistry.setActiveContext(toolContext);
     }
     let result = null;
     // 模型偶尔只调工具不写正文，允许补一轮把话说出来（只补一次，防止死循环）
@@ -740,6 +755,10 @@ class OutputModule {
           args = {};
         }
         if (onEvent) onEvent({ kind: 'tool_call', name, args });
+        // 执行前重设 activeContext：并发会话可能已把它改掉，而审批判定读的就是它，必须用本次的身份
+        if (this.toolRegistry && typeof this.toolRegistry.setActiveContext === 'function') {
+          this.toolRegistry.setActiveContext(toolContext);
+        }
         const output = await this.toolRegistry.execute(name, args);
         if (onEvent) {
           let ok = true;
@@ -1115,15 +1134,59 @@ ${lines}
       const memories = Array.isArray(preloadedMemories)
         ? preloadedMemories
         : this.memoryModule.getRelevantMemories(memoryUserId, query, 5);
-      if (!memories || memories.length === 0) {
+      // 语义记忆（学习产物）单独成段，与「经历」分开注入
+      const semantic = this.buildSemanticSection(memoryUserId);
+      // 自我模型（关于「她自己」的认知）再单独成段，与「关于用户的记忆」分开
+      const selfSection = this.buildSelfSection(memoryUserId);
+      if ((!memories || memories.length === 0) && !semantic && !selfSection) {
         return '';
       }
-      const lines = memories.map((text) => `- ${text}`).join('\n');
-      console.log(`[OutputModule] 注入长期记忆 ${memories.length} 条`);
-      return `\n\n【关于这位用户的长期记忆】以下是你此前记住的关于这位用户的信息，自然地参考即可，不要直接复述：
+      let block = '';
+      if (memories && memories.length > 0) {
+        const lines = memories.map((text) => `- ${text}`).join('\n');
+        console.log(`[OutputModule] 注入长期记忆 ${memories.length} 条`);
+        block = `\n\n【关于这位用户的长期记忆】以下是你此前记住的关于这位用户的信息，自然地参考即可，不要直接复述：
 ${lines}`;
+      }
+      return block + semantic + selfSection;
     } catch (error) {
       console.error('[OutputModule] 召回长期记忆失败:', error.message);
+      return '';
+    }
+  }
+
+  // 语义记忆（她学到的稳定认识）独立分区注入，与「长期记忆（经历）」分开，
+  // 免得把一条抽象结论当成一次具体经历去复述。限条数，避免提示词膨胀
+  buildSemanticSection(memoryUserId, limit = 3) {
+    if (!this.memoryModule || typeof this.memoryModule.getSemanticMemories !== 'function' || !memoryUserId) {
+      return '';
+    }
+    try {
+      const list = this.memoryModule.getSemanticMemories(memoryUserId, limit);
+      if (!list || list.length === 0) return '';
+      const lines = list.map((text) => `- ${text}`).join('\n');
+      return `\n\n【你已经形成的一些认识】以下是你从过去的相处里慢慢总结出来的看法，融进你的态度里即可，不要直接背诵：
+${lines}`;
+    } catch (error) {
+      console.error('[OutputModule] 注入语义记忆失败:', error.message);
+      return '';
+    }
+  }
+
+  // 🧠 自我模型（关于「她自己」的稳定认知）独立分区注入，与「长期记忆/语义记忆」分开。
+  // 限条（默认 3 条，§七「严格限条」），让她在态度与自我表达上自然流露，而不是背诵
+  buildSelfSection(memoryUserId, limit = 3) {
+    if (!this.memoryModule || typeof this.memoryModule.getSelfTraits !== 'function' || !memoryUserId) {
+      return '';
+    }
+    try {
+      const list = this.memoryModule.getSelfTraits(memoryUserId, limit);
+      if (!list || list.length === 0) return '';
+      const lines = list.map((text) => `- ${text}`).join('\n');
+      return `\n\n【你对自己的一些认识】这些是你在这段相处里慢慢看清的、关于你自己的稳定感受，它会影响你此刻的态度和语气，自然地流露即可，不要直接说出口：
+${lines}`;
+    } catch (error) {
+      console.error('[OutputModule] 注入自我认知失败:', error.message);
       return '';
     }
   }
@@ -1146,14 +1209,19 @@ ${lines}`;
     }
     const roleList = Array.isArray(blocks.role) ? blocks.role : [];
     const aiList = Array.isArray(blocks.ai) ? blocks.ai : [];
-    if (roleList.length === 0 && aiList.length === 0) {
+    // 两档各自的语义记忆（学习产物）也分区注入
+    const semanticRole = this.buildSemanticSection(this.memoryModule.normalizeScopeKey(memoryUserId, 'role'), 2);
+    const semanticAi = this.buildSemanticSection(this.memoryModule.normalizeScopeKey(memoryUserId, 'ai'), 2);
+    // 自我模型跨分区共享（按基础身份读），两档共用一个自我认知段
+    const selfSection = this.buildSelfSection(memoryUserId);
+    if (roleList.length === 0 && aiList.length === 0 && !semanticRole && !semanticAi && !selfSection) {
       return '';
     }
     const section = (title, desc, list) => (list.length === 0
       ? ''
       : `\n\n【${title}】${desc}\n${list.map((text) => `- ${text}`).join('\n')}`);
     console.log(`[OutputModule] AI 态注入分区记忆 role=${roleList.length} 条, ai=${aiList.length} 条`);
-    return `\n\n【你的长期记忆（按分区列出）】以下内容你都记得，自然地参考即可，不要直接复述：${section('角色态记忆', '你扮演角色期间与这位用户的日常互动。它不属于这一轮的语境，但你知道它存在：', roleList)}${section('AI 态记忆', '你以本人身份和他打交道时的记录：', aiList)}`;
+    return `\n\n【你的长期记忆（按分区列出）】以下内容你都记得，自然地参考即可，不要直接复述：${section('角色态记忆', '你扮演角色期间与这位用户的日常互动。它不属于这一轮的语境，但你知道它存在：', roleList)}${section('AI 态记忆', '你以本人身份和他打交道时的记录：', aiList)}${semanticRole}${semanticAi}${selfSection}`;
   }
   
   // 归档蒸馏：把滑出对话窗口的「沉底段」压成一段小结，滚动合并进该用户的长期记忆，
@@ -1169,6 +1237,184 @@ ${lines}`;
       return null;
     });
     return this.archiveDigestChain;
+  }
+
+  // 🧠 语义巩固（情景 → 语义，见方案 §4.5）：把同一语义簇的多条情景记忆抽象成一条
+  // 可复用的语义结论。复用归档蒸馏的同一条串行链，避免与归档同时写同一份 store
+  consolidateUserMemories(payload = {}) {
+    const previous = this.archiveDigestChain || Promise.resolve();
+    const next = previous
+      .catch(() => null)
+      .then(() => this.runSemanticConsolidation(payload));
+    this.archiveDigestChain = next.catch(error => {
+      console.error('[OutputModule] 语义巩固失败:', error.message);
+      return null;
+    });
+    return this.archiveDigestChain;
+  }
+
+  // 🧠 自我模型（反思落地，见方案 §4.6）：从高显著语义记忆 + 慢层心境轨迹里提炼
+  // 「关于她自己」的稳定认知。复用归档蒸馏的同一条串行链，避免与归档/巩固同时写同一份 store
+  refreshSelfModel(payload = {}) {
+    const previous = this.archiveDigestChain || Promise.resolve();
+    const next = previous
+      .catch(() => null)
+      .then(() => this.runSelfModelDistill(payload));
+    this.archiveDigestChain = next.catch(error => {
+      console.error('[OutputModule] 自我模型提炼失败:', error.message);
+      return null;
+    });
+    return this.archiveDigestChain;
+  }
+
+  // 自我模型提炼：素材 = 高显著语义记忆（她学到的稳定认识），可选叠加慢层心境。
+  // 产出的条目按基础身份并入 self_model（ledger live 落地与这里共用同一份库）
+  async runSelfModelDistill({ userId = null, sessionId = null } = {}) {
+    if (!this.memoryModule) return null;
+    const baseId = userId || 'default';
+    // 素材按当前人格分区取（与语义巩固一致）；写入时 memoryModule 会按基础身份归一，跨分区共享
+    const personaScope = this.sessionManager && typeof this.sessionManager.getPersonaScope === 'function'
+      ? this.sessionManager.getPersonaScope(baseId)
+      : 'role';
+    const memoryUserId = typeof this.memoryModule.normalizeScopeKey === 'function'
+      ? this.memoryModule.normalizeScopeKey(baseId, personaScope)
+      : baseId;
+    if (typeof this.memoryModule.getSemanticMemoryEntries !== 'function') return null;
+
+    const entries = this.memoryModule.getSemanticMemoryEntries(memoryUserId, 8);
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+
+    // 慢层心境（可选）：情绪模块不可用就只用语义记忆，不阻断这条链路
+    let slowMood = null;
+    if (this.emotionModule && typeof this.emotionModule.getSlowMood === 'function') {
+      try {
+        slowMood = this.emotionModule.getSlowMood(sessionId || 'default', memoryUserId);
+      } catch (error) {
+        console.error('[OutputModule] 读取慢层心境失败:', error.message);
+      }
+    }
+
+    const prompt = this.buildSelfModelPrompt(entries, slowMood);
+    if (!prompt) return null;
+
+    let raw;
+    try {
+      const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+      raw = result?.choices?.[0]?.message?.content;
+    } catch (error) {
+      console.error('[OutputModule] 自我模型提炼调用模型失败:', error.message);
+      return null;
+    }
+
+    const traits = selfModelModule.parseSelfTraitOutput(raw);
+    if (traits.length === 0) return null;
+
+    let added = 0;
+    for (const text of traits) {
+      const saved = this.memoryModule.upsertSelfTrait(memoryUserId, { text, confidence: 0.6, source: 'reflect' });
+      if (saved) added++;
+    }
+    if (added > 0) {
+      console.log(`[OutputModule] 自我模型提炼完成：${baseId} 并入 ${added} 条自我认知`);
+    }
+    return added;
+  }
+
+  // 把「语义认识 + 慢层心境」喂给模型，要求产出若干条第一人称的稳定自我认知（一行一条）
+  buildSelfModelPrompt(entries, slowMood = null) {
+    const lines = (Array.isArray(entries) ? entries : [])
+      .map(item => {
+        const text = String((item && item.data) || '').trim();
+        return text ? `- ${text}` : '';
+      })
+      .filter(Boolean);
+    if (lines.length === 0) return '';
+
+    const slowType = slowMood && slowMood.type && slowMood.type !== 'calm' ? slowMood.type : null;
+    const moodBlock = slowType ? `\n你最近的整体心境底色：${slowType}\n` : '';
+    return `下面是你最近这段相处里学到的一些稳定认识${moodBlock ? '，以及你最近的整体心境' : ''}。请从中提炼出「关于你自己」的稳定认知——你因此更看清了自己是个怎样的人、在意什么、受不了什么。
+
+要求：
+- 每条用第一人称「我」，例如：我最近越来越在意他有没有回我消息。／我不喜欢被叫全名。
+- 只写稳定的、以后还会成立的自我认识（关于你自己的性格与感受），不要写一次性的场面话，也不要复述用户的私事
+- 最多 3 条，一行一条；只输出这些句子本身，不要标题、编号、解释或引号
+
+你学到的认识：
+${lines.join('\n')}${moodBlock}`;
+  }
+
+  async runSemanticConsolidation({ userId = null } = {}) {
+    if (!this.memoryModule) return null;
+    const baseId = userId || 'default';
+    // 巩固跟着人格分区走：AI 态沿袭归档蒸馏的判定，落到对应分档
+    const personaScope = this.sessionManager && typeof this.sessionManager.getPersonaScope === 'function'
+      ? this.sessionManager.getPersonaScope(baseId)
+      : 'role';
+    const memoryUserId = typeof this.memoryModule.normalizeScopeKey === 'function'
+      ? this.memoryModule.normalizeScopeKey(baseId, personaScope)
+      : baseId;
+
+    const candidates = this.memoryModule.getConsolidationCandidates(memoryUserId);
+    if (!Array.isArray(candidates) || candidates.length < memoryConsolidation.DEFAULTS.minClusterSize) {
+      return null;
+    }
+
+    // 分组：有向量走向量近邻聚类，否则退化为字面相似粗分组（embedTexts 失败返回 null）
+    const texts = candidates.map(item => String((item && item.data) || ''));
+    const vectors = await this.memoryModule.embedTexts(texts);
+    const clusters = memoryConsolidation.clusterCandidates(candidates, vectors);
+    const picked = memoryConsolidation.pickClusters(clusters);
+    if (picked.length === 0) return null;
+
+    let created = 0;
+    for (const cluster of picked) {
+      const prompt = this.buildConsolidationPrompt(cluster);
+      if (!prompt) continue;
+      let raw;
+      try {
+        const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+        raw = result?.choices?.[0]?.message?.content;
+      } catch (error) {
+        console.error('[OutputModule] 语义巩固调用模型失败:', error.message);
+        continue;
+      }
+      const conclusion = memoryConsolidation.parseConsolidationOutput(raw);
+      if (!conclusion) continue;
+
+      const sourceIds = cluster.map(item => item && item.id);
+      const semantic = this.memoryModule.upsertSemanticMemory(memoryUserId, conclusion, { sourceIds });
+      if (!semantic) continue;
+      this.memoryModule.linkConsolidated(memoryUserId, { sourceIds, semanticId: semantic.id });
+      created++;
+    }
+
+    if (created > 0) {
+      console.log(`[OutputModule] 语义巩固完成：${memoryUserId} 新增 ${created} 条语义记忆`);
+    }
+    return created;
+  }
+
+  // 把同一语义簇的情景记忆喂给模型，要求产出一条可复用的语义结论（第一人称/关系视角）
+  buildConsolidationPrompt(items) {
+    const lines = (Array.isArray(items) ? items : [])
+      .map(item => {
+        const text = String((item && item.data) || '').trim();
+        if (!text) return '';
+        const emotion = item && item.emotion ? `（当时情绪：${item.emotion}）` : '';
+        return `- ${text}${emotion}`;
+      })
+      .filter(Boolean);
+    if (lines.length === 0) return '';
+    return `下面是你和用户过去一段时间的若干条互动记忆，它们说的是同一件事或同一类事。请把它们提炼成一条你以后能长期复用、一看就懂的「认识」。
+
+要求：
+- 用第一人称写你自己此刻的看法，可以提到「他」，例如：他知道我最近在临摹那张画，起手总画废，但一直没放弃。
+- 只写稳定的、以后还用得上的认识（关于他这个人、你们的相处方式、他的习惯或心事），不要写一次性的场面话
+- 多条记忆互相矛盾时，以时间更近的为准
+- 只输出这一句话本身，不要标题、不要编号、不要解释、不要引号，不超过 60 字
+
+互动记忆：
+${lines.join('\n')}`;
   }
 
   async runArchiveDigest({ sessionId = null, userId = null, messages = [] } = {}) {

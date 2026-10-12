@@ -230,11 +230,17 @@ class CodingLoop {
         let content = '';
         try {
           const result = await this.outputModule.callWithTools(history, {
-            sessionId: ctx.sessionId,
+            // 编码闭环没有主聊天的 sessionId，这里派生一个稳定的非空值：
+            // setActiveContext 要求 sessionId 与 userId 同时非空，否则会把 activeContext 清空，
+            // 导致审批的 origin 丢失（窜到主界面）且信任档查不到用户（放手档仍弹审批）
+            sessionId: ctx.sessionId || `coding_${ctx.userId}_${ctx.taskId}`,
             userId: ctx.userId,          // 真实登录用户：让编码工具的 activeContext 拿到身份，落到各自工作区
             taskId: ctx.taskId,          // 当前任务：让 code_write/code_run 等按该任务的三档信任判定
             origin: 'coding',            // 审批来源标记：只投到编码页，不窜到主界面
             scope: 'ai',                 // AI 态：工具最全，并启用「说了没做」的编造检测
+            // 只放行 code_* 专属工具：避免模型误用 write_file/run_command 等通用工具，
+            // 那些工具在审批里是无条件弹窗的，会让「放手」档也弹请求
+            toolFilter: (def) => String((def && def.function && def.function.name) || '').startsWith('code_'),
             includeAffectionTool: false, // 编码闭环不计好感度，摘掉旁路工具
             userApiConfig: ctx.userApiConfig || null, // custom 通道：整条循环走用户自定义API（非空时优先于 apiChannel）
             apiChannel: ctx.model === 'custom' ? undefined : ctx.model, // 按任务指定通道（默认 qwen，主会话与其它会话不受影响）

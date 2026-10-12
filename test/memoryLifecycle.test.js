@@ -1,0 +1,249 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+    isProtected, isDurable, clamp01, initialSalience, computeRetention,
+    applyForgetting, evictOverflow, reinforce, lifecycleStats
+} = require('../src/core/memoryLifecycle');
+
+const DAY = 86400000;
+
+// 造一条普通记忆，ageDays 为「距今多少天」
+function mem(ageDays, extra = {}) {
+    const now = Date.now();
+    return {
+        id: Math.random(),
+        data: 'user text',
+        value: 0,
+        salience: 0.3,
+        recallCount: 0,
+        tier: 'episodic',
+        timestamp: now - ageDays * DAY,
+        ...extra
+    };
+}
+
+test('isProtected：正文以【开头的系统条目受保护，其余不受保护', () => {
+    assert.equal(isProtected({ data: '【早期对话摘要·滚动】…' }), true);
+    assert.equal(isProtected({ data: '普通用户原话' }), false);
+    assert.equal(isProtected({}), false);
+    assert.equal(isProtected(null), false);
+});
+
+test('clamp01：越界与非法值都被夹到 [0,1]', () => {
+    assert.equal(clamp01(-1), 0);
+    assert.equal(clamp01(2), 1);
+    assert.equal(clamp01(0.42), 0.42);
+    assert.equal(clamp01('abc'), 0);
+    assert.equal(clamp01(NaN), 0);
+});
+
+test('initialSalience：情感越强越显著，落在 [0.3,1]', () => {
+    assert.equal(initialSalience(0), 0.3);
+    assert.equal(initialSalience(1), 0.8);
+    assert.equal(initialSalience(-1), 0.8);
+    assert.ok(Math.abs(initialSalience(0.5) - 0.55) < 1e-9);
+    assert.equal(initialSalience(undefined), 0.3);
+    // 极端值封顶在 1
+    assert.equal(initialSalience(2), 1);
+});
+
+test('computeRetention：刚发生为 1，越久越淡（单调递减）', () => {
+    const now = Date.now();
+    const fresh = computeRetention(mem(0), now);
+    const old = computeRetention(mem(7), now);
+    const older = computeRetention(mem(30), now);
+    assert.ok(Math.abs(fresh - 1) < 1e-9);
+    assert.ok(old < fresh);
+    assert.ok(older < old);
+    assert.ok(older > 0);
+});
+
+test('computeRetention：salience 越高衰减越慢（同龄下保留度更高）', () => {
+    const now = Date.now();
+    const low = computeRetention(mem(7, { salience: 0.3 }), now);
+    const high = computeRetention(mem(7, { salience: 0.8 }), now);
+    assert.ok(high > low);
+});
+
+test('computeRetention：recallCount 提升保留度，但封顶后不再增益', () => {
+    const now = Date.now();
+    const none = computeRetention(mem(7, { recallCount: 0 }), now);
+    const some = computeRetention(mem(7, { recallCount: 5 }), now);
+    const cap = computeRetention(mem(7, { recallCount: 10 }), now);
+    const beyond = computeRetention(mem(7, { recallCount: 100 }), now);
+    assert.ok(some > none);
+    assert.ok(cap > some);
+    // 封顶（默认 recallDurabilityCap=10）后，更多次数不再改变结果
+    assert.ok(Math.abs(beyond - cap) < 1e-9);
+});
+
+test('computeRetention：lastRecallAt 覆盖 timestamp 作为衰减基准', () => {
+    const now = Date.now();
+    const m = mem(60, { lastRecallAt: now });
+    assert.ok(Math.abs(computeRetention(m, now) - 1) < 1e-9);
+});
+
+test('applyForgetting：淡出转归档、彻底忘且从未召回才删除、系统条目不动', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(30),                                   // 淡出但没到删除线 → archived
+            mem(40),                                   // 忘透且从未召回 → 删除
+            mem(0),                                    // 新鲜 → episodic 保留
+            { data: '【早期对话摘要·滚动】摘要', timestamp: now - 400 * DAY, value: 0 } // 受保护
+        ]
+    };
+    const r = applyForgetting(store, now);
+    assert.equal(r.scanned, 3);          // 受保护条目不计入扫描
+    assert.equal(r.archived, 1);
+    assert.equal(r.pruned, 1);
+    assert.equal(store.memories.length, 3);
+    assert.equal(store.memories[0].tier, 'archived');
+    assert.equal(store.memories.filter((m) => m.data.startsWith('【')).length, 1);
+});
+
+test('applyForgetting：曾被召回的旧记忆即使很淡也不删除（保留率回升会唤醒归档）', () => {
+    const now = Date.now();
+    const recalled = mem(40, { recallCount: 3, tier: 'archived' });
+    const store = { memories: [recalled] };
+    const r = applyForgetting(store, now);
+    assert.equal(r.pruned, 0);
+    assert.equal(store.memories.length, 1);
+});
+
+test('applyForgetting：保留度回升时把归档条目唤醒回情景记忆', () => {
+    const now = Date.now();
+    const store = { memories: [mem(0, { tier: 'archived' })] };
+    const r = applyForgetting(store, now);
+    assert.equal(r.recovered, 1);
+    assert.equal(store.memories[0].tier, 'episodic');
+});
+
+test('evictOverflow：超容量按保留度从低到高淘汰，受保护条目不被挤掉', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(40),
+            mem(30),
+            mem(20),
+            mem(10),
+            { data: '【摘要】', timestamp: now - 400 * DAY, value: 0 }
+        ]
+    };
+    const removed = evictOverflow(store, now, { evictLimit: 3 });
+    assert.equal(removed, 2);
+    assert.equal(store.memories.length, 3);
+    // 受保护条目一定还在
+    assert.equal(store.memories.filter((m) => m.data.startsWith('【')).length, 1);
+    // 被淘汰的是最久远（保留度最低）的两条
+    const ages = store.memories
+        .filter((m) => !m.data.startsWith('【'))
+        .map((m) => Math.round((now - m.timestamp) / DAY))
+        .sort((a, b) => a - b);
+    assert.deepEqual(ages, [10, 20]);
+});
+
+test('evictOverflow：未超容量时不动任何条目', () => {
+    const now = Date.now();
+    const store = { memories: [mem(0), mem(1)] };
+    assert.equal(evictOverflow(store, now, { evictLimit: 1000 }), 0);
+    assert.equal(store.memories.length, 2);
+});
+
+test('reinforce：召回命中累加 recallCount、刷新时间、抬升 salience 并唤醒归档', () => {
+    const now = Date.now();
+    const m = mem(30, { salience: 0.3, recallCount: 0, tier: 'archived' });
+    const changed = reinforce([m], now);
+    assert.equal(changed, 1);
+    assert.equal(m.recallCount, 1);
+    assert.equal(m.lastRecallAt, now);
+    assert.ok(Math.abs(m.salience - 0.35) < 1e-9);
+    assert.equal(m.tier, 'episodic');
+});
+
+test('reinforce：salience 封顶在 1，且系统条目不被强化', () => {
+    const now = Date.now();
+    const capped = mem(0, { salience: 1, recallCount: 0 });
+    reinforce([capped], now);
+    assert.equal(capped.salience, 1);
+
+    const sys = { data: '【摘要】', value: 0, recallCount: 0, salience: 0.3 };
+    assert.equal(reinforce([sys], now), 0);
+    assert.equal(sys.recallCount, 0);
+});
+
+test('lifecycleStats：给出分档计数、风险数与平均保留度（受保护条目不计入保留度）', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(0),
+            { data: '【摘要】', timestamp: now, value: 0 },
+            mem(40, { tier: 'archived' })
+        ]
+    };
+    const stats = lifecycleStats(store, now);
+    assert.equal(stats.total, 3);
+    assert.equal(stats.episodic, 2);   // 新鲜的 + 受保护（无 tier 默认情景）
+    assert.equal(stats.archived, 1);
+    assert.equal(stats.atRisk, 1);     // 只有那条 40 天的还在非保护池里且已淡化
+    assert.ok(stats.avgRetention > 0.4 && stats.avgRetention < 0.6);
+});
+
+test('isDurable：系统条目与语义记忆都耐久，普通情景记忆不耐久', () => {
+    assert.equal(isDurable({ data: '【早期对话摘要·滚动】…' }), true);   // 受保护
+    assert.equal(isDurable({ data: '普通语义结论', tier: 'semantic' }), true);
+    assert.equal(isDurable({ data: '普通用户原话', tier: 'episodic' }), false);
+    assert.equal(isDurable({ data: '普通用户原话' }), false);            // 无 tier 默认情景
+    assert.equal(isDurable(null), false);
+});
+
+test('applyForgetting：语义记忆不受遗忘影响（不降级、不删除）', () => {
+    const now = Date.now();
+    const semantic = mem(400, { tier: 'semantic', salience: 0.3, recallCount: 0 });
+    const store = { memories: [semantic, mem(0)] };
+    const r = applyForgetting(store, now);
+    assert.equal(r.scanned, 1);                 // 语义记忆不计入扫描
+    assert.equal(r.pruned, 0);
+    assert.equal(r.archived, 0);
+    assert.equal(semantic.tier, 'semantic');     // 依然保持语义层
+    assert.equal(store.memories.length, 2);
+});
+
+test('evictOverflow：语义记忆不会被溢出淘汰挤掉', () => {
+    const now = Date.now();
+    const semantic = mem(400, { tier: 'semantic', salience: 0.3 });
+    const store = { memories: [semantic, mem(40), mem(30), mem(20), mem(10)] };
+    const removed = evictOverflow(store, now, { evictLimit: 3 });
+    assert.equal(removed, 2);
+    assert.equal(store.memories.length, 3);
+    assert.ok(store.memories.includes(semantic)); // 语义记忆一定还在
+});
+
+test('reinforce：语义记忆不被提取强化改写', () => {
+    const now = Date.now();
+    const semantic = mem(0, { tier: 'semantic', salience: 0.7, recallCount: 0 });
+    assert.equal(reinforce([semantic], now), 0);
+    assert.equal(semantic.recallCount, 0);
+    assert.equal(semantic.salience, 0.7);
+    assert.equal(semantic.lastRecallAt, undefined);
+});
+
+test('lifecycleStats：语义记忆单独计档且不计入平均保留度', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(0),
+            mem(400, { tier: 'semantic', salience: 0.7 }) // 已淡到近 0，但属耐久条目
+        ]
+    };
+    const stats = lifecycleStats(store, now);
+    assert.equal(stats.total, 2);
+    assert.equal(stats.semantic, 1);
+    assert.equal(stats.episodic, 1);
+    assert.equal(stats.archived, 0);
+    // 语义记忆被跳过，只剩新鲜情景记忆参与统计 → 平均保留度为 1
+    assert.ok(Math.abs(stats.avgRetention - 1) < 1e-9);
+});
