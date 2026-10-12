@@ -19,7 +19,9 @@ const DEFAULTS = {
   reinforceSalienceMax: 1,   // salience 上限
   tombstoneLimit: 200,       // 遗忘留痕（tombstone）容量上限，超出按 FIFO 丢弃
   salienceEmotionWeight: 0.15, // 主情绪强度对 salience 初值的增益权重（P2/DB-3）
-  salienceNoveltyWeight: 0.05  // 新颖度（是否开新话题）对 salience 初值的增益权重（P2/DB-3）
+  salienceNoveltyWeight: 0.05, // 新颖度（是否开新话题）对 salience 初值的增益权重（P2/DB-3）
+  fragmentQuota: 1,          // 每个话题被删到「只剩碎片」时至少保留的条数（DB-5）
+  negativeSalienceFloor: 0.5 // value<0 的记忆 salience 下限：不因「不好」被更快遗忘（DB-5）
 };
 
 // 系统生成的条目（滚动归档摘要等，正文以【开头）不参与衰减/归档/淘汰/强化：
@@ -56,15 +58,17 @@ function clamp01(x) {
 // 可选 extra 传入另外两个「写入时就拿得到」的信号（P2/DB-3）：
 //   intensity —— 主情绪强度 0~1；novelty —— 是否开启新话题 0/1。
 // 不传 extra 时与旧版单维公式完全等价（向后兼容）。
+// 负面保底（DB-5）：value<0 的条目显著度不低于 negativeSalienceFloor，
+//   避免「不愉快/难堪的事」因为情绪值为负而被更快忘掉（角色共识：负面记忆不该被轻易删除）
 function initialSalience(value, extra = {}) {
+  const v = Number(value) || 0;
   const intensity = clamp01(extra && extra.intensity);
   const novelty = clamp01(extra && extra.novelty);
-  return clamp01(
-    0.3
-    + 0.5 * Math.abs(Number(value) || 0)
+  const base = 0.3
+    + 0.5 * Math.abs(v)
     + DEFAULTS.salienceEmotionWeight * intensity
-    + DEFAULTS.salienceNoveltyWeight * novelty
-  );
+    + DEFAULTS.salienceNoveltyWeight * novelty;
+  return clamp01(v < 0 ? Math.max(base, DEFAULTS.negativeSalienceFloor) : base);
 }
 
 // 记忆稳定性 S（天）与当前保留度 retention ∈ (0,1]
@@ -87,6 +91,40 @@ function applyForgetting(store, now = Date.now(), opts = {}) {
   const result = { scanned: 0, archived: 0, pruned: 0, recovered: 0 };
   if (!store || !Array.isArray(store.memories)) return result;
 
+  // 第一遍：先标记「够格删除」的候选（忘到阈值以下且从没被想起过），但不立刻删 ——
+  // 交给碎片配额，避免把整个话题「一律删」干净（DB-5）
+  const retentionOf = new Map();  // memory -> 当前 retention
+  const doomed = new Set();       // 够格删除的条目
+  const byTopic = new Map();      // topicId -> 该话题下够格删除的 [{ memory, retention }]
+  for (const memory of store.memories) {
+    if (!memory || typeof memory !== 'object') continue;
+    if (isDurable(memory)) continue;
+    result.scanned++;
+    const retention = computeRetention(memory, now, cfg);
+    retentionOf.set(memory, retention);
+    const recallCount = Number(memory.recallCount) || 0;
+    if (retention <= cfg.pruneRetention && recallCount === 0) {
+      doomed.add(memory);
+      if (memory.topicId != null) {
+        const tid = String(memory.topicId);
+        if (!byTopic.has(tid)) byTopic.set(tid, []);
+        byTopic.get(tid).push({ memory, retention });
+      }
+    }
+  }
+
+  // 碎片配额：同一话题若整组都够格删除，保底留下 N 条最低 retention 的「碎片」——
+  // 不是只记住情绪最强的那些，平凡的细节也该留一点（角色共识④「保留低显著度碎片」）。
+  // 没有 topicId 的条目不成话题，不受配额保护，照常删除
+  const quota = Math.max(0, Math.floor(Number(cfg.fragmentQuota)) || 0);
+  for (const items of byTopic.values()) {
+    if (items.length <= quota) continue;
+    items.sort((a, b) => a.retention - b.retention); // 保留最低 retention 的 N 条
+    // 把要「保留」的 N 条从删除集里剔除，其余照删
+    for (let i = 0; i < Math.min(quota, items.length); i++) doomed.delete(items[i].memory);
+  }
+
+  // 第二遍：落盘 —— 删除（留痕）、归档、或唤醒
   const kept = [];
   for (const memory of store.memories) {
     if (!memory || typeof memory !== 'object') continue;
@@ -94,12 +132,8 @@ function applyForgetting(store, now = Date.now(), opts = {}) {
       kept.push(memory);
       continue;
     }
-    result.scanned++;
-    const retention = computeRetention(memory, now, cfg);
-    const recallCount = Number(memory.recallCount) || 0;
-
-    // 忘到阈值以下且从没被想起过 → 真正删除，腾出容量
-    if (retention <= cfg.pruneRetention && recallCount === 0) {
+    // 彻底忘掉且从没被想起过 → 真正删除，腾出容量
+    if (doomed.has(memory)) {
       // 遗忘留痕：删除前记一笔「曾忘过什么」，供反思/元记忆读取（角色共识「别当成从没发生过」）
       if (!Array.isArray(store.tombstones)) store.tombstones = [];
       store.tombstones.push({
@@ -114,6 +148,7 @@ function applyForgetting(store, now = Date.now(), opts = {}) {
       result.pruned++;
       continue;
     }
+    const retention = retentionOf.get(memory);
     // 淡出但还留着线索，移出默认召回池
     if (retention <= cfg.archiveRetention) {
       if (memory.tier !== 'archived') {

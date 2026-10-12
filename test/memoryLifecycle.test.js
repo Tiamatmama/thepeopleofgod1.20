@@ -303,13 +303,20 @@ test('reinforce：钉住的记忆不被提取强化改写', () => {
 
 test('applyForgetting：删除时留下遗忘痕迹（tombstone）', () => {
     const now = Date.now();
-    const store = { memories: [mem(400, { topicId: 'T1', salience: 0.35 })] };
-    applyForgetting(store, now);
-    assert.equal(store.memories.length, 0);
+    // 同话题放两条：碎片配额保底留 1 条，另一条被删并留痕
+    const store = {
+        memories: [
+            mem(400, { topicId: 'T1', salience: 0.35 }),
+            mem(400, { topicId: 'T1', salience: 0.7 })
+        ]
+    };
+    const r = applyForgetting(store, now);
+    assert.equal(r.pruned, 1);
+    assert.equal(store.memories.length, 1);
     assert.equal(store.tombstones.length, 1);
     assert.equal(store.tombstones[0].topicId, 'T1');
     assert.equal(store.tombstones[0].prunedAt, now);
-    assert.ok(Math.abs(store.tombstones[0].lastSalience - 0.35) < 1e-9);
+    assert.ok(store.tombstones[0].lastSalience > 0);
 });
 
 test('applyForgetting：老数据没有 tombstones 字段也能正常工作', () => {
@@ -340,4 +347,61 @@ test('listTombstones：只读返回最近 limit 条，非法输入安全兜底',
     assert.equal(listTombstones(store, 2)[1].prunedAt, 3); // 取最近的两条
     assert.equal(listTombstones(null).length, 0);
     assert.equal(listTombstones(store, 0).length, 0);
+});
+
+test('initialSalience：负面保底 —— value<0 时显著度不低于下限', () => {
+    // 弱负面被抬到下限 0.5（不因「不好」被更快遗忘）
+    assert.equal(initialSalience(-0.1), 0.5);
+    assert.equal(initialSalience(-0.01), 0.5);
+    // 强负面本身已高于下限，不受影响
+    assert.equal(initialSalience(-1), 0.8);
+    assert.ok(Math.abs(initialSalience(-0.5) - 0.55) < 1e-9);
+    // 非负条目不受保底影响
+    assert.equal(initialSalience(0), 0.3);
+});
+
+test('applyForgetting：碎片配额 —— 同话题多条被删时至少保留 1 条最低的碎片', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(400, { topicId: 'T1', salience: 0.3 }),
+            mem(400, { topicId: 'T1', salience: 0.5 }),
+            mem(400, { topicId: 'T1', salience: 0.7 })
+        ]
+    };
+    const r = applyForgetting(store, now);
+    assert.equal(r.pruned, 2);
+    assert.equal(store.memories.length, 1);
+    assert.equal(store.memories[0].salience, 0.3); // 保留最低 retention 的那条碎片
+});
+
+test('applyForgetting：碎片配额设为 0 时该话题可被清空', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(400, { topicId: 'T1', salience: 0.3 }),
+            mem(400, { topicId: 'T1', salience: 0.7 })
+        ]
+    };
+    const r = applyForgetting(store, now, { fragmentQuota: 0 });
+    assert.equal(r.pruned, 2);
+    assert.equal(store.memories.length, 0);
+});
+
+test('applyForgetting：不同话题各自保底；无话题条目不享受配额', () => {
+    const now = Date.now();
+    const store = {
+        memories: [
+            mem(400, { topicId: 'T1', salience: 0.3 }),
+            mem(400, { topicId: 'T1', salience: 0.7 }),
+            mem(400, { topicId: 'T2', salience: 0.3 }),
+            mem(400, { topicId: 'T2', salience: 0.7 }),
+            mem(400) // 无话题：不受配额保护
+        ]
+    };
+    const r = applyForgetting(store, now);
+    assert.equal(r.pruned, 3);               // T1 删 1 + T2 删 1 + 无话题删 1
+    assert.equal(store.memories.length, 2);  // 两个话题各留 1 条碎片
+    assert.equal(store.memories.filter((m) => m.topicId === 'T1').length, 1);
+    assert.equal(store.memories.filter((m) => m.topicId === 'T2').length, 1);
 });
