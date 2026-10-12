@@ -18,6 +18,8 @@ const {
     clusterByText,
     clusterCandidates,
     pickClusters,
+    findConsolidatedSources,
+    restoreConsolidatedSource,
     parseConsolidationOutput
 } = require('../src/core/memoryConsolidation');
 
@@ -188,4 +190,38 @@ test('DEFAULTS：暴露可标定参数且取值合理', () => {
     assert.equal(typeof DEFAULTS.minClusterSize, 'number');
     assert.ok(DEFAULTS.minClusterSize >= 2);
     assert.ok(DEFAULTS.vectorSimThreshold > DEFAULTS.lexicalSimThreshold);
+});
+
+test('findConsolidatedSources：按 consolidatedInto 反查源情景记忆，id 按字符串比对', () => {
+    const s1 = m('今天去公园散步很开心', { consolidatedInto: 'S1' });
+    const s2 = m('今天去公园散步心情很好', { consolidatedInto: 123 });   // 数字 id
+    const s3 = m('明天要交一份重要的工作报告', { consolidatedInto: null }); // 未巩固
+    const s4 = m('另一条语义结论正文', { tier: 'semantic' });             // 语义记忆本身
+    const list = [s1, s2, s3, s4];
+
+    assert.deepEqual(findConsolidatedSources(list, 'S1'), [s1]);
+    assert.deepEqual(findConsolidatedSources(list, 123), [s2]);          // 数字入参也能命中字符串字段
+    assert.deepEqual(findConsolidatedSources(list, 'NOPE'), []);
+    assert.deepEqual(findConsolidatedSources(null, 'S1'), []);
+});
+
+test('restoreConsolidatedSource：清溯源/回 episodic/还原减半的 salience', () => {
+    const source = m('今天去公园散步很开心', { consolidatedInto: 'S1', tier: 'archived', salience: 0.25 });
+    assert.equal(restoreConsolidatedSource(source), true);
+    assert.equal(source.consolidatedInto, null);
+    assert.equal(source.tier, 'episodic');
+    assert.ok(Math.abs(source.salience - 0.5) < 1e-9);
+
+    // 还原结果夹到上限 1（减半前为 1 的极端情况）
+    const high = m('某条高显著度记忆', { consolidatedInto: 'S1', tier: 'archived', salience: 0.8 });
+    assert.equal(restoreConsolidatedSource(high), true);
+    assert.equal(high.salience, 1);
+});
+
+test('restoreConsolidatedSource：非源条目原样返回 false', () => {
+    const plain = m('普通情景记忆');
+    assert.equal(restoreConsolidatedSource(plain), false);
+    assert.equal(plain.tier, 'episodic');
+    assert.equal(restoreConsolidatedSource(null), false);
+    assert.equal(restoreConsolidatedSource('not-a-memory'), false);
 });

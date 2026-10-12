@@ -540,6 +540,32 @@ class MemoryModule {
     return changed;
   }
 
+  // 🧠 巩固透明（DB-6）：从一条语义记忆反查它汇总的全部源情景记忆（复用 consolidatedInto 溯源）。
+  // 只读，不落盘——供「是谁把哪几段整理成了哪条经验」的透明度查询/呈现
+  getConsolidatedSources(userId = 'default', semanticId) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return memoryConsolidation.findConsolidatedSources(userStore.memories, semanticId);
+  }
+
+  // 🧠 巩固透明（DB-6）：回滚一条语义结论——把它汇总的源情景记忆复原（清溯源/回 episodic/还原
+  // 被减半的 salience），并移除该语义记忆本身。返回 { restored, removed }。
+  // 注意：向量库无删除接口，本地移除后其残留向量点不再参与本地语义注入（以本地 JSON 为准）
+  rollbackConsolidation(userId = 'default', semanticId) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const id = String(semanticId);
+    let restored = 0;
+    for (const memory of memoryConsolidation.findConsolidatedSources(userStore.memories, id)) {
+      if (memoryConsolidation.restoreConsolidatedSource(memory)) restored++;
+    }
+    const before = userStore.memories.length;
+    userStore.memories = userStore.memories.filter(memory => !(memory && String(memory.id) === id));
+    const removed = before !== userStore.memories.length;
+    if (restored > 0 || removed) this.saveUserMemories(key);
+    return { restored, removed };
+  }
+
   // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本
   getSemanticMemories(userId = 'default', limit = 5) {
     const key = this.normalizeScopeKey(userId);

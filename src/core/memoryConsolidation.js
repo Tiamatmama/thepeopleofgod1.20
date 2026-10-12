@@ -209,6 +209,27 @@ function pickClusters(clusters, opts = {}) {
   return eligible.slice(0, Math.max(0, cfg.maxClustersPerRun)).map(entry => entry.items);
 }
 
+// 🧠 巩固透明（DB-6）：从一组记忆中反查「被巩固进 semanticId 的全部源情景记忆」。
+// 复用 linkConsolidated 写下的 consolidatedInto 溯源字段，不新增审计结构；id 一律按字符串比对
+function findConsolidatedSources(memories, semanticId) {
+  const id = String(semanticId);
+  const list = Array.isArray(memories) ? memories : [];
+  return list.filter(memory => memory && memory.consolidatedInto != null
+    && String(memory.consolidatedInto) === id);
+}
+
+// 🧠 巩固透明（DB-6）：把一个源情景记忆复原到「被巩固前」的状态——
+// 清溯源、从 archived 回到 episodic、把 linkConsolidated 减半的 salience 还原（夹回 [0,1]）。
+// 返回是否确实发生了复原（非源条目返回 false）
+function restoreConsolidatedSource(memory) {
+  if (!memory || typeof memory !== 'object' || !memory.consolidatedInto) return false;
+  memory.consolidatedInto = null;
+  memory.tier = 'episodic';
+  const base = memory.salience != null ? memoryLifecycle.clamp01(memory.salience) : 0;
+  memory.salience = memoryLifecycle.clamp01(base * 2);
+  return true;
+}
+
 // 解析模型返回的语义结论：
 //   - 去 ``` 围栏、去整体包裹的引号/书名号、去列表前缀
 //   - 像 JSON（以 [ { 开头）视为跑偏，直接丢弃
@@ -242,5 +263,7 @@ module.exports = {
   clusterByText,
   clusterCandidates,
   pickClusters,
+  findConsolidatedSources,
+  restoreConsolidatedSource,
   parseConsolidationOutput
 };
