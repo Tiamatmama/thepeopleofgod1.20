@@ -1,8 +1,7 @@
-const path = require('path');
 const axios = require('axios');
 const globalConfig = require('../core/globalConfig');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+require('../core/config');
 
 // 📚 知识库检索器：查 Qdrant 里的豆瓣书摘库（douban_books）
 // 目前专供自主发言证据层使用——角色可以顺着最近聊的话题，翻出一本"她读过的书"，

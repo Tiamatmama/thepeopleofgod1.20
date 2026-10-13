@@ -8,7 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('../src/core/config');
 const MemoryVectorStore = require('../src/learning/memoryVectorStore');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');

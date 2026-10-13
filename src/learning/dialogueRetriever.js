@@ -1,8 +1,7 @@
-const path = require('path');
 const axios = require('axios');
 const globalConfig = require('../core/globalConfig');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+require('../core/config');
 
 // 招呼类话语：必须「同类回应」（问候对问候、道别对道别），否则就是答非所问
 const SAME_TYPE_TYPES = ['greeting', 'farewell'];

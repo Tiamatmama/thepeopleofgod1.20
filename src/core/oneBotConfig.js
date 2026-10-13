@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+require('./config');
 
 const CONFIG_PATH = path.join(__dirname, '..', '..', 'data', 'oneBotConfig.json');
 

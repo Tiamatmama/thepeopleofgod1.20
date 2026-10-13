@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const axios = require('axios');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+require('../core/config');
 
 // ========== 配置 ==========
 const CONFIG = {

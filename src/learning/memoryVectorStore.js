@@ -1,9 +1,8 @@
-const path = require('path');
 const crypto = require('crypto');
 const axios = require('axios');
 const globalConfig = require('../core/globalConfig');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+require('../core/config');
 
 // 🧠 长期记忆向量库（Qdrant collection: user_memories）
 //

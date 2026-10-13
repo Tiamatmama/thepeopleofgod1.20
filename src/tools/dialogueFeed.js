@@ -3,7 +3,7 @@ const fs = require('fs');
 const axios = require('axios');
 const { classifyLine, SAME_TYPE_TYPES } = require('../learning/dialogueRetriever');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+require('../core/config');
 
 // ========== 配置 ==========
 const CONFIG = {

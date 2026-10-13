@@ -1,13 +1,12 @@
 const express = require('express');
 const WebSocket = require('ws');
 const http = require('http');
-const bodyParser = require('body-parser');
 const axios = require('axios');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
-require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+require('../core/config');
 
 process.env.NODE_ENV = process.env.NODE_ENV || 'development';
 if (process.platform === 'win32') {
@@ -121,7 +120,7 @@ if (ENABLE_HTTPS && fs.existsSync(CERT_KEY_PATH) && fs.existsSync(CERT_CRT_PATH)
     process.exit(1);
 }
 
-app.use(bodyParser.json());
+app.use(express.json());
 app.use(express.static(path.join(__dirname, '../../public')));
 app.use('/tts-audio', express.static(path.join(__dirname, '../data/tts_output')));
 
@@ -492,6 +491,8 @@ toolRegistry.setCanvasEmitter((payload) => {
 // 摄像头抓帧通道：把抓帧请求推给所有已连接前端，返回实际收到请求的客户端数量
 // （0 个接收方时 cameraModule 会立刻判失败，不必干等超时）
 toolRegistry.setCameraController(cameraModule);
+// 长期记忆模块注入：让 pin_memory 工具能钉住当前用户/分区里的某条记忆
+toolRegistry.setMemoryModule(memoryModule);
 // 🧠 阶段 4｜视觉记忆汇入主记忆生命周期：注入 MemoryModule，识图后同步写一份到主 memories
 cameraModule.setMemoryModule(memoryModule);
 cameraModule.setFrameRequester((request) => {

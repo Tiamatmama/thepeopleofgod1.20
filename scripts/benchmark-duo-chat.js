@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('../src/core/config');
 const { buildIdentityLayer } = require('../src/core/toolRegistry');
 // 提示词文案与好感度判定协议从 output.js 取线上那一份，脚本不再各写一份，否则改线上就测不出效果
 const OutputModule = require('../src/core/output');

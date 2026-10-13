@@ -27,7 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('../src/core/config');
 
 const OutputModule = require('../src/core/output');
 const { buildIdentityLayer } = require('../src/core/toolRegistry');
