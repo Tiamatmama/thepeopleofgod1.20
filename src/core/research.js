@@ -23,6 +23,29 @@ const TASK_STATUS = new Set(['todo', 'doing', 'done']);
 // arXiv API 礼貌间隔（官方条款建议 ≥3 秒）：实测连发是吃 406 的直接原因，所有论文搜索串行节流
 const PAPER_REQ_GAP_MS = 3500;
 
+// 中文/多词友好的关键词打分（0~1）：优先整串命中；否则按空格等拆成 token，
+// 对每个 token 取 2-gram 命中比例，任一 token 命中即可。避免「AI 芯片」被当成一整串去匹配标题而搜不到。
+function keywordScore(text, keyword) {
+  const hay = String(text || '').toLowerCase();
+  const kw = String(keyword || '').toLowerCase().trim();
+  if (!kw) return 1;
+  if (hay.includes(kw)) return 1;
+  const tokens = kw.split(/[\s,，、/|]+/).filter(Boolean);
+  let best = 0;
+  for (const token of tokens) {
+    if (token.length < 2) {
+      if (hay.includes(token)) best = Math.max(best, 0.5);
+      continue;
+    }
+    const grams = new Set();
+    for (let i = 0; i < token.length - 1; i++) grams.add(token.slice(i, i + 2));
+    let hit = 0;
+    for (const gram of grams) if (hay.includes(gram)) hit++;
+    best = Math.max(best, hit / grams.size);
+  }
+  return best;
+}
+
 class ResearchCenter {
   constructor(projectRoot) {
     this.projectRoot = projectRoot;
@@ -238,10 +261,15 @@ class ResearchCenter {
 
     const kw = String(query || '').trim().toLowerCase();
     if (kw) {
-      all = all.filter(it => (it.title + ' ' + it.snippet).toLowerCase().includes(kw));
+      // 关键词打分过滤：整串命中优先，多词/中文短语按 2-gram 命中比例兜底（阈值 0.5），再按分数、时间排
+      all = all
+        .map(it => ({ ...it, _score: keywordScore(`${it.title} ${it.snippet}`, kw) }))
+        .filter(it => it._score >= 0.5);
+      all.sort((a, b) => b._score - a._score || b.ts - a.ts);
+    } else {
+      all.sort((a, b) => b.ts - a.ts);
     }
-    all.sort((a, b) => b.ts - a.ts);
-    const news = all.slice(0, limit).map(({ ts, ...rest }) => rest);
+    const news = all.slice(0, limit).map(({ ts, _score, ...rest }) => rest);
     return { success: true, source: 'rss', query: kw, count: news.length, news };
   }
 
@@ -280,3 +308,4 @@ class ResearchCenter {
 }
 
 module.exports = ResearchCenter;
+module.exports.keywordScore = keywordScore;

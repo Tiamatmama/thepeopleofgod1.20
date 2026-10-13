@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { parseBingRss } = require('../src/core/toolRegistry');
+const { parseBingRss, extractMainContent } = require('../src/core/toolRegistry');
 
 // 造一段 Bing format=rss 的结构化输出（含 channel 级 link、CDATA、HTML 实体、缺字段等边界）
 const RSS = [
@@ -39,4 +39,37 @@ test('parseBingRss：空/异常输入返回空数组', () => {
     assert.deepEqual(parseBingRss('', 5), []);
     assert.deepEqual(parseBingRss(null, 5), []);
     assert.deepEqual(parseBingRss('<rss><channel></channel></rss>', 5), []);
+});
+
+test('extractMainContent：剥掉 nav/footer/aside/form，只留 article 正文', () => {
+    const html = [
+        '<html><head><style>.x{color:red}</style></head><body>',
+        '<nav>菜单 首页 关于</nav>',
+        '<aside>侧边推荐</aside>',
+        '<article><h1>正文标题</h1><p>核心内容</p></article>',
+        '<form>搜索框</form>',
+        '<footer>版权所有</footer>',
+        '</body></html>'
+    ].join('');
+    const out = extractMainContent(html);
+    assert.ok(out.includes('核心内容'));
+    assert.ok(out.includes('正文标题'));
+    assert.ok(!out.includes('菜单') && !out.includes('侧边推荐') && !out.includes('版权所有') && !out.includes('搜索框'));
+});
+
+test('extractMainContent：多个 article/main 时取最长的那个', () => {
+    const out = extractMainContent('<main>短</main><article>这是一个明显更长的正文区块内容</article>');
+    assert.ok(out.startsWith('<article>') && out.includes('更长的正文区块'));
+    assert.ok(!out.includes('短'));
+});
+
+test('extractMainContent：没有 article/main 时退回整页（但仍去噪声）', () => {
+    const out = extractMainContent('<div><nav>导航</nav><p>裸正文</p></div>');
+    assert.ok(out.includes('裸正文'));
+    assert.ok(!out.includes('导航'));
+});
+
+test('extractMainContent：空/异常输入不抛错', () => {
+    assert.equal(extractMainContent(''), '');
+    assert.equal(extractMainContent(null), '');
 });

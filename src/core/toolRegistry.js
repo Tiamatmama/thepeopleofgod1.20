@@ -48,6 +48,26 @@ function htmlToText(html = '') {
     .trim();
 }
 
+// 网页正文抽取：先按语义块去掉脚本/样式/导航/页脚/侧栏/表单等噪声，再优先取最长的
+// <article>/<main> 主体（保留其内部 <header>，正文标题常在里面），找不到就退回整页。
+// 用于 fetch_url，避免模型读到满屏菜单而不是正文。
+function extractMainContent(html = '') {
+  const text = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
+    .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
+    .replace(/<form[\s\S]*?<\/form>/gi, ' ');
+  const blocks = [...text.matchAll(/<(article|main)\b[\s\S]*?<\/\1>/gi)].map(m => m[0]);
+  if (blocks.length) {
+    return blocks.sort((a, b) => b.length - a.length)[0];
+  }
+  return text;
+}
+
 // Bing 免 key 搜索的结构化输出：给结果页加 format=rss 会返回标准 RSS，
 // 比解析结果页 HTML（b_algo 块）更稳定、标题/链接/摘要更完整，作为首选免 key 源
 function parseBingRss(xml, max) {
@@ -1934,7 +1954,7 @@ class ToolRegistry {
       });
       const contentType = String(response.headers?.['content-type'] || '');
       const raw = typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
-      const text = /json|text\/plain/i.test(contentType) ? raw : htmlToText(raw);
+      const text = /json|text\/plain/i.test(contentType) ? raw : htmlToText(extractMainContent(raw));
       const truncated = text.length > limit;
       return {
         success: true,
@@ -2828,4 +2848,4 @@ class ToolRegistry {
   }
 }
 
-module.exports = { ToolRegistry, buildIdentityLayer, TOOL_DEFINITIONS, parseBingRss };
+module.exports = { ToolRegistry, buildIdentityLayer, TOOL_DEFINITIONS, parseBingRss, extractMainContent };
