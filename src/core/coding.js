@@ -21,6 +21,11 @@ const UI_STATE_DIR = path.join(CODING_DIR, 'ui-state');
 
 // 任务状态白名单，别让脏字符串混进面板
 const TASK_STATUS = new Set(['todo', 'doing', 'done']);
+// 点子状态机：new=刚生出 / shortlisted=入选待验证 / spike=正在低成本验证 / dropped=淘汰（留痕不删）
+const IDEA_STATUS = new Set(['new', 'shortlisted', 'spike', 'dropped']);
+// ideas.json 写侧上限（动作 9）：条目数与单条字段长度，防模型长文本把文件无界撑大
+const IDEA_MAX_ITEMS = 500;
+const IDEA_FIELD_MAX = 500;
 // 信任三档：readonly=只读（写操作直接拒）/ ask=每次写操作都问（默认）/ auto=放手干
 const TRUST_LEVELS = new Set(['readonly', 'ask', 'auto']);
 const TRUST_DEFAULT = 'ask';
@@ -34,6 +39,7 @@ class CodingCenter {
     this.discussionsDir = path.join(projectRoot, DISCUSSIONS_DIR);
     this.uiStateDir = path.join(projectRoot, UI_STATE_DIR);
     this.tasksFile = path.join(this.dir, 'tasks.json');
+    this.ideasFile = path.join(this.dir, 'ideas.json');
     this.runsFile = path.join(this.dir, 'runs.log');
     this.alertsFile = path.join(this.dir, 'alerts.log');
     fs.mkdirSync(this.workspace, { recursive: true });
@@ -43,14 +49,38 @@ class CodingCenter {
     if (!fs.existsSync(this.tasksFile)) {
       writeJsonAtomicSync(this.tasksFile, { seq: 0, tasks: [] });
     }
+    if (!fs.existsSync(this.ideasFile)) {
+      writeJsonAtomicSync(this.ideasFile, { seq: 0, ideas: [] });
+    }
   }
 
   // ---- 任务板 ----
 
+  // 任务结构升级（破坏性）：新增 parent（父任务 id，空串=顶层）与 order（同级排序号）。
+  // 旧扁构任务没有这两个字段，读入时非破坏性补齐（parent=''、order 缺省沿用数组下标），
+  // 因此旧数据无需先迁移即可读；要显式落盘成新结构再调 migrateTasks()。
+  normalizeTask(task, index) {
+    const t = (task && typeof task === 'object') ? task : {};
+    return {
+      ...t,
+      id: String(t.id || ''),
+      title: String(t.title || ''),
+      desc: String(t.desc || ''),
+      params: (t.params && typeof t.params === 'object') ? t.params : {},
+      status: TASK_STATUS.has(t.status) ? t.status : 'todo',
+      result: String(t.result || ''),
+      parent: typeof t.parent === 'string' ? t.parent : '',
+      order: Number.isFinite(t.order) ? t.order : index,
+      createdAt: t.createdAt || '',
+      updatedAt: t.updatedAt || ''
+    };
+  }
+
   loadTasks() {
     try {
       const data = JSON.parse(fs.readFileSync(this.tasksFile, 'utf8'));
-      return { seq: Number(data.seq) || 0, tasks: Array.isArray(data.tasks) ? data.tasks : [] };
+      const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      return { seq: Number(data.seq) || 0, tasks: tasks.map((t, i) => this.normalizeTask(t, i)) };
     } catch (error) {
       return { seq: 0, tasks: [] };
     }
@@ -58,6 +88,14 @@ class CodingCenter {
 
   saveTasks(store) {
     writeJsonAtomicSync(this.tasksFile, store);
+  }
+
+  // 迁移脚本：把旧扁构任务板一次性改写为带 parent/order 的新结构。
+  // loadTasks 已能兼容读旧数据，这里只负责显式落盘（幂等，可重复执行）。
+  migrateTasks() {
+    const store = this.loadTasks();
+    this.saveTasks(store);
+    return { success: true, migrated: store.tasks.length, seq: store.seq };
   }
 
   listTasks(status) {
@@ -74,6 +112,10 @@ class CodingCenter {
     const store = this.loadTasks();
     store.seq += 1;
     const now = new Date().toISOString();
+    // parent 只接受已存在的任务 id（防悬空父子）；order 缺省用自增序号，保证同级稳定可排
+    const parent = (typeof input.parent === 'string' && input.parent && store.tasks.some(t => t.id === input.parent))
+      ? input.parent
+      : '';
     const task = {
       id: `c_${store.seq}`,
       title,
@@ -81,6 +123,8 @@ class CodingCenter {
       params: (input.params && typeof input.params === 'object') ? input.params : {},
       status: 'todo',
       result: '',
+      parent,
+      order: Number.isFinite(input.order) ? input.order : store.seq,
       createdAt: now,
       updatedAt: now
     };
@@ -99,6 +143,11 @@ class CodingCenter {
     if (patch.params && typeof patch.params === 'object') task.params = patch.params;
     if (typeof patch.status === 'string' && TASK_STATUS.has(patch.status)) task.status = patch.status;
     if (typeof patch.result === 'string') task.result = patch.result;
+    // parent 允许清空（''）或指向已存在任务；order 只认有限数值
+    if (typeof patch.parent === 'string') {
+      if (patch.parent === '' || store.tasks.some(t => t.id === patch.parent)) task.parent = patch.parent;
+    }
+    if (Number.isFinite(patch.order)) task.order = patch.order;
     task.updatedAt = new Date().toISOString();
     this.saveTasks(store);
     return { success: true, task };
@@ -111,6 +160,119 @@ class CodingCenter {
     if (store.tasks.length === before) return { success: false, error: `找不到任务: ${id}` };
     this.saveTasks(store);
     return { success: true, deleted: id };
+  }
+
+  // ---- 点子板（灵感小组产出：方向三）----
+  // 结构 { seq, ideas:[] }，与 tasks.json 同构；单写者 + 原子替换；有界读取防无界增长。
+  // 点子是「不可信内容」（模型生成），这里是纯存取，不做语义判断。
+
+  // 归一化标题：去首尾空白、压内部空白、转小写——用作去重键
+  ideaKey(title) {
+    return String(title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  // 非破坏性补齐字段；状态非法一律归一为 new（不抛错、不炸，脏数据也能读）
+  normalizeIdea(idea) {
+    const t = (idea && typeof idea === 'object') ? idea : {};
+    return {
+      id: String(t.id || ''),
+      title: String(t.title || '').trim().slice(0, IDEA_FIELD_MAX),
+      oneLiner: String(t.oneLiner || '').trim().slice(0, IDEA_FIELD_MAX),
+      source: String(t.source || '').trim(),
+      persona: String(t.persona || '').trim(),
+      tags: Array.isArray(t.tags) ? t.tags.map(x => String(x).trim()).filter(Boolean).slice(0, 8) : [],
+      votes: Number.isFinite(t.votes) ? t.votes : 0,
+      status: IDEA_STATUS.has(t.status) ? t.status : 'new',
+      reason: String(t.reason || '').slice(0, IDEA_FIELD_MAX),
+      verdict: String(t.verdict || ''),
+      spikeTaskId: String(t.spikeTaskId || ''),
+      ts: t.ts || '',
+      updatedAt: t.updatedAt || ''
+    };
+  }
+
+  loadIdeas() {
+    try {
+      const data = JSON.parse(fs.readFileSync(this.ideasFile, 'utf8'));
+      const ideas = Array.isArray(data.ideas) ? data.ideas : [];
+      return { seq: Number(data.seq) || 0, ideas: ideas.map(i => this.normalizeIdea(i)) };
+    } catch (error) {
+      return { seq: 0, ideas: [] };
+    }
+  }
+
+  saveIdeas(store) {
+    writeJsonAtomicSync(this.ideasFile, store);
+  }
+
+  // 有界读取：默认最多 200 条，硬上限 500；可按状态过滤（防无界增长）
+  listIdeas({ status, limit } = {}) {
+    const ideas = this.loadIdeas().ideas;
+    const filtered = (status && IDEA_STATUS.has(String(status)))
+      ? ideas.filter(i => i.status === status)
+      : ideas;
+    const max = Math.max(1, Math.min(parseInt(limit, 10) || 200, 500));
+    return filtered.slice(0, max);
+  }
+
+  getIdea(id) {
+    const target = String(id || '');
+    if (!target) return { success: false, error: '缺少点子 id' };
+    const idea = this.loadIdeas().ideas.find(i => i.id === target);
+    if (!idea) return { success: false, error: `找不到点子: ${target}` };
+    return { success: true, idea };
+  }
+
+  // 新增点子：按归一化 title 去重（幂等：命中则返回既有条目，不新增）；默认 status=new，id 取自 seq
+  addIdea(input = {}) {
+    const title = String(input.title || '').trim();
+    if (!title) return { success: false, error: '点子得有个标题（title）' };
+    const key = this.ideaKey(title);
+    const store = this.loadIdeas();
+    const existing = store.ideas.find(i => this.ideaKey(i.title) === key);
+    if (existing) return { success: true, idea: existing, deduped: true };
+    // 写侧上限（动作 9）：到顶直接拒新增，旧数据一律不动（不自动淘汰）
+    if (store.ideas.length >= IDEA_MAX_ITEMS) {
+      return { success: false, error: `点子已达上限（${IDEA_MAX_ITEMS}），不再新增`, capped: true };
+    }
+    store.seq += 1;
+    const now = new Date().toISOString();
+    const idea = this.normalizeIdea({
+      id: `i_${store.seq}`,
+      title,
+      oneLiner: input.oneLiner,
+      source: input.source,
+      persona: input.persona,
+      tags: input.tags,
+      votes: input.votes,
+      status: input.status, // 非法值由 normalizeIdea 归一为 new
+      ts: now,
+      updatedAt: now
+    });
+    store.ideas.unshift(idea);
+    this.saveIdeas(store);
+    return { success: true, idea, deduped: false };
+  }
+
+  // 唯一状态迁移入口：非法 status 直接拒（不静默改），其余字段宽松更新；reason/verdict 用于留痕
+  updateIdea(id, patch = {}) {
+    if (!id) return { success: false, error: '缺少点子 id' };
+    const store = this.loadIdeas();
+    const idea = store.ideas.find(i => i.id === id);
+    if (!idea) return { success: false, error: `找不到点子: ${id}` };
+    if (patch.status !== undefined) {
+      if (!IDEA_STATUS.has(String(patch.status))) return { success: false, error: `非法状态: ${patch.status}` };
+      idea.status = String(patch.status);
+    }
+    if (typeof patch.reason === 'string') idea.reason = patch.reason.trim().slice(0, IDEA_FIELD_MAX);
+    if (typeof patch.verdict === 'string') idea.verdict = patch.verdict.trim().slice(0, IDEA_FIELD_MAX);
+    if (typeof patch.oneLiner === 'string') idea.oneLiner = patch.oneLiner.trim().slice(0, IDEA_FIELD_MAX);
+    if (typeof patch.spikeTaskId === 'string') idea.spikeTaskId = patch.spikeTaskId.trim();
+    if (Number.isFinite(patch.votes)) idea.votes = patch.votes;
+    if (Array.isArray(patch.tags)) idea.tags = patch.tags.map(x => String(x).trim()).filter(Boolean).slice(0, 8);
+    idea.updatedAt = new Date().toISOString();
+    this.saveIdeas(store);
+    return { success: true, idea };
   }
 
   // ---- 代码工作台：只认 data/coding/workspace/ 里、且只按文件名给 ----

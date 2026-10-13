@@ -141,6 +141,97 @@ function parseBingRss(xml, max) {
   return results;
 }
 
+// 从测试进程输出里解析结构化计数。
+// 闭环判据「假绿」修复依赖 ran：空套件 / 全部 skip 时进程退出码同样是 0，
+// 只看退出码会把「一个用例都没跑」误判为「通过」，所以必须知道「真的跑了几个」。
+// 只认常见 runner 的汇总行；认不出就 known=false，由调用方回落退出码（不误伤构建类命令）。
+// 返回：{ known, source, total, passed, failed, skipped, ran, failedNames }
+//   ran = 真正执行过的用例数（passed + failed，不含 skip/todo）：ran==0 即「没跑」。
+function parseTestOutput(output) {
+  const text = String(output || '');
+  const num = (re) => {
+    const m = text.match(re);
+    return m ? parseInt(m[1], 10) : null;
+  };
+
+  // 1) node:test 汇总。TAP 形态是 "# tests 5"；spec reporter（非 TTY 下 node24 实际输出）是 "ℹ tests 5"，
+  //    两者标签一致，统一用 (?:#|ℹ) 前缀匹配，否则真实环境下解析不出计数、假绿修复失效。
+  const pfx = '(?:#|\\u2139\\uFE0F?)';
+  let total = num(new RegExp(`^${pfx}\\s*tests\\s+(\\d+)`, 'm'));
+  let passed = num(new RegExp(`^${pfx}\\s*pass(?:ed)?\\s+(\\d+)`, 'm'));
+  let failed = num(new RegExp(`^${pfx}\\s*fail(?:ed)?\\s+(\\d+)`, 'm'));
+  let skipped = num(new RegExp(`^${pfx}\\s*skipped\\s+(\\d+)`, 'm'));
+  let source = 'node-test';
+
+  if (total === null && passed === null && failed === null) {
+    // 2) pytest："5 passed, 1 failed, 2 skipped"
+    passed = num(/(\d+)\s+passed/);
+    failed = num(/(\d+)\s+failed/);
+    skipped = num(/(\d+)\s+skipped/);
+    source = 'pytest';
+    if (passed === null && failed === null) {
+      // 3) mocha / jest 汇总："5 passing" "1 failing" / "Tests: 1 failed, 4 passed, 5 total"
+      const mochaPass = num(/(\d+)\s+passing/);
+      const mochaFail = num(/(\d+)\s+failing/);
+      const jestPass = num(/(\d+)\s+passed/);
+      const jestFail = num(/(\d+)\s+failed/);
+      if (mochaPass !== null || mochaFail !== null) {
+        passed = mochaPass; failed = mochaFail; source = 'mocha';
+      } else if (jestPass !== null || jestFail !== null) {
+        passed = jestPass; failed = jestFail; total = num(/(\d+)\s+total/); source = 'jest';
+      } else {
+        return { known: false, source: null, total: null, passed: null, failed: null, skipped: null, ran: null, failedNames: [] };
+      }
+    }
+  }
+
+  const p = passed || 0;
+  const f = failed || 0;
+  const s = skipped || 0;
+  const failedNames = [];
+  const collectNames = (re) => {
+    let mm;
+    while ((mm = re.exec(text)) !== null) {
+      failedNames.push(mm[1].replace(/\s*\(\d+(?:\.\d+)?\s*ms\)\s*$/, '').trim());
+    }
+  };
+  collectNames(/^\s*not ok\s+\d+\s+-\s+(.+?)\s*$/gm);   // TAP
+  collectNames(/^\s*\u2716\uFE0F?\s+(.+?)\s*$/gm);      // spec reporter
+  return {
+    known: true,
+    source,
+    total: total !== null ? total : (p + f + s),
+    passed: p,
+    failed: f,
+    skipped: s,
+    ran: p + f,
+    failedNames
+  };
+}
+
+// 进 prompt 前的字段级脱敏：把密钥前缀与绝对路径换成占位符。
+// 失败文本来自被测代码，属不可信内容，原样进 system prompt = 把不可信数据喂进最高信任区。
+// 因此顺序固定为「先脱敏，再放开截断」。
+function sanitizeForPrompt(text) {
+  let out = String(text == null ? '' : text);
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{6,}/g, 'sk-***');
+  out = out.replace(/\bAKIA[0-9A-Z]{12,}/g, 'AKIA***');
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer ***');
+  out = out.replace(/\b(?:ghp|gho|ghs|ghr|glpat|xox[baprs])-[A-Za-z0-9_-]{8,}/g, '***');
+  out = out.replace(/[A-Za-z]:\\(?:[^\\\s"'`<>|]+\\?)+/g, '<path>');
+  out = out.replace(/\/(?:Users|home|root|tmp|var|opt|etc|usr|mnt|Volumes|private)\/[^\s"'`<>|]+/g, '<path>');
+  return out;
+}
+
+// 按「字节」上限裁剪（不是字符数），避免多字节内容把上限撑破；末尾加省略号提示被截断
+function boundText(text, maxBytes) {
+  const s = String(text == null ? '' : text);
+  const limit = Math.max(1, parseInt(maxBytes, 10) || 400);
+  if (Buffer.byteLength(s, 'utf8') <= limit) return s;
+  const trimmed = Buffer.from(s, 'utf8').slice(0, limit).toString('utf8').replace(/\uFFFD+$/, '');
+  return `${trimmed}…`;
+}
+
 // 暴露给大模型的系统框架能力（OpenAI function calling 规范）
 const TOOL_DEFINITIONS = [
   {
@@ -1955,11 +2046,13 @@ class ToolRegistry {
     return { success: true, path: target, action: 'file_removed' };
   }
 
-  runCommand(command, cwd, timeoutMs) {
+  runCommand(command, cwd, timeoutMs, opts = {}) {
     if (!command) return Promise.resolve({ success: false, error: '缺少 command 参数' });
     const workDir = cwd ? path.resolve(this.projectRoot, String(cwd)) : this.projectRoot;
     // 单条命令最长等 30 分钟：长任务（装依赖、跑构建）不再一到 5 分钟就被杀掉
     const timeout = Math.max(1000, Math.min(1800000, parseInt(timeoutMs, 10) || 30000));
+    // opts.full=true 时额外带回未截断的原文，仅供本地落盘，绝不能直接进 prompt
+    const keepFull = !!(opts && opts.full);
     return new Promise((resolve) => {
       exec(String(command), { cwd: workDir, timeout, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
         resolve({
@@ -1969,6 +2062,7 @@ class ToolRegistry {
           exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
           stdout: (stdout || '').slice(0, 4000),
           stderr: (stderr || '').slice(0, 4000),
+          ...(keepFull ? { rawStdout: stdout || '', rawStderr: stderr || '' } : {}),
           error: error ? error.message : undefined
         });
       });
@@ -2588,6 +2682,51 @@ class ToolRegistry {
     };
   }
 
+  // 把本次测试的原始输出追加落盘到 data/coding/logs/<runId|taskId>.log，返回相对路径。
+  // 原文只留本地供人回看；进 prompt 的是另一个（脱敏 + 限长的）摘要，两者分离。
+  writeTestLog(args, command, result, rawText) {
+    try {
+      const logDir = path.join(this.coding.dir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      const name = this.coding.safeTaskId(String(args.runId || ''))
+        || this.coding.safeTaskId(String(args.taskId || '')) || 'adhoc';
+      const file = path.join(logDir, `${name}.log`);
+      const header = `\n===== ${new Date().toISOString()} | task=${args.taskId} | iter=${args.iteration == null ? '-' : args.iteration} | exit=${result.exitCode} =====\n$ ${command}\n`;
+      fs.appendFileSync(file, header + rawText + '\n', 'utf8');
+      return path.relative(this.projectRoot, file).split(path.sep).join('/');
+    } catch (error) {
+      console.warn(`[ToolRegistry] 原始测试输出落盘失败: ${error.message}`);
+      return '';
+    }
+  }
+
+  // 失败摘要：优先按解析出的失败用例名定位代码块，取「首行 + 后续 N 行细节」；
+  // 全部字段脱敏 + 字节限长，条数也封顶（进 prompt 的只这份摘要）。
+  buildFailureDetails(rawText, counts, logPath) {
+    const FAIL_LIMIT = 10;
+    const PER_BYTES = 400;
+    const lines = String(rawText || '').split(/\r?\n/);
+    const names = (counts && counts.failedNames) || [];
+    const details = [];
+    for (const name of names.slice(0, FAIL_LIMIT)) {
+      const idx = lines.findIndex(line => line.includes(name));
+      const trace = idx >= 0 ? lines.slice(idx, idx + 6).join('\n') : '';
+      details.push({
+        test: boundText(sanitizeForPrompt(name), 200),
+        message: boundText(sanitizeForPrompt(idx >= 0 ? lines[idx].trim() : ''), PER_BYTES),
+        trace: boundText(sanitizeForPrompt(trace), PER_BYTES),
+        logPath
+      });
+    }
+    // 认不出用例名（非 node/pytest 等）时，退回按关键字抓的失败行
+    if (!details.length) {
+      lines.filter(line => /(fail|error|✗|✘|not ok|AssertionError|Traceback|期望|失败)/i.test(line))
+        .slice(0, FAIL_LIMIT)
+        .forEach(line => details.push({ test: null, message: boundText(sanitizeForPrompt(line.trim()), PER_BYTES), trace: '', logPath }));
+    }
+    return details;
+  }
+
   async codeRunTests(args = {}) {
     const userId = this.codingUserId(args);
     const base = this.coding.taskDir(userId, args.taskId);
@@ -2595,12 +2734,12 @@ class ToolRegistry {
     const command = String(args.command || '').trim();
     if (!command) return { success: false, error: '缺少 command 参数' };
     const timeoutMs = Math.max(1000, Math.min(parseInt(args.timeoutMs, 10) || 300000, 1800000));
-    const result = await this.runCommand(command, base, timeoutMs);
-    // 摘出失败线索（失败用例、断言、traceback），方便模型据此自愈
-    const output = `${result.stdout || ''}\n${result.stderr || ''}`;
-    const failures = output.split(/\r?\n/)
-      .filter(line => /(fail|error|✗|✘|not ok|AssertionError|Traceback|期望|失败)/i.test(line))
-      .slice(0, 20);
+    const result = await this.runCommand(command, base, timeoutMs, { full: true });
+    // 原始输出（未截断）落本地日志；计数按原文解析——汇总行在输出末尾，截断后会丢
+    const rawText = `${result.rawStdout || ''}\n${result.rawStderr || ''}`;
+    const logPath = this.writeTestLog(args, command, result, rawText);
+    const counts = parseTestOutput(rawText);
+    const failures = this.buildFailureDetails(rawText, counts, logPath);
     try {
       this.coding.logRun({
         time: new Date().toISOString(),
@@ -2619,7 +2758,9 @@ class ToolRegistry {
       command,
       exitCode: result.exitCode,
       passed: !!result.success,
+      counts,
       failures,
+      logPath,
       stdout: result.stdout,
       stderr: result.stderr,
       error: result.error
@@ -3102,4 +3243,4 @@ class ToolRegistry {
   }
 }
 
-module.exports = { ToolRegistry, buildIdentityLayer, TOOL_DEFINITIONS, parseBingRss, extractMainContent };
+module.exports = { ToolRegistry, buildIdentityLayer, TOOL_DEFINITIONS, parseBingRss, extractMainContent, parseTestOutput, sanitizeForPrompt, boundText };

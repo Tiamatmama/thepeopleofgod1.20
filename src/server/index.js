@@ -1467,6 +1467,83 @@ app.get('/api/coding/discussions/:id', requireCodingUser, (req, res) => {
     }
 });
 
+// ===== 方向三：点子板（灵感小组）+ spike =====
+
+// 灵感小组成员清单（与工程评估者 personas 分开命名空间）
+app.get('/api/coding/ideation/personas', requireCodingUser, (req, res) => {
+    try {
+        res.json({ success: true, personas: codingTeam.listIdeationPersonas() });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// 点子清单（可按 status 过滤 + limit 有界）
+app.get('/api/coding/ideas', requireCodingUser, (req, res) => {
+    try {
+        res.json({ success: true, ideas: toolRegistry.coding.listIdeas({ status: req.query.status, limit: req.query.limit }) });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// 发散：灵感小组各出点子（狂想）→ 主控收敛 Top-N，落库并标 shortlisted
+app.post('/api/coding/diverge', requireCodingUser, async (req, res) => {
+    try {
+        const body = req.body || {};
+        res.json({ success: true, result: await codingTeam.diverge({
+            topic: body.topic,
+            context: body.context,
+            personaIds: body.personaIds,
+            perPersona: body.perPersona,
+            topN: body.topN,
+            sessionId: body.sessionId
+        }) });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// 半自动（B）：把 shortlisted 点子立成任务板上的 spike 候选（只立项、不自动开跑）
+app.post('/api/coding/ideas/shortlist', requireCodingUser, (req, res) => {
+    try {
+        res.json(codingTeam.shortlistIdeas({ ideaIds: (req.body || {}).ideaIds }));
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// 人工一键开跑 spike：独立工作区隔离、小轮数、并发上限、幂等
+app.post('/api/coding/spike/start', requireCodingUser, async (req, res) => {
+    try {
+        const body = { ...(req.body || {}), userId: codingOwner(req) };
+        if (String(body.model || '').trim().toLowerCase() === 'custom') {
+            const raw = authModule.getCustomApiConfigRaw(req.user.username);
+            if (!raw || !raw.apiUrl) {
+                return res.json({ success: false, error: '已选自定义通道，但还没配置自定义API：请在编程页「自定义API」里填好地址/密钥/模型并保存' });
+            }
+            body.userApiConfig = raw; // 含真实密钥，仅服务端内使用，不回传前端
+        }
+        res.json(await codingLoop.startSpike(body));
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// spike 结论：读运行证据，判「支持/证伪/存疑」并写回 idea（不复用主闭环 pass）
+app.post('/api/coding/spike/verdict', requireCodingUser, async (req, res) => {
+    try {
+        const body = req.body || {};
+        const found = toolRegistry.coding.getIdea(body.ideaId);
+        if (!found.success) return res.json({ success: false, error: found.error });
+        // 未显式给 run 就取该 idea 对应 spike 工作区的最近一次运行作证据
+        const run = body.run || (found.idea.spikeTaskId ? codingLoop.latestRun(found.idea.spikeTaskId) : null);
+        res.json(await codingTeam.judgeSpike({ ideaId: body.ideaId, run, sessionId: body.sessionId }));
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 // ===== 编码闭环（L2）+ git 工作区（L1）+ 每用户面板状态 =====
 
 // 闭环状态：当前在跑的任务 + 最近几次运行记录

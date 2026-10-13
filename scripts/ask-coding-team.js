@@ -6,6 +6,7 @@
 //   node scripts/ask-coding-team.js <方案文件路径>
 // 可选（环境变量）：
 //   PLAN_FILE=路径        等价于第一个参数
+//   TOPIC=议题文本         覆盖默认议题（默认「评审……三个方向的优先级与工程可行性」）
 //   PERSONAS=architect,security,product   只叫这几个人格（默认全员）
 //   ROUNDS=1|2|3          讨论轮数（默认 1）
 
@@ -40,8 +41,9 @@ const sessionManager = { getSessionName: () => '' };
 const team = new CodingTeam({ coding, skills, api: new UnifiedAPI(), sessionManager });
 
 (async () => {
+    const topic = process.env.TOPIC || '评审《下一阶段深化方案（草案）》：判断三个方向的优先级与工程可行性，指出风险、过度设计与最小落地路径';
     const result = await team.discuss({
-        topic: '评审《下一阶段深化方案（草案）》：判断三个方向的优先级与工程可行性，指出风险、过度设计与最小落地路径',
+        topic,
         context: plan,
         personaIds: personaIds.length ? personaIds : null,
         rounds,
