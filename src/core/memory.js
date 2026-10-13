@@ -3,6 +3,7 @@ const path = require('path');
 const OptimizedStorage = require('../storage/optimizedStorage');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 const { cleanTempFiles, quarantineCorruptFiles } = require('../storage/storeGuard');
+const storeSchema = require('../storage/storeSchema');
 const MemoryVectorStore = require('../learning/memoryVectorStore');
 // 🧠 类脑记忆生命周期（遗忘/强化/归档/淘汰）纯逻辑，见《类脑记忆生命周期设计方案（v2）》
 const memoryLifecycle = require('./memoryLifecycle');
@@ -257,7 +258,8 @@ class MemoryModule {
     
     const filePath = path.join(userMemDir, `${key}.json`);
     try {
-      writeJsonAtomicSync(filePath, data);
+      // 落盘前盖上结构版本号（方向二）：格式演进后可识别旧档、可迁移/回滚
+      writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.userMemory));
       console.log(`[Memory] 用户 ${key} 的记忆已保存`);
     } catch (error) {
       console.error(`[Memory] 保存用户 ${key} 记忆失败:`, error);
@@ -272,6 +274,11 @@ class MemoryModule {
     if (fs.existsSync(filePath)) {
       try {
         const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        // 前向兼容守卫（方向二）：档来自更新构建时告警——继续按当前字段兜底读取，
+        // 但不静默假装一切正常，便于发现「降级后读旧档」的情况
+        if (storeSchema.isFutureVersion(data, storeSchema.CURRENT_VERSIONS.userMemory)) {
+          console.warn(`[Memory] 用户 ${maskKey(key)} 的记忆档版本 ${storeSchema.readVersion(data)} 高于当前 ${storeSchema.CURRENT_VERSIONS.userMemory}，可能由更新版本写入`);
+        }
         this.userMemories[key] = {
           memories: data.memories || [],
           relationshipScore: data.relationshipScore || 0,
@@ -473,7 +480,10 @@ class MemoryModule {
 
   // 🧠 写回一条语义记忆（学习产物）。直接构造而不走 storeMemory：
   // 语义记忆没有「用户原话」语义，也没有话题聚类/好感度主链路，走 storeMemory 会产生副作用
-  upsertSemanticMemory(userId = 'default', text, { sourceIds = [] } = {}) {
+  // kind：区分用途——缺省（null）是「巩固结论」；'association' 是 REM 跨话题联想。
+  //   联想条刻意**不进**语义注入池/自我模型素材（见下方 getSemantic* 的过滤），避免污染既有结论；
+  //   它只带 confidence + 溯源，供观察与按 id 回滚。
+  upsertSemanticMemory(userId = 'default', text, { sourceIds = [], kind = null, confidence = null } = {}) {
     const key = this.normalizeScopeKey(userId);
     const content = typeof text === 'string' ? text.trim() : '';
     if (content.length === 0) return null;
@@ -491,6 +501,8 @@ class MemoryModule {
       lastRecallAt: 0,
       tier: 'semantic',       // 耐久条目：不衰减/不归档/不进淘汰池（见 memoryLifecycle.isDurable）
       modality: 'text',
+      kind: kind || null,     // null=巩固结论；'association'=REM 联想（不注入提示词）
+      confidence: (confidence != null && Number.isFinite(Number(confidence))) ? Number(confidence) : null,
       consolidatedInto: null,
       sourceMemoryIds: (Array.isArray(sourceIds) ? sourceIds : []).map(String)
     };
@@ -655,12 +667,13 @@ class MemoryModule {
     return { restored, kept: !!keep };
   }
 
-  // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本
+  // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本。
+  // 排除 REM 联想条（kind='association'）——联想只是弱猜测，不进正式注入，避免污染既有结论
   getSemanticMemories(userId = 'default', limit = 5) {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
     return userStore.memories
-      .filter(memory => memory && memory.tier === 'semantic'
+      .filter(memory => memory && memory.tier === 'semantic' && memory.kind !== 'association'
         && typeof memory.data === 'string' && memory.data.trim().length > 0)
       .sort((a, b) => {
         const diff = memoryConsolidation.salienceOf(b) - memoryConsolidation.salienceOf(a);
@@ -671,12 +684,13 @@ class MemoryModule {
       .map(memory => memory.data.trim());
   }
 
-  // 🧠 取语义记忆的完整条目（带 id/时间），供自我模型提炼时溯源与去重（§4.6）
+  // 🧠 取语义记忆的完整条目（带 id/时间），供自我模型提炼时溯源与去重（§4.6）。
+  // 同 getSemanticMemories：排除 REM 联想条，联想不做自我模型的素材
   getSemanticMemoryEntries(userId = 'default', limit = 5) {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
     return userStore.memories
-      .filter(memory => memory && memory.tier === 'semantic'
+      .filter(memory => memory && memory.tier === 'semantic' && memory.kind !== 'association'
         && typeof memory.data === 'string' && memory.data.trim().length > 0)
       .sort((a, b) => {
         const diff = memoryConsolidation.salienceOf(b) - memoryConsolidation.salienceOf(a);
@@ -685,6 +699,28 @@ class MemoryModule {
       })
       .slice(0, Math.max(0, limit))
       .map(memory => ({ id: memory.id, data: memory.data.trim(), timestamp: Number(memory.timestamp) || 0 }));
+  }
+
+  // 🧠 REM 跨话题联想（方向一③）：联想条与语义结论分池，由这里显式读，供观察/呈现/回滚。
+  // 按 confidence 降序（同分按时间新→旧）取前 limit 条，返回 { id, data, confidence, sourceMemoryIds }
+  getAssociationMemories(userId = 'default', limit = 5) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    return userStore.memories
+      .filter(memory => memory && memory.tier === 'semantic' && memory.kind === 'association'
+        && typeof memory.data === 'string' && memory.data.trim().length > 0)
+      .sort((a, b) => {
+        const diff = (Number(b.confidence) || 0) - (Number(a.confidence) || 0);
+        if (diff !== 0) return diff;
+        return (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0);
+      })
+      .slice(0, Math.max(0, limit))
+      .map(memory => ({
+        id: memory.id,
+        data: memory.data.trim(),
+        confidence: Number(memory.confidence) || 0,
+        sourceMemoryIds: Array.isArray(memory.sourceMemoryIds) ? memory.sourceMemoryIds.slice() : []
+      }));
   }
 
   // 🧠 自我模型（阶段 3）：关于「她自己」的稳定认知，存 data/self_model/{baseKey}.json。

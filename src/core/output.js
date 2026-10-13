@@ -10,6 +10,10 @@ const selfModelModule = require('./selfModel');
 // 一次蒸馏交给模型的素材上限：一批 100 条可能超限，超了就掐头留尾地截，不整段丢
 const ARCHIVE_DIGEST_SOURCE_LIMIT = 8000;
 
+// REM 跨话题联想（方向一③）单次最多落库几条：保守取 1，且只在本次确有成规模的巩固候选时才触发，
+// 避免一次刷出一堆弱关联。落库为 kind='association'，不注入提示词、不占用源记忆。
+const REM_MAX_PER_RUN = 1;
+
 // 七档关系阶段的中文名，与 src/core/galgame.js 的 relationshipStages 保持一致。
 // 原先提示词里只有 4 档、且键名错写成 CLOSE（实际枚举是 CLOSE_FRIEND），
 // 结果 CLOSE_FRIEND / LOVER 走不进映射，注入给模型的是英文枚举字面量，等于没说
@@ -1364,7 +1368,6 @@ ${lines.join('\n')}${moodBlock}`;
     const vectors = await this.memoryModule.embedTexts(texts);
     const clusters = memoryConsolidation.clusterCandidates(candidates, vectors);
     const picked = memoryConsolidation.pickClusters(clusters);
-    if (picked.length === 0) return null;
 
     let created = 0;
     for (const cluster of picked) {
@@ -1388,8 +1391,44 @@ ${lines.join('\n')}${moodBlock}`;
       created++;
     }
 
+    // REM 跨话题联想（方向一③）：不依赖语义簇，单独在弱关联带里找跨话题联想。落库为
+    // kind='association' 的联想条——不注入提示词、不占用源记忆（不调 linkConsolidated），
+    // 因此不污染既有语义结论；拿不准就如实说弱，或干脆产不出（parseConsolidationOutput 丢弃跑偏输出）
+    created += await this.appendRemAssociations(memoryUserId, candidates, vectors);
+
     if (created > 0) {
       console.log(`[OutputModule] 语义巩固完成：${memoryUserId} 新增 ${created} 条语义记忆`);
+    }
+    return created > 0 ? created : null;
+  }
+
+  // REM 跨话题联想落库：把 planRemAssociations 产出的弱关联，经一次模型蒸馏写成一句联想，
+  // 以 kind='association'（带 confidence + sourceMemoryIds）存为语义记忆。**不调 linkConsolidated**——
+  // 联想不占有源情景记忆、不改它们的分层，因而与既有语义结论的 DB-6 回滚互不干扰。
+  // 返回本次新落库的联想条数。任何一步失败都静默跳过，不阻断巩固主链。
+  async appendRemAssociations(memoryUserId, candidates, vectors) {
+    const associations = memoryConsolidation.planRemAssociations(candidates, vectors, { maxAssociations: REM_MAX_PER_RUN });
+    if (!Array.isArray(associations) || associations.length === 0) return 0;
+    let created = 0;
+    for (const association of associations) {
+      const prompt = this.buildRemPrompt(association);
+      if (!prompt) continue;
+      let raw;
+      try {
+        const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+        raw = result?.choices?.[0]?.message?.content;
+      } catch (error) {
+        console.error('[OutputModule] 跨话题联想调用模型失败:', error.message);
+        continue;
+      }
+      const insight = memoryConsolidation.parseConsolidationOutput(raw);
+      if (!insight) continue;
+      const saved = this.memoryModule.upsertSemanticMemory(memoryUserId, insight, {
+        sourceIds: association.sourceMemoryIds,
+        kind: 'association',
+        confidence: association.confidence
+      });
+      if (saved) created++;
     }
     return created;
   }
@@ -1414,6 +1453,33 @@ ${lines.join('\n')}${moodBlock}`;
 - 只输出这一句话本身，不要标题、不要编号、不要解释、不要引号，不超过 60 字
 
 互动记忆：
+${lines.join('\n')}`;
+  }
+
+  // 把「两个不同话题里各自相关的片段」喂给模型，要求产出一条跨话题的弱关联联想（一行、50 字内）。
+  // 与 buildConsolidationPrompt 的差别：素材本就只是弱相似，故明确要求「拿不准就说弱、别编造事实」，
+  // 免得模型硬把无关的事说成确定的结论——联想条本就不注入提示词，宁可产不出也不要产错。
+  buildRemPrompt(association) {
+    const samples = (association && Array.isArray(association.samples)) ? association.samples : [];
+    const lines = samples
+      .map(sample => {
+        const text = String((sample && sample.text) || '').trim();
+        if (!text) return '';
+        const topic = sample && sample.topicId ? `（话题 ${sample.topicId}）` : '';
+        return `- ${text}${topic}`;
+      })
+      .filter(Boolean);
+    if (lines.length === 0) return '';
+    const topicIds = (association && Array.isArray(association.topicIds)) ? association.topicIds : [];
+    const scope = topicIds.length === 2 ? `\n这些片段分别来自话题 ${topicIds[0]} 与话题 ${topicIds[1]}：\n` : '';
+    return `下面这些是你在几件不同的事里分别记下的片段，它们表面上不像同一件事，却隐约有些相似。请找出它们之间那条**微弱的、可能成立的关联**，写成一句你自己的联想。
+${scope}
+要求：
+- 用第一人称写你自己此刻的联想，可以提到「他」
+- 只写这一条联想本身，不要标题、不要编号、不要解释、不要引号，不超过 50 字
+- 关联本就微弱，拿不准就如实说「好像有点这种可能」，不要编造事实，也不要把它说成确定的结论
+
+互动片段：
 ${lines.join('\n')}`;
   }
 

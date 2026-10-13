@@ -893,6 +893,21 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'unpin_memory',
+      description: '把一条之前被「钉住」的长期记忆解除钉住，让它重新回到正常的遗忘曲线——以后它照常参与衰减、归档、淘汰。用户说过「这条不用一直记着了」「忘掉也行」，或你判断某件事不必再长期保留时用它。用关键词定位要解钉的那条记忆：只有一条包含这个词就当场解钉；好几条都包含就先列出候选、不擅自解，你挑准了再带上 memoryId 重新调用。只动「当前这个用户、这一段关系」里的记忆。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '定位要解钉哪条记忆的关键词，取那条记忆原话里出现的词，如人名、地点、事件、物件' },
+          memoryId: { type: 'string', description: '可选：上一次返回候选后，这里填要解钉的那条的 memoryId，直接解钉它' }
+        },
+        required: ['query']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'canvas_clear',
       description: '清空画板上的全部笔迹（包含用户自己画的与模型刚画的）。只在用户明确要求清空画板时调用。',
       parameters: {
@@ -1657,6 +1672,73 @@ class ToolRegistry {
     };
   }
 
+  // 解除钉住：与 pinMemory 对称，把某条记忆恢复成「照常参与生命周期」。
+  // 同样只认当前用户/分区；多命中先给候选，不擅自解。
+  unpinMemory(args = {}) {
+    if (!this.memory) {
+      return { success: false, error: '记忆模块没有接上（服务端未启用）' };
+    }
+    const context = this.activeContext;
+    if (!context) {
+      return { success: false, error: '当前对话没有绑定用户，解不了钉' };
+    }
+    const key = this.memory.normalizeScopeKey(context.userId, context.scope);
+
+    // 带 memoryId：直接解这一条（只认当前用户/分区里的，越界找不到就拒绝）
+    const memoryId = args.memoryId != null ? String(args.memoryId).trim() : '';
+    if (memoryId) {
+      const target = this.memory.getMemoryById(key, memoryId);
+      if (!target) {
+        return { success: false, error: '没找到这条记忆（编号不属于当前对话的记忆）' };
+      }
+      this.memory.setMemoryPinned(key, target.id, false);
+      return {
+        success: true,
+        pinned: false,
+        memoryId: String(target.id),
+        message: `已解除钉住，往后它照常参与衰减、归档、淘汰：${this.memorySnippet(target.data)}`
+      };
+    }
+
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      return { success: false, error: '缺少 query：要解钉哪条记忆，给一个能定位它的关键词' };
+    }
+    const matches = this.memory.findMemoriesByKeyword(key, query, 5);
+    if (matches.length === 0) {
+      return { success: false, error: `没有找到包含「${query}」的记忆，换个更贴近原话的关键词再试` };
+    }
+    if (matches.length > 1) {
+      return {
+        success: true,
+        pinned: false,
+        needChoice: true,
+        message: `包含「${query}」的记忆不止一条，先看清是哪条，再带上它的 memoryId 重新调用就能解钉。`,
+        candidates: matches.map((m) => ({
+          memoryId: String(m.id),
+          summary: this.memorySnippet(m.data),
+          pinned: m.pinned
+        }))
+      };
+    }
+    const only = matches[0];
+    if (!only.pinned) {
+      return {
+        success: true,
+        pinned: false,
+        memoryId: String(only.id),
+        message: `这条记忆本来就没有被钉住，无需解钉：${this.memorySnippet(only.data)}`
+      };
+    }
+    this.memory.setMemoryPinned(key, only.id, false);
+    return {
+      success: true,
+      pinned: false,
+      memoryId: String(only.id),
+      message: `已解除钉住（往后照常参与衰减、归档、淘汰）：${this.memorySnippet(only.data)}`
+    };
+  }
+
   async execute(name, args = {}) {
     this.callCount++;
     console.log(`[ToolRegistry] 执行系统工具: ${name}`);
@@ -1781,6 +1863,8 @@ class ToolRegistry {
           return this.format(this.adjustBackgroundWeight(args));
         case 'pin_memory':
           return this.format(this.pinMemory(args));
+        case 'unpin_memory':
+          return this.format(this.unpinMemory(args));
         case 'speak':
           return args.action === 'stop'
             ? this.format(this.stopSpeak())

@@ -4,7 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-    isProtected, isPinned, isDurable, clamp01, initialSalience, computeRetention,
+    DEFAULTS,
+    isProtected, isPinned, isDurable, clamp01, initialSalience, stabilityDays, computeRetention,
     applyForgetting, evictOverflow, reinforce, lifecycleStats, listTombstones
 } = require('../src/core/memoryLifecycle');
 
@@ -84,6 +85,26 @@ test('computeRetention：lastRecallAt 覆盖 timestamp 作为衰减基准', () =
     const now = Date.now();
     const m = mem(60, { lastRecallAt: now });
     assert.ok(Math.abs(computeRetention(m, now) - 1) < 1e-9);
+});
+
+test('stabilityDays：显著性/回想抬高稳定性，且 computeRetention 与 exp(-dt/S) 一致', () => {
+    const now = Date.now();
+    const plain = stabilityDays(mem(0, { salience: 0.3, recallCount: 0 }));
+    const salient = stabilityDays(mem(0, { salience: 0.8, recallCount: 0 }));
+    const recalled = stabilityDays(mem(0, { salience: 0.3, recallCount: 5 }));
+    assert.ok(salient > plain);
+    assert.ok(recalled > plain);
+    // S = S0*(1+K*salience)：默认参数下 salience=0.3 → S0*(1+K*0.3)
+    const expectPlain = DEFAULTS.s0Days * (1 + DEFAULTS.kSalience * 0.3);
+    assert.ok(Math.abs(plain - expectPlain) < 1e-9);
+    // 保留度可由 S 反推：retention(dt) = exp(-dt/S)
+    const m = mem(10, { salience: 0.8, recallCount: 2 });
+    const dt = 10;
+    const s = stabilityDays(m);
+    assert.ok(Math.abs(computeRetention(m, now) - Math.exp(-dt / s)) < 1e-9);
+    // 参数可覆盖：s0Days 放大，稳定性线性跟随
+    const expectS0x2 = 14 * (1 + DEFAULTS.kSalience * 0.3);
+    assert.ok(Math.abs(stabilityDays(mem(0, { salience: 0.3 }), { s0Days: 14 }) - expectS0x2) < 1e-9);
 });
 
 test('applyForgetting：淡出转归档、彻底忘且从未召回才删除、系统条目不动', () => {

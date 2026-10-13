@@ -11,7 +11,7 @@
 const DEFAULTS = {
   evictLimit: 1000,          // 单个 store 的记忆条数上限，超出按 retention 从低到高淘汰
   s0Days: 7,                 // 基础记忆稳定性（天）
-  kSalience: 2,              // salience 对稳定性的线性放大系数
+  kSalience: 3,              // salience 对稳定性的线性放大系数（标定：K=2 时高光/琐事半衰期比值仅 1.44，K=3 达 1.6，达标）
   recallDurabilityCap: 10,   // 回想次数对稳定性的封顶（超过不再增益）
   archiveRetention: 0.3,     // retention 低于此值 → 转 tier='archived'（移出默认召回池，不删除）
   pruneRetention: 0.05,      // retention 低于此值且从未被召回 → 真正删除
@@ -71,17 +71,22 @@ function initialSalience(value, extra = {}) {
   return clamp01(v < 0 ? Math.max(base, DEFAULTS.negativeSalienceFloor) : base);
 }
 
-// 记忆稳定性 S（天）与当前保留度 retention ∈ (0,1]
-function computeRetention(memory, now = Date.now(), opts = {}) {
+// 记忆稳定性 S（天）：越大越难忘，半衰期 = S·ln2。
+// computeRetention 与离线标定脚本都基于这个量，避免遗忘公式在两处各写一份而漂移。
+function stabilityDays(memory, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
-  const last = Number(memory && memory.lastRecallAt) || Number(memory && memory.timestamp) || now;
-  const dtDays = Math.max(0, (now - last) / 86400000);
   const salience = clamp01(memory && memory.salience != null ? memory.salience : initialSalience(memory && memory.value));
   const recallCount = Math.max(0, Number(memory && memory.recallCount) || 0);
   // 回想贡献有界：cap 之外不再增益（H2）
   const recallLever = 1 + Math.log1p(Math.min(recallCount, cfg.recallDurabilityCap));
-  const S = Math.max(0.1, cfg.s0Days * (1 + cfg.kSalience * salience) * recallLever);
-  return Math.exp(-dtDays / S);
+  return Math.max(0.1, cfg.s0Days * (1 + cfg.kSalience * salience) * recallLever);
+}
+
+// 当前保留度 retention ∈ (0,1]：retention(t) = exp(-dt / S)
+function computeRetention(memory, now = Date.now(), opts = {}) {
+  const last = Number(memory && memory.lastRecallAt) || Number(memory && memory.timestamp) || now;
+  const dtDays = Math.max(0, (now - last) / 86400000);
+  return Math.exp(-dtDays / stabilityDays(memory, opts));
 }
 
 // 遗忘扫描：把已经想不起来的条目转 archived、把彻底忘掉的删除、把被重新想起的唤醒。
@@ -251,6 +256,7 @@ module.exports = {
   isDurable,
   clamp01,
   initialSalience,
+  stabilityDays,
   computeRetention,
   applyForgetting,
   evictOverflow,

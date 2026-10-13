@@ -378,6 +378,102 @@ function planDedupMerge(memories, vectors, opts = {}) {
   return groups.slice(0, Math.max(0, cfg.maxGroups));
 }
 
+// 🧠 巩固期跨话题联想（方向一③ REM，dry-run 优先）：巩固时不止「同一话题内整理」，
+// 还跨不同话题找**弱关联**——相似度落在 [minSimilarity, maxSimilarity) 的才叫弱关联：
+// 太像的（≥maxSimilarity）其实就是「同一件事」，交给巩固/去重；太不像的视为无关，不联想。
+// 与 planDedupMerge 同款契约：**只产出计划、不改任何记忆对象**；每条联想带
+// sourceMemoryIds（可溯源/回滚，沿用 DB-6 思路）与 confidence（给上层写联想结论时排序/设阈用）。
+// 已灰度接入运行时（output.js runSemanticConsolidation → appendRemAssociations）：落库为
+// kind='association' 的联想条，不注入提示词、不占用源记忆，单次最多 1 条，确保不污染既有结论。
+const REM_DEFAULTS = {
+  minSimilarity: 0.35,   // 低于此值的跨话题对视为无关，不联想（字面 Dice 尺度）
+  maxSimilarity: 0.80,   // 达到此值的视为「同一件事」，不是弱关联，交给巩固/去重
+  maxAssociations: 4,    // 单次最多产出几条联想
+  maxSamples: 4          // 每条联想最多附几个样本（报告体积控制）
+};
+
+// 话题对键：两个话题号排序后拼接，保证 (A,B) 与 (B,A) 归到同一键、output 顺序可复现
+function topicPairKey(a, b) {
+  const x = String(a);
+  const y = String(b);
+  return x <= y ? `${x}\u0000${y}` : `${y}\u0000${x}`;
+}
+
+// 生成跨话题联想计划（dry-run 核心）。
+//   memories 应为「同一用户同一分区」的记忆数组；vectors 为对齐的可选向量数组。
+//   返回按（confidence → pairCount）降序排的联想组；不改动入参任何对象。
+function planRemAssociations(memories, vectors, opts = {}) {
+  const cfg = { ...REM_DEFAULTS, ...opts };
+  const list = Array.isArray(memories) ? memories : [];
+  const vectorMap = new Map();
+  list.forEach((memory, index) => {
+    const vector = vectors && vectors[index];
+    if (Array.isArray(vector) && vector.length > 0) vectorMap.set(memory, vector);
+  });
+
+  // 只取「有话题号的可巩固情景记忆」：无话题号无法定义跨话题；已巩固/系统条目/过短也不入
+  const pool = list.filter(memory => memory && isConsolidationCandidate(memory)
+    && String(memory.topicId || '').trim() !== '');
+
+  // 逐对找「跨话题且落在弱关联带」的记忆对，按话题对聚合
+  const pairsByTopic = new Map(); // 话题对键 -> { a, b, pairs: [{ x, y, sim }] }
+  for (let i = 0; i < pool.length; i++) {
+    for (let j = i + 1; j < pool.length; j++) {
+      const x = pool[i];
+      const y = pool[j];
+      const tx = String(x.topicId);
+      const ty = String(y.topicId);
+      if (tx === ty) continue;                                  // 同话题不算跨话题联想
+      if (ownerKeyOf(x, cfg) !== ownerKeyOf(y, cfg)) continue;  // 契约断言：跨归属绝不联想
+      const sim = dedupSimilarity(x, y, vectorMap);             // 有向量走余弦，否则字面 Dice
+      if (sim < cfg.minSimilarity || sim >= cfg.maxSimilarity) continue;
+      const key = topicPairKey(tx, ty);
+      if (!pairsByTopic.has(key)) {
+        pairsByTopic.set(key, { a: tx <= ty ? tx : ty, b: tx <= ty ? ty : tx, pairs: [] });
+      }
+      pairsByTopic.get(key).pairs.push({ x, y, sim });
+    }
+  }
+
+  const span = Math.max(1e-9, cfg.maxSimilarity - cfg.minSimilarity);
+  const associations = [];
+  for (const [groupKey, entry] of pairsByTopic) {
+    const sims = entry.pairs.map(pair => pair.sim);
+    const maxSimilarity = Math.max(...sims);
+    const avgSimilarity = sims.reduce((sum, value) => sum + value, 0) / sims.length;
+    // 参与联想的去重记忆集合（两个话题各自的成员，按出现序）
+    const involved = [];
+    const seen = new Set();
+    for (const { x, y } of entry.pairs) {
+      for (const memory of [x, y]) {
+        const id = String(memory.id);
+        if (!seen.has(id)) {
+          seen.add(id);
+          involved.push(memory);
+        }
+      }
+    }
+    associations.push({
+      groupKey,
+      topicIds: [entry.a, entry.b],
+      sourceMemoryIds: involved.map(memory => String(memory.id)), // 据此反查/回滚
+      pairCount: entry.pairs.length,
+      maxSimilarity: Number(maxSimilarity.toFixed(4)),
+      avgSimilarity: Number(avgSimilarity.toFixed(4)),
+      // 置信度：在弱关联带里的相对位置（越靠近「同一件事」越有把握）
+      confidence: Number(memoryLifecycle.clamp01((maxSimilarity - cfg.minSimilarity) / span).toFixed(4)),
+      samples: involved.slice(0, Math.max(0, cfg.maxSamples)).map(memory => ({
+        id: String(memory.id),
+        topicId: String(memory.topicId),
+        text: dedupSnippet(textOf(memory))
+      }))
+    });
+  }
+
+  associations.sort((p, q) => (q.confidence - p.confidence) || (q.pairCount - p.pairCount));
+  return associations.slice(0, Math.max(0, cfg.maxAssociations));
+}
+
 // 🧠 巩固透明（DB-6）：从一组记忆中反查「被巩固进 semanticId 的全部源情景记忆」。
 // 复用 linkConsolidated 写下的 consolidatedInto 溯源字段，不新增审计结构；id 一律按字符串比对
 function findConsolidatedSources(memories, semanticId) {
@@ -437,6 +533,8 @@ module.exports = {
   polarityOf,
   isEligibleForMaintenance,
   planDedupMerge,
+  REM_DEFAULTS,
+  planRemAssociations,
   findConsolidatedSources,
   restoreConsolidatedSource,
   parseConsolidationOutput

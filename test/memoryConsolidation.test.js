@@ -18,6 +18,8 @@ const {
     clusterByText,
     clusterCandidates,
     pickClusters,
+    REM_DEFAULTS,
+    planRemAssociations,
     findConsolidatedSources,
     restoreConsolidatedSource,
     parseConsolidationOutput
@@ -224,4 +226,94 @@ test('restoreConsolidatedSource：非源条目原样返回 false', () => {
     assert.equal(plain.tier, 'episodic');
     assert.equal(restoreConsolidatedSource(null), false);
     assert.equal(restoreConsolidatedSource('not-a-memory'), false);
+});
+
+test('REM_DEFAULTS：暴露弱关联带参数且 maxSimilarity > minSimilarity', () => {
+    assert.equal(typeof REM_DEFAULTS.minSimilarity, 'number');
+    assert.equal(typeof REM_DEFAULTS.maxSimilarity, 'number');
+    assert.ok(REM_DEFAULTS.maxSimilarity > REM_DEFAULTS.minSimilarity);
+    assert.ok(REM_DEFAULTS.maxAssociations >= 1);
+});
+
+test('planRemAssociations：按弱关联带出跨话题联想，confidence 降序且 maxAssociations 截断', () => {
+    // 6 维向量，每两维归属一个话题对，块间正交：只有块内的对才落在弱关联带
+    const head = block => { const a = [0, 0, 0, 0, 0, 0]; a[block] = 1; return a; };
+    const t = (block, cos) => { const a = [0, 0, 0, 0, 0, 0]; a[block] = cos; a[block + 1] = Math.sqrt(1 - cos * cos); return a; };
+
+    const a1 = m('第一话题的记忆甲', { id: 'a1', topicId: 'T1' });
+    const a2 = m('第二话题的记忆乙', { id: 'a2', topicId: 'T2' });
+    const b1 = m('第三话题的记忆丙', { id: 'b1', topicId: 'T3' });
+    const b2 = m('第四话题的记忆丁', { id: 'b2', topicId: 'T4' });
+    const c1 = m('第五话题的记忆戊', { id: 'c1', topicId: 'T5' });
+    const c2 = m('第六话题的记忆己', { id: 'c2', topicId: 'T6' });
+
+    const memories = [a1, a2, b1, b2, c1, c2];
+    const vectors = [head(0), t(0, 0.75), head(2), t(2, 0.6), head(4), t(4, 0.4)];
+
+    const out = planRemAssociations(memories, vectors);
+    assert.equal(out.length, 3);
+    assert.deepEqual(out.map(o => o.topicIds), [['T1', 'T2'], ['T3', 'T4'], ['T5', 'T6']]);
+    assert.deepEqual(out[0].sourceMemoryIds, ['a1', 'a2']);
+    assert.ok(Math.abs(out[0].confidence - (0.75 - 0.35) / 0.45) < 1e-3);
+    assert.ok(Math.abs(out[1].confidence - (0.6 - 0.35) / 0.45) < 1e-3);
+    assert.ok(Math.abs(out[2].confidence - (0.4 - 0.35) / 0.45) < 1e-3);
+    assert.equal(out[0].pairCount, 1);
+    assert.ok(Math.abs(out[0].maxSimilarity - 0.75) < 1e-3);
+    assert.equal(out[0].samples[0].topicId, 'T1');
+
+    // 截断：只保留 confidence 最高的两条
+    const top2 = planRemAssociations(memories, vectors, { maxAssociations: 2 });
+    assert.equal(top2.length, 2);
+    assert.deepEqual(top2.map(o => o.topicIds), [['T1', 'T2'], ['T3', 'T4']]);
+});
+
+test('planRemAssociations：无向量时退化为字面 Dice（落在带内才联想）', () => {
+    const x = m('今天在公园散步看见很多花', { id: 'x', topicId: 'TX' });
+    const y = m('昨天在公园散步看到了花', { id: 'y', topicId: 'TY' });
+    const out = planRemAssociations([x, y]);
+    assert.equal(out.length, 1);
+    assert.deepEqual(out[0].topicIds, ['TX', 'TY']);
+    assert.ok(out[0].maxSimilarity > REM_DEFAULTS.minSimilarity);
+    assert.ok(out[0].maxSimilarity < REM_DEFAULTS.maxSimilarity);
+});
+
+test('planRemAssociations：太像 / 同话题 / 缺话题号 / 跨归属 / 不可巩固 均不联想', () => {
+    // 太像（≥maxSimilarity）：同一件事，交给巩固，不算弱关联
+    const tooAlike = [m('完全一样的一段话', { id: 'p', topicId: 'T1' }), m('完全一样的一段话', { id: 'q', topicId: 'T2' })];
+    assert.deepEqual(planRemAssociations(tooAlike), []);
+
+    // 同话题
+    const sameTopic = [m('今天在公园散步看见很多花', { id: 'p', topicId: 'T1' }), m('昨天在公园散步看到了花', { id: 'q', topicId: 'T1' })];
+    assert.deepEqual(planRemAssociations(sameTopic), []);
+
+    // 缺 topicId
+    const noTopic = [m('今天在公园散步看见很多花', { id: 'p' }), m('昨天在公园散步看到了花', { id: 'q' })];
+    assert.deepEqual(planRemAssociations(noTopic), []);
+
+    // 跨归属（不同 userId）绝不联想
+    const crossOwner = [
+        m('今天在公园散步看见很多花', { id: 'p', topicId: 'T1', userId: 'u1' }),
+        m('昨天在公园散步看到了花', { id: 'q', topicId: 'T2', userId: 'u2' })
+    ];
+    assert.deepEqual(planRemAssociations(crossOwner), []);
+
+    // 不可巩固（已巩固）不入池
+    const notCandidate = [
+        m('今天在公园散步看见很多花', { id: 'p', topicId: 'T1', consolidatedInto: 'S1' }),
+        m('昨天在公园散步看到了花', { id: 'q', topicId: 'T2' })
+    ];
+    assert.deepEqual(planRemAssociations(notCandidate), []);
+});
+
+test('planRemAssociations：不改动入参记忆对象，且空输入安全', () => {
+    const x = m('今天在公园散步看见很多花', { id: 'x', topicId: 'TX' });
+    const y = m('昨天在公园散步看到了花', { id: 'y', topicId: 'TY' });
+    const before = { ...x };
+    planRemAssociations([x, y]);
+    assert.deepEqual(x, before);
+    assert.deepEqual(y.topicId, 'TY');
+
+    assert.deepEqual(planRemAssociations([], []), []);
+    assert.deepEqual(planRemAssociations(null), []);
+    assert.deepEqual(planRemAssociations([m('只有一条够长的情景记忆', { id: 's', topicId: 'T1' })]), []);
 });

@@ -138,3 +138,82 @@ test('pin_memory：已注册进工具清单且 query 必填；execute 能分发�
     assert.equal(parsed.pinned, true);
     assert.equal(mem.getMemoryById('u1', 'a').pinned, true);
 });
+
+test('unpinMemory：关键词唯一命中就当场解钉并回可转述确认语', () => {
+    const mem = makeMemory({
+        'u1__role': storeOf([{ id: 'a', data: '用户喜欢喝黑咖啡', timestamp: 100, pinned: true }])
+    });
+    const res = makeRegistry(mem).unpinMemory({ query: '黑咖啡' });
+    assert.equal(res.success, true);
+    assert.equal(res.pinned, false);
+    assert.equal(res.memoryId, 'a');
+    assert.match(res.message, /黑咖啡/);
+    assert.equal(mem.getMemoryById('u1', 'a').pinned, false);   // 真的落了动作
+});
+
+test('unpinMemory：本来就没钉住 → 明确告知，不误报成功解钉', () => {
+    const mem = makeMemory({
+        'u1__role': storeOf([{ id: 'a', data: '用户喜欢喝黑咖啡', timestamp: 100, pinned: false }])
+    });
+    const res = makeRegistry(mem).unpinMemory({ query: '黑咖啡' });
+    assert.equal(res.success, true);
+    assert.equal(res.pinned, false);
+    assert.match(res.message, /本来就没有被钉住/);
+});
+
+test('unpinMemory：多条命中不擅自解，只回候选；带 memoryId 直接解指定那条；越界被拒', () => {
+    const mem = makeMemory({
+        'u1__role': storeOf([
+            { id: 'a', data: '用户喜欢喝黑咖啡', timestamp: 100, pinned: true },
+            { id: 'b', data: '用户说咖啡要少糖', timestamp: 200, pinned: true }
+        ]),
+        'u2__role': storeOf([{ id: 'x', data: '别人的记忆', timestamp: 1, pinned: true }])
+    });
+    const reg = makeRegistry(mem);   // 当前用户 u1
+    const multi = reg.unpinMemory({ query: '咖啡' });
+    assert.equal(multi.needChoice, true);
+    assert.equal(multi.candidates.length, 2);
+    // 没有任何一条被真正解钉
+    assert.equal(mem.getMemoryById('u1', 'a').pinned, true);
+    assert.equal(mem.getMemoryById('u1', 'b').pinned, true);
+
+    const ok = reg.unpinMemory({ query: '黑咖啡', memoryId: 'a' });
+    assert.equal(ok.pinned, false);
+    assert.equal(mem.getMemoryById('u1', 'a').pinned, false);
+    // 拿别人分区里的 id 来解 → 只认当前用户/分区，找不到即拒绝
+    const bad = reg.unpinMemory({ query: '记忆', memoryId: 'x' });
+    assert.equal(bad.success, false);
+    assert.equal(mem.getMemoryById('u2', 'x').pinned, true);
+});
+
+test('unpinMemory：找不到 / 缺参 / 未注入 / 无上下文 一律失败', () => {
+    const mem = makeMemory({ 'u1__role': storeOf([]) });
+    const reg = makeRegistry(mem);
+    assert.equal(reg.unpinMemory({ query: '不存在' }).success, false);
+    assert.equal(reg.unpinMemory({}).success, false);
+
+    const noMem = makeRegistry(null);
+    assert.equal(noMem.unpinMemory({ query: 'x' }).success, false);
+
+    const noCtx = Object.create(ToolRegistry.prototype);
+    noCtx.memory = mem;
+    noCtx.activeContext = null;
+    assert.equal(noCtx.unpinMemory({ query: 'x' }).success, false);
+});
+
+test('unpin_memory：已注册进工具清单且 query 必填；execute 能分发到 unpinMemory', async () => {
+    const def = TOOL_DEFINITIONS.find((item) => item.function.name === 'unpin_memory');
+    assert.ok(def);
+    assert.deepEqual(def.function.parameters.required, ['query']);
+
+    const mem = makeMemory({
+        'u1__role': storeOf([{ id: 'a', data: '唯一的黑咖啡记忆', timestamp: 1, pinned: true }])
+    });
+    const reg = makeRegistry(mem);
+    reg.enabled = true;
+    const out = await reg.execute('unpin_memory', { query: '黑咖啡' });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.success, true);
+    assert.equal(parsed.pinned, false);
+    assert.equal(mem.getMemoryById('u1', 'a').pinned, false);
+});
