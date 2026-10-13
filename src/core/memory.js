@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const OptimizedStorage = require('../storage/optimizedStorage');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
+const { cleanTempFiles, quarantineCorruptFiles } = require('../storage/storeGuard');
 const MemoryVectorStore = require('../learning/memoryVectorStore');
 // 🧠 类脑记忆生命周期（遗忘/强化/归档/淘汰）纯逻辑，见《类脑记忆生命周期设计方案（v2）》
 const memoryLifecycle = require('./memoryLifecycle');
@@ -76,7 +77,11 @@ class MemoryModule {
     this.selfModelDir = path.join(this.storagePath, 'self_model');
 
     this.ensureStorageDir();
-    
+
+    // 启动自检：清掉上次崩溃可能残留的原子写临时文件，并把解析不动的记忆文件
+    // 改名隔离，避免一条坏文件让整库加载失败（DB-5）
+    this.guardUserMemoryStore();
+
     this.loadAllUserMemories();
 
     // 🧠 提取强化会产生写入，但召回在正式回复主链路上——不能每次召回都同步写盘。
@@ -100,6 +105,23 @@ class MemoryModule {
 
     if (!fs.existsSync(this.selfModelDir)) {
       fs.mkdirSync(this.selfModelDir, { recursive: true });
+    }
+  }
+
+  // 记忆库启动自检：清残留临时文件 + 隔离坏文件。失败只告警，不阻断启动
+  guardUserMemoryStore() {
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+    try {
+      const removed = cleanTempFiles(userMemDir);
+      if (removed.length > 0) {
+        console.warn(`[Memory] 清理了 ${removed.length} 个残留临时文件`);
+      }
+      const report = quarantineCorruptFiles(userMemDir);
+      report.quarantined.forEach(({ file, to, error }) => {
+        console.warn(`[Memory] 记忆文件损坏已隔离: ${file}${to ? ` → ${to}` : ''}（${error}）`);
+      });
+    } catch (error) {
+      console.warn('[Memory] 记忆库启动自检失败（忽略，继续加载）:', error.message);
     }
   }
   
@@ -285,45 +307,6 @@ class MemoryModule {
           this.loadUserMemories(userId);
         }
       });
-    }
-    
-    const oldMemoriesFile = path.join(this.storagePath, 'memories.json');
-    if (fs.existsSync(oldMemoriesFile)) {
-      try {
-        const data = JSON.parse(fs.readFileSync(oldMemoriesFile, 'utf8'));
-        const key = this.normalizeScopeKey('default');
-        this.userMemories[key] = {
-          memories: data.memories || [],
-          relationshipScore: data.relationshipScore || 0,
-          emotionHistory: [],
-          summaryMemory: data.summaryMemory || [],
-          tombstones: data.tombstones || [],
-          lastSummaryTime: data.lastSummaryTime || Date.now(),
-          eventsSinceLastSummary: data.eventsSinceLastSummary || 0,
-          address: this.normalizeAddress(data.address),
-          initialized: true
-        };
-        console.log(`[Memory] 迁移了旧格式的 ${this.userMemories[key].memories.length} 条记忆`);
-      } catch (error) {
-        console.error('[Memory] 迁移旧记忆失败:', error);
-      }
-    }
-  }
-  
-  // 加载记忆从文件
-  loadMemories() {
-    try {
-      if (fs.existsSync(this.memoriesFile)) {
-        const data = JSON.parse(fs.readFileSync(this.memoriesFile, 'utf8'));
-        this.memories = data.memories || [];
-        this.relationshipScore = data.relationshipScore || 0;
-        this.summaryMemory = data.summaryMemory || [];
-        this.lastSummaryTime = data.lastSummaryTime || Date.now();
-        this.eventsSinceLastSummary = data.eventsSinceLastSummary || 0;
-        console.log(`加载了${this.memories.length}条记忆`);
-      }
-    } catch (error) {
-      console.error('加载记忆失败:', error);
     }
   }
 
@@ -564,6 +547,112 @@ class MemoryModule {
     const removed = before !== userStore.memories.length;
     if (restored > 0 || removed) this.saveUserMemories(key);
     return { restored, removed };
+  }
+
+  // 🧠 巩固期去重合并（方向一②）：按 planDedupMerge 产出的组，把「归一化正文完全相同」的情景记忆
+  // 合并成一条。保留条聚合权重（recallCount 求和 / salience 不降 / lastRecallAt 取最新），被并入条
+  // 转 archived 退出召回池并留溯源——与语义巩固同款「可回滚」。pinned / 系统 / 已归档条目本就不在
+  // 组内，绝不被触碰。只改涉及到的记忆，有变化才落盘。
+  applyDedupMerge(userId = 'default', groups = []) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const list = Array.isArray(groups) ? groups : [];
+    if (list.length === 0) return { groups: 0, merged: 0 };
+
+    const byId = new Map();
+    for (const memory of userStore.memories) {
+      if (memory && memory.id != null) byId.set(String(memory.id), memory);
+    }
+
+    let doneGroups = 0;
+    let mergedCount = 0;
+    for (const group of list) {
+      const keep = byId.get(String(group && group.keepId));
+      if (!keep) continue;
+      const merged = (Array.isArray(group.mergeIds) ? group.mergeIds : [])
+        .map(id => byId.get(String(id)))
+        .filter(memory => memory && memory !== keep);
+      if (merged.length === 0) continue;
+
+      const baseRecall = Number(keep.recallCount) || 0;
+      const addedRecall = merged.reduce((sum, memory) => sum + (Number(memory.recallCount) || 0), 0);
+      const baseSalience = memoryConsolidation.salienceOf(keep);
+      const topSalience = merged.reduce(
+        (max, memory) => Math.max(max, memoryConsolidation.salienceOf(memory)),
+        baseSalience
+      );
+      const topRecallAt = merged.reduce(
+        (max, memory) => Math.max(max, Number(memory.lastRecallAt) || 0),
+        Number(keep.lastRecallAt) || 0
+      );
+
+      // 回滚快照：只记第一次合并前的自身显著性；recallCount 汇总量按次累加，回滚时一并扣回
+      if (keep.mergedSalienceBefore == null) keep.mergedSalienceBefore = baseSalience;
+      keep.recallCount = baseRecall + addedRecall;
+      keep.mergedRecallCount = (Number(keep.mergedRecallCount) || 0) + addedRecall;
+      keep.salience = memoryLifecycle.clamp01(topSalience);
+      keep.lastRecallAt = topRecallAt;
+      keep.mergedIds = Array.from(new Set([
+        ...(Array.isArray(keep.mergedIds) ? keep.mergedIds : []),
+        ...merged.map(memory => String(memory.id))
+      ]));
+
+      // 被并入条：留溯源、转归档、salience 减半（与 linkConsolidated 同款：退出召回池但可回滚）
+      for (const memory of merged) {
+        memory.mergedInto = String(keep.id);
+        memory.tier = 'archived';
+        memory.salience = memoryLifecycle.clamp01(memoryConsolidation.salienceOf(memory) * 0.5);
+      }
+
+      doneGroups++;
+      mergedCount += merged.length;
+    }
+
+    if (doneGroups > 0) this.saveUserMemories(key);
+    return { groups: doneGroups, merged: mergedCount };
+  }
+
+  // 🧠 去重合并回滚（DB-6 同款透明）：把 mergedInto 指向 keepId 的条目复原（清溯源 / 回 episodic /
+  // salience ×2），并把保留条被聚合进来的权重扣回（recallCount 减掉汇总量、salience 还原到合并前）。
+  // 返回 { restored, kept }；非目标回滚无副作用。
+  rollbackDedupMerge(userId = 'default', keepId) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const id = String(keepId);
+    const keep = userStore.memories.find(memory => memory && String(memory.id) === id) || null;
+
+    let restored = 0;
+    for (const memory of userStore.memories) {
+      if (!memory || memory.mergedInto == null || String(memory.mergedInto) !== id) continue;
+      memory.mergedInto = null;
+      memory.tier = 'episodic';
+      const base = memory.salience != null
+        ? memoryLifecycle.clamp01(memory.salience)
+        : memoryLifecycle.initialSalience(memory.value);
+      memory.salience = memoryLifecycle.clamp01(base * 2);
+      restored++;
+    }
+
+    let keepTouched = false;
+    if (keep) {
+      if (keep.mergedRecallCount != null) {
+        keep.recallCount = Math.max(0, (Number(keep.recallCount) || 0) - (Number(keep.mergedRecallCount) || 0));
+        keep.mergedRecallCount = null;
+        keepTouched = true;
+      }
+      if (keep.mergedSalienceBefore != null) {
+        keep.salience = memoryLifecycle.clamp01(keep.mergedSalienceBefore);
+        keep.mergedSalienceBefore = null;
+        keepTouched = true;
+      }
+      if (Array.isArray(keep.mergedIds) && keep.mergedIds.length > 0) {
+        keep.mergedIds = [];
+        keepTouched = true;
+      }
+    }
+
+    if (restored > 0 || keepTouched) this.saveUserMemories(key);
+    return { restored, kept: !!keep };
   }
 
   // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本
@@ -1343,6 +1432,31 @@ class MemoryModule {
     memory.pinned = !!pinned;
     this.saveUserMemories(key);
     return true;
+  }
+
+  // 按 id 只读取一条记忆的轻量视图（pin_memory 回确认语用）；找不到返回 null
+  getMemoryById(userId = 'default', memoryId) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const memory = userStore.memories.find((m) => m && String(m.id) === String(memoryId));
+    if (!memory) return null;
+    return { id: memory.id, data: memory.data, timestamp: memory.timestamp, pinned: !!memory.pinned };
+  }
+
+  // 按关键词字面匹配查记忆（pin_memory 工具定位用）：返回带 id 的候选，按时间倒序。
+  // 排除系统摘要（正文以【开头，不是「用户的经历」，不该被当记忆钉住）
+  findMemoriesByKeyword(userId = 'default', query = '', limit = 5) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const keyword = typeof query === 'string' ? query.trim() : '';
+    if (!keyword) return [];
+    const max = Math.max(1, Math.min(20, Number(limit) || 5));
+    return userStore.memories
+      .filter((m) => m && typeof m.data === 'string' && m.data.trim().length > 0
+        && !m.data.startsWith('【') && m.data.includes(keyword))
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, max)
+      .map((m) => ({ id: m.id, data: m.data, timestamp: m.timestamp, pinned: !!m.pinned }));
   }
 
   close() {

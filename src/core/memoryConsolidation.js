@@ -209,6 +209,175 @@ function pickClusters(clusters, opts = {}) {
   return eligible.slice(0, Math.max(0, cfg.maxClustersPerRun)).map(entry => entry.items);
 }
 
+// 🧠 巩固期去重合并（方向一②，dry-run 优先）：把「正文归一化后完全相同的情景记忆」归为可合并组。
+// 本组函数**只产出合并计划、不改任何记忆对象本身**——dry-run 阶段只读不写，正式落库由上层
+// 按计划执行（保留 sourceMemoryIds 可回滚，沿用 DB-6 溯源机制）。
+//
+// 起步形态（经 4 设定人格 + 编程沙箱两轮评审确定）：groupBy='contentHash' + similarity='exact'
+// ——只合「归一化正文完全相等」的条目：零阈值、二值可判定；阈值型模糊合并暂时挂起。
+const DEDUP_DEFAULTS = {
+  groupBy: 'contentHash',    // 'contentHash'：按归一化正文分桶（起步形态）；'topicId'：旧的话题号分桶
+  similarity: 'exact',       // 'exact'：归一化正文完全相等才算重复；'fuzzy'：阈值型模糊相似
+  storeKey: '',              // 归属键（ownerId/scope，通常传存档名）；进分桶键，跨归属绝不合并
+  polarityGuard: true,       // 情绪极性硬门槛：正/负/中性分别归桶，极性相反的记忆不合
+  minGroupSize: 2,           // 至少两条相同才成组（单条无需合并）
+  maxGroups: 10,             // 单次最多产出多少组，控制上层开销
+  vectorSimThreshold: 0.92,  // 仅 similarity='fuzzy' 用：向量余弦阈值
+  lexicalSimThreshold: 0.68  // 仅 similarity='fuzzy' 用：字面 bigram Dice 阈值
+};
+
+// 归一化正文：去空白与标点、转小写。这是判定「完全重复」的唯一口径，写死以保证可复现
+function normalizeForDedup(text) {
+  return String(text || '')
+    .replace(/[\s\p{P}，。！？、~…“”‘’（）()【】《》,.!?;:'"…·-]/gu, '')
+    .toLowerCase();
+}
+
+// 情绪极性：pos / neg / neu。极性相反的记忆不合并，保住「看着一样、情绪相反」的差别
+function polarityOf(memory) {
+  const value = Number(memory && memory.value);
+  if (!Number.isFinite(value) || value === 0) return 'neu';
+  return value > 0 ? 'pos' : 'neg';
+}
+
+// 归属键：优先用显式传入的 storeKey；否则退回记忆自带的 userId/ownerId。
+// 空串也合法（单档内调用），但绝不允许两个不同归属落进同一分桶键
+function ownerKeyOf(memory, cfg) {
+  if (cfg.storeKey) return String(cfg.storeKey);
+  return String((memory && (memory.userId || memory.ownerId)) || '');
+}
+
+// 记忆摘要（报告用）：压掉空白并截断，别把整条原话打进日志
+function dedupSnippet(text, max = 40) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+// 是否可参与维护（= 去重合并）：episodic、未巩固、非系统条目、内容够实，且未被钉住。
+// 把 pinned / semantic / archived / 系统条目 / 已巩固 五处豁免**收敛到这一个谓词**，避免散落各处漏判
+function isEligibleForMaintenance(memory) {
+  if (!isConsolidationCandidate(memory)) return false; // 已排除 semantic/archived/【/已巩固/过短
+  if (memory.pinned) return false;                     // 用户明确要留的，绝不静默合并掉
+  return true;
+}
+
+// 两条记忆的相似度：都有向量走余弦，否则退回字面 Dice（与聚类同款度量）
+function dedupSimilarity(a, b, vectorMap) {
+  const va = vectorMap.get(a);
+  const vb = vectorMap.get(b);
+  if (va && vb) return cosineSimilarity(va, vb);
+  return diceSimilarity(bigrams(textOf(a)), bigrams(textOf(b)));
+}
+
+// 组内平均相似度：两两算再平均，给报告一个「这组到底多像」的量化指标
+function groupAvgSimilarity(group, vectorMap) {
+  const items = Array.isArray(group) ? group : [];
+  if (items.length < 2) return 0;
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      sum += dedupSimilarity(items[i], items[j], vectorMap);
+      count++;
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+// 组内「保留哪一条」：显著性最高 → 更近（新近表述更完整）→ id 最小（写死，保证回滚可复现）
+function pickKeep(group) {
+  return group.reduce((best, memory) => {
+    if (!best) return memory;
+    const diff = salienceOf(memory) - salienceOf(best);
+    if (diff > 0) return memory;
+    if (diff < 0) return best;
+    const tDiff = (Number(memory.timestamp) || 0) - (Number(best.timestamp) || 0);
+    if (tDiff > 0) return memory;
+    if (tDiff < 0) return best;
+    return String(memory.id) < String(best.id) ? memory : best;
+  }, null);
+}
+
+// 分桶键：storeKey::(极性)::(归一化正文 | 话题号)。跨归属 / 跨极性 / 正文不等 → 不同桶
+function dedupBucketKey(memory, cfg) {
+  const parts = [ownerKeyOf(memory, cfg)];
+  if (cfg.polarityGuard) parts.push(polarityOf(memory));
+  parts.push(cfg.groupBy === 'topicId' ? String(memory.topicId || '') : normalizeForDedup(textOf(memory)));
+  return parts.join('\u0000');
+}
+
+// 契约断言：一组内必须同归属（宁可不合，不可跨归属错合）
+function sameOwner(items, cfg) {
+  const first = ownerKeyOf(items[0], cfg);
+  return items.every(memory => ownerKeyOf(memory, cfg) === first);
+}
+
+// 合并后的权重：recallCount 求和；salience 取不降（不低于来源最大值，绝不因合并而降权）
+function aggregateWeight(items) {
+  const recallCount = items.reduce((sum, memory) => sum + (Number(memory.recallCount) || 0), 0);
+  const salience = items.reduce((max, memory) => Math.max(max, salienceOf(memory)), 0);
+  return { recallCount, salience: Number(salience.toFixed(4)) };
+}
+
+// 构造一个合并计划组（只描述「保留谁、并入谁」，不改任何对象本身）
+function buildDedupGroup(groupKey, cluster, vectorMap, cfg) {
+  const keep = pickKeep(cluster);
+  return {
+    groupKey,
+    storeKey: ownerKeyOf(cluster[0], cfg),
+    topicId: cluster[0].topicId != null ? String(cluster[0].topicId) : '',
+    keepId: String(keep.id),
+    ids: cluster.map(memory => String(memory.id)),
+    mergeIds: cluster.filter(memory => memory !== keep).map(memory => String(memory.id)),
+    sourceMemoryIds: cluster.map(memory => String(memory.id)), // 合并后据此反查/回滚
+    size: cluster.length,
+    avgSimilarity: cfg.similarity === 'exact' ? 1 : Number(groupAvgSimilarity(cluster, vectorMap).toFixed(4)),
+    mergedWeight: aggregateWeight(cluster),
+    samples: cluster.map(memory => ({ id: String(memory.id), text: dedupSnippet(textOf(memory)) }))
+  };
+}
+
+// 生成去重合并计划（dry-run 核心）。
+//   memories 应为「同一用户同一分区」的记忆数组；vectors 为对齐的可选向量数组（仅 fuzzy 用）。
+//   返回按（组大小 → 平均相似度）降序排的合并组；不改动入参任何对象。
+//   exact 形态下分桶键已含归一化正文，**同桶即视为完全重复**，无需再算相似度
+function planDedupMerge(memories, vectors, opts = {}) {
+  const cfg = { ...DEDUP_DEFAULTS, ...opts };
+  const list = Array.isArray(memories) ? memories : [];
+  const vectorMap = new Map();
+  list.forEach((memory, index) => {
+    const vector = vectors && vectors[index];
+    if (Array.isArray(vector) && vector.length > 0) vectorMap.set(memory, vector);
+  });
+
+  // 分桶：只纳入可维护条目；topicId 模式下无话题号的不参与
+  const buckets = new Map();
+  for (const memory of list) {
+    if (!isEligibleForMaintenance(memory)) continue;
+    if (cfg.groupBy === 'topicId' && !String(memory.topicId || '')) continue;
+    const key = dedupBucketKey(memory, cfg);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(memory);
+  }
+
+  const groups = [];
+  for (const [groupKey, items] of buckets) {
+    if (items.length < cfg.minGroupSize) continue;
+    if (!sameOwner(items, cfg)) continue; // 契约断言：跨归属一律不合
+    const alignedVectors = items.map(memory => vectorMap.get(memory) || null);
+    const clusters = cfg.similarity === 'fuzzy'
+      ? clusterCandidates(items, alignedVectors, cfg)
+      : [items];
+    for (const cluster of clusters) {
+      if (cluster.length < cfg.minGroupSize) continue;
+      groups.push(buildDedupGroup(groupKey, cluster, vectorMap, cfg));
+    }
+  }
+
+  groups.sort((a, b) => (b.size - a.size) || (b.avgSimilarity - a.avgSimilarity));
+  return groups.slice(0, Math.max(0, cfg.maxGroups));
+}
+
 // 🧠 巩固透明（DB-6）：从一组记忆中反查「被巩固进 semanticId 的全部源情景记忆」。
 // 复用 linkConsolidated 写下的 consolidatedInto 溯源字段，不新增审计结构；id 一律按字符串比对
 function findConsolidatedSources(memories, semanticId) {
@@ -263,6 +432,11 @@ module.exports = {
   clusterByText,
   clusterCandidates,
   pickClusters,
+  DEDUP_DEFAULTS,
+  normalizeForDedup,
+  polarityOf,
+  isEligibleForMaintenance,
+  planDedupMerge,
   findConsolidatedSources,
   restoreConsolidatedSource,
   parseConsolidationOutput
