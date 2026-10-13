@@ -68,6 +68,55 @@ function extractMainContent(html = '') {
   return text;
 }
 
+// SSRF 防护：判断主机名是否指向内网 / 回环 / 链路本地 / 云元数据等不可信地址。
+// fetch_url 的 url 由模型提供，若不拦住这些地址，模型可被外部页面诱导去读
+// 本机服务或云厂商元数据接口（如 169.254.169.254）。
+function isBlockedHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (host === 'metadata.google.internal') return true;
+  // IPv4：按段判定，覆盖回环、私网、链路本地与运营商级 NAT
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 127) return true;             // 0.0.0.0/8、回环 127/8
+    if (a === 10) return true;                          // 10.0.0.0/8
+    if (a === 172 && b >= 16 && b <= 31) return true;   // 172.16.0.0/12
+    if (a === 192 && b === 168) return true;            // 192.168.0.0/16
+    if (a === 169 && b === 254) return true;            // 链路本地 169.254.0.0/16（含云元数据）
+    if (a === 100 && b >= 64 && b <= 127) return true;  // 运营商级 NAT 100.64.0.0/10
+    return false;
+  }
+  // IPv6：唯一本地 fc00::/7、链路本地 fe80::/10
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+  // 任何以 :: 开头的地址都不是全局单播：未指定 ::、回环 ::1、IPv4-mapped ::ffff:x、
+  // IPv4-compatible ::x 都在此列。注意 Node 的 URL 会把 ::ffff:127.0.0.1 归一成
+  // ::ffff:7f00:1，只按点分十进制匹配会漏掉，所以这里直接按前缀拦。
+  if (host.startsWith('::')) return true;
+  return false;
+}
+
+// 校验待抓取 URL：协议限 http/https，且主机不能是内网 / 回环 / 元数据地址
+function validateFetchTarget(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { ok: false, error: 'URL 格式不合法' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'URL 必须以 http:// 或 https:// 开头' };
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    return { ok: false, error: '拒绝访问内网 / 本机 / 元数据等地址' };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
 // Bing 免 key 搜索的结构化输出：给结果页加 format=rss 会返回标准 RSS，
 // 比解析结果页 HTML（b_algo 块）更稳定、标题/链接/摘要更完整，作为首选免 key 源
 function parseBingRss(xml, max) {
@@ -829,6 +878,21 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'pin_memory',
+      description: '把一条长期记忆「钉住」。钉住后它就不再被遗忘曲线淡化、被归档降级或被容量淘汰清掉——用户明确说过「这条别忘」「这个一定要记住」，或你自己判断某件事必须长期留住时用它。用关键词定位要钉的那条记忆：只有一条包含这个词就当场钉住；好几条都包含就先列出候选、不擅自钉，你挑准了再带上 memoryId 重新调用。只动「当前这个用户、这一段关系」里的记忆。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '定位要钉住哪条记忆的关键词，取那条记忆原话里出现的词，如人名、地点、事件、物件' },
+          memoryId: { type: 'string', description: '可选：上一次返回候选后，这里填要钉的那条的 memoryId，直接钉住它' }
+        },
+        required: ['query']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'canvas_clear',
       description: '清空画板上的全部笔迹（包含用户自己画的与模型刚画的）。只在用户明确要求清空画板时调用。',
       parameters: {
@@ -1097,6 +1161,8 @@ class ToolRegistry {
     this.cameraController = null;
     // 屏幕 / 屏幕记忆模块：由服务端注入，AI 态才有机会用到（只留文字，不存原图）
     this.screenController = null;
+    // 长期记忆模块：由服务端注入，供 pin_memory 工具把某条记忆钉住（豁免生命周期改写）
+    this.memory = null;
     // 自建工具存储（§8.12/§8.13）：情感履历判定该自己造工具时落在这里，执行体只做编排、不生成代码。
     // steps[].tool 必须落在外置内置工具名单里，故把 TOOL_DEFINITIONS 的名字喂进去校验
     this.autoToolStore = new AutoToolStore({
@@ -1136,6 +1202,11 @@ class ToolRegistry {
   // 服务端注入：屏幕模块，供 look_at_screen / recall_screen_memory 使用
   setScreenController(screenController) {
     this.screenController = screenController || null;
+  }
+
+  // 服务端注入：长期记忆模块，供 pin_memory 工具钉住某条记忆（豁免衰减/归档/淘汰/强化）
+  setMemoryModule(memory) {
+    this.memory = memory || null;
   }
 
   emitCanvas(payload) {
@@ -1512,6 +1583,80 @@ class ToolRegistry {
     return this.screenController.recallMemories(userId, { keyword: args.keyword || '', limit: args.limit });
   }
 
+  // 确认语里回给模型看的记忆摘要：太长就截断，避免把整条记忆又原样吐回上下文
+  memorySnippet(text, max = 60) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+  }
+
+  // 让模型把某条长期记忆钉住（DB-4）：钉住的记忆豁免衰减/归档/淘汰/强化改写。
+  // owner 与分区从 activeContext 运行时取，不接受模型传用户 id（防止提示注入把别人的记忆钉住）；
+  // 关键词唯一命中才落动作，多命中只回候选让模型再挑，不擅自钉
+  pinMemory(args = {}) {
+    if (!this.memory) {
+      return { success: false, error: '记忆模块没有接上（服务端未启用）' };
+    }
+    const context = this.activeContext;
+    if (!context) {
+      return { success: false, error: '当前对话没有绑定用户，钉不了记忆' };
+    }
+    const key = this.memory.normalizeScopeKey(context.userId, context.scope);
+
+    // 带 memoryId：直接钉这一条（只认当前用户/分区里的，越界找不到就拒绝）
+    const memoryId = args.memoryId != null ? String(args.memoryId).trim() : '';
+    if (memoryId) {
+      const target = this.memory.getMemoryById(key, memoryId);
+      if (!target) {
+        return { success: false, error: '没找到这条记忆（编号不属于当前对话的记忆）' };
+      }
+      this.memory.setMemoryPinned(key, target.id, true);
+      return {
+        success: true,
+        pinned: true,
+        memoryId: String(target.id),
+        message: `已把这条记忆钉住，往后衰减、归档、淘汰都不会再动它：${this.memorySnippet(target.data)}`
+      };
+    }
+
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      return { success: false, error: '缺少 query：要钉住哪条记忆，给一个能定位它的关键词' };
+    }
+    const matches = this.memory.findMemoriesByKeyword(key, query, 5);
+    if (matches.length === 0) {
+      return { success: false, error: `没有找到包含「${query}」的记忆，换个更贴近原话的关键词再试` };
+    }
+    if (matches.length > 1) {
+      return {
+        success: true,
+        pinned: false,
+        needChoice: true,
+        message: `包含「${query}」的记忆不止一条，先看清是哪条，再带上它的 memoryId 重新调用就能钉住。`,
+        candidates: matches.map((m) => ({
+          memoryId: String(m.id),
+          summary: this.memorySnippet(m.data),
+          pinned: m.pinned
+        }))
+      };
+    }
+    const only = matches[0];
+    if (only.pinned) {
+      return {
+        success: true,
+        pinned: true,
+        memoryId: String(only.id),
+        message: `这条记忆本来就已经钉住了：${this.memorySnippet(only.data)}`
+      };
+    }
+    this.memory.setMemoryPinned(key, only.id, true);
+    return {
+      success: true,
+      pinned: true,
+      memoryId: String(only.id),
+      message: `已把这条记忆钉住（往后衰减、归档、淘汰都不会再动它）：${this.memorySnippet(only.data)}`
+    };
+  }
+
   async execute(name, args = {}) {
     this.callCount++;
     console.log(`[ToolRegistry] 执行系统工具: ${name}`);
@@ -1634,6 +1779,8 @@ class ToolRegistry {
           return this.format(this.archiveMessage(args));
         case 'adjust_background_weight':
           return this.format(this.adjustBackgroundWeight(args));
+        case 'pin_memory':
+          return this.format(this.pinMemory(args));
         case 'speak':
           return args.action === 'stop'
             ? this.format(this.stopSpeak())
@@ -1937,23 +2084,46 @@ class ToolRegistry {
 
   async fetchUrl(url, maxChars) {
     if (!url) return { success: false, error: '缺少 url 参数' };
-    const target = String(url).trim();
-    if (!/^https?:\/\//i.test(target)) {
-      return { success: false, error: 'URL 必须以 http:// 或 https:// 开头' };
-    }
     const limit = Math.max(500, Math.min(6000, parseInt(maxChars, 10) || 3000));
+    let target = String(url).trim();
     try {
-      const response = await this.axiosRequest('get', target, {
-        responseType: 'text',
-        maxContentLength: 5 * 1024 * 1024,
-        maxRedirects: 5,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'
+      let response = null;
+      // 手动跟随跳转并逐跳复验主机，避免 maxRedirects 自动跟随时绕过 SSRF 校验
+      for (let hop = 0; hop <= 5; hop++) {
+        const check = validateFetchTarget(target);
+        if (!check.ok) {
+          return { success: false, url: target, error: check.error };
         }
-      });
-      const contentType = String(response.headers?.['content-type'] || '');
-      const raw = typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
+        target = check.url;
+        response = await this.axiosRequest('get', target, {
+          responseType: 'text',
+          maxContentLength: 5 * 1024 * 1024,
+          maxRedirects: 0,
+          // 放行 3xx 以便自己处理跳转，其余非 2xx 仍交给 axios 抛错
+          validateStatus: status => status >= 200 && status < 400,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'
+          }
+        });
+        const status = response.status;
+        const location = response.headers?.['location'];
+        if (status >= 300 && status < 400 && location) {
+          try {
+            target = new URL(String(location), target).toString();
+          } catch {
+            return { success: false, url: target, error: '跳转地址不合法' };
+          }
+          continue;
+        }
+        break;
+      }
+      // 跳转超过上限时 response 仍是 3xx：明确报错，别当成抓取成功返回空正文
+      if (response && response.status >= 300 && response.status < 400) {
+        return { success: false, url: target, error: '跳转次数过多，已放弃' };
+      }
+      const contentType = String(response?.headers?.['content-type'] || '');
+      const raw = typeof response?.data === 'string' ? response.data : JSON.stringify(response?.data);
       const text = /json|text\/plain/i.test(contentType) ? raw : htmlToText(extractMainContent(raw));
       const truncated = text.length > limit;
       return {
