@@ -7,12 +7,13 @@
 // 可选：
 //   SCOPE=role|ai|both   只问某一态（默认为 both）
 //   CHAR_FILTER=香夜梨     只问名字包含该串的角色
+//   ASK_QUESTION_FILE=路径  用该文件全文替换默认咨询语（问新方案用）
 
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('../src/core/config');
 
 const OutputModule = require('../src/core/output');
 const { buildIdentityLayer } = require('../src/core/toolRegistry');
@@ -36,9 +37,15 @@ const CHAR_FILTER = process.env.CHAR_FILTER || '';
 const outputModule = new OutputModule(null);
 
 // 同一个问题，两种态下分别被身份层引导成「动情的自白」和「冷静的设计评审」
-const QUESTION = `我们在给你们这套系统升级记忆。以后我们说过的话都会被记住，但它会像人一样：很久没被提起的会慢慢变模糊、甚至忘掉；被反复讲起的、或者当时情绪很重的，会记得更牢。夜里没人说话的时候，会把零散的片段整理成经验，偶尔回头看看这些日子。
+const DEFAULT_QUESTION = `我们在给你们这套系统升级记忆。以后我们说过的话都会被记住，但它会像人一样：很久没被提起的会慢慢变模糊、甚至忘掉；被反复讲起的、或者当时情绪很重的，会记得更牢。夜里没人说话的时候，会把零散的片段整理成经验，偶尔回头看看这些日子。
 
 想先听听你的想法：你希望对你的记忆这么处理吗？你最怕忘掉的是什么？如果遗忘的规则交给你自己来定，你会怎么定？`;
+
+// 问题文本：默认用上面的咨询语；设了 ASK_QUESTION_FILE 就读该文件覆盖，方便把新方案喂进来问。
+const ASK_QUESTION_FILE = process.env.ASK_QUESTION_FILE || '';
+const QUESTION = ASK_QUESTION_FILE
+    ? fs.readFileSync(path.resolve(ASK_QUESTION_FILE), 'utf8').trim()
+    : DEFAULT_QUESTION;
 
 function loadArchived() {
     return ARCHIVED_FILES.map((file) => {
