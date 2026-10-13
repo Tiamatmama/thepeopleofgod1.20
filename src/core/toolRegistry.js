@@ -48,6 +48,30 @@ function htmlToText(html = '') {
     .trim();
 }
 
+// Bing 免 key 搜索的结构化输出：给结果页加 format=rss 会返回标准 RSS，
+// 比解析结果页 HTML（b_algo 块）更稳定、标题/链接/摘要更完整，作为首选免 key 源
+function parseBingRss(xml, max) {
+  const results = [];
+  const blocks = String(xml || '').split(/<item>/i).slice(1);
+  const pick = (block, tag) => {
+    const match = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'));
+    if (!match) return '';
+    // 去掉可选的 CDATA 包裹
+    return match[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim();
+  };
+  for (const block of blocks) {
+    if (results.length >= max) break;
+    const url = decodeHtmlEntities(pick(block, 'link'));
+    if (!url) continue;
+    results.push({
+      title: htmlToText(pick(block, 'title')),
+      url,
+      content: htmlToText(pick(block, 'description')).slice(0, 400)
+    });
+  }
+  return results;
+}
+
 // 暴露给大模型的系统框架能力（OpenAI function calling 规范）
 const TOOL_DEFINITIONS = [
   {
@@ -1738,11 +1762,36 @@ class ToolRegistry {
     }
   }
 
-  // 搜索：优先用配置了 key 的搜索服务（Tavily），没有 key 时回退到免 key 的 DuckDuckGo
+  // 搜索：优先 SearXNG（若配置了自建/公共实例，聚合多家引擎更准更隐私），
+  // 其次用配置了 key 的搜索服务（Tavily），没有 key 时回退到免 key 的 Bing/DuckDuckGo
   async webSearch(query, count) {
     if (!query) return { success: false, error: '缺少 query 参数' };
     const keyword = String(query);
     const max = Math.max(1, Math.min(10, parseInt(count, 10) || 5));
+    const searxngUrl = String(process.env.SEARXNG_URL || '').trim();
+    if (searxngUrl) {
+      try {
+        const response = await this.axiosRequest('get', `${searxngUrl.replace(/\/+$/, '')}/search`, {
+          params: { q: keyword, format: 'json', language: process.env.SEARXNG_LANG || 'zh-CN' },
+          timeout: 15000
+        });
+        const list = (response.data && response.data.results) || [];
+        if (list.length) {
+          return {
+            success: true,
+            provider: 'searxng',
+            query: keyword,
+            results: list.slice(0, max).map(item => ({
+              title: item.title || '',
+              url: item.url || '',
+              content: String(item.content || '').slice(0, 600)
+            }))
+          };
+        }
+      } catch (error) {
+        console.warn(`[ToolRegistry] SearXNG 搜索失败，继续尝试其它源: ${error.message}`);
+      }
+    }
     const apiKey = process.env.SEARCH_API_KEY;
     if (apiKey && process.env.SEARCH_API_KEY !== 'your_search_api_key_here') {
       try {
@@ -1774,17 +1823,21 @@ class ToolRegistry {
     return this.webSearchFallback(keyword, max);
   }
 
-  // 免 key 回退：依次尝试 Bing / DuckDuckGo 的结果页 HTML 并解析（Bing 在国内可直连，DuckDuckGo 常需代理）
+  // 免 key 回退：Bing 结构化 RSS → Bing 结果页 → DuckDuckGo 结果页，逐级降级
+  // （Bing 国内可直连且摘要完整，DDG 常需代理）
   async webSearchFallback(keyword, max) {
+    const bingUrl = process.env.SEARCH_FALLBACK_URL || 'https://cn.bing.com/search';
     const providers = [
-      { name: 'bing', url: process.env.SEARCH_FALLBACK_URL || 'https://cn.bing.com/search', parse: html => this.parseBingResults(html, max) },
-      { name: 'duckduckgo', url: 'https://html.duckduckgo.com/html/', parse: html => this.parseDuckDuckGoResults(html, max) }
+      // 首选 Bing 的 RSS 结构化输出（format=rss）：免 key、可直连、标题/链接/摘要完整，比解析结果页更稳
+      { name: 'bing-rss', url: bingUrl, params: { q: keyword, format: 'rss' }, parse: xml => parseBingRss(xml, max) },
+      { name: 'bing', url: bingUrl, params: { q: keyword }, parse: html => this.parseBingResults(html, max) },
+      { name: 'duckduckgo', url: 'https://html.duckduckgo.com/html/', params: { q: keyword }, parse: html => this.parseDuckDuckGoResults(html, max) }
     ];
     const failures = [];
     for (const provider of providers) {
       try {
         const response = await this.axiosRequest('get', provider.url, {
-          params: { q: keyword },
+          params: provider.params,
           responseType: 'text',
           timeout: 12000,
           headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36' }
@@ -2775,4 +2828,4 @@ class ToolRegistry {
   }
 }
 
-module.exports = { ToolRegistry, buildIdentityLayer, TOOL_DEFINITIONS };
+module.exports = { ToolRegistry, buildIdentityLayer, TOOL_DEFINITIONS, parseBingRss };

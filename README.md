@@ -127,7 +127,8 @@ npm install
 | `TOOL_MAX_ROUNDS` | 一轮对话内最多连续调用工具次数 | 按需 |
 | `PYTHON_BIN` / `NODE_BIN` / `VSCODE_BIN` / `FFPLAY_BIN` | 外部可执行文件名或路径 | 默认 `python` / `node` / `code` / `ffplay`，不在 PATH 里时写绝对路径 |
 | `SEARCH_PROXY` | 联网搜索代理 | 留空则回退 `HF_PROXY` |
-| `SEARCH_API_KEY` / `SEARCH_API_URL` / `SEARCH_DEPTH` / `SEARCH_FALLBACK_URL` | 联网搜索（Tavily 等）配置 | 不填 `SEARCH_API_KEY` 时自动降级为 Bing / DuckDuckGo 抓取 |
+| `SEARXNG_URL` / `SEARXNG_LANG` | 自建/公共 SearXNG 元搜索实例 | 配置后优先走 SearXNG（聚合 Google/Bing/DDG 等多家引擎，更准更隐私）；留空则不启用 |
+| `SEARCH_API_KEY` / `SEARCH_API_URL` / `SEARCH_DEPTH` / `SEARCH_FALLBACK_URL` | 联网搜索（Tavily 等）配置 | 不填 `SEARCH_API_KEY` 时自动降级为免 key 源：Bing 结构化 RSS → Bing 结果页 → DuckDuckGo |
 
 **CIDE 自主思考引擎**
 
