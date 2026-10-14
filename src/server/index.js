@@ -1117,7 +1117,7 @@ app.get('/api/ai/config', (req, res) => {
 });
 
 // 自定义 API 卡片名称（仅改显示名，地址/密钥/模型仍来自 .env）
-app.post('/api/ai/rename', (req, res) => {
+app.post('/api/ai/rename', requireHost, (req, res) => {
     const { key, name } = req.body || {};
     const target = global.API_CONFIG[key];
 
@@ -1139,7 +1139,7 @@ app.post('/api/ai/rename', (req, res) => {
     res.json({ success: true, key: key, name: trimmed });
 });
 
-app.post('/api/ai/switch', (req, res) => {
+app.post('/api/ai/switch', requireHost, (req, res) => {
     const { apiName } = req.body;
     const success = inputModule.switchAPI(apiName);
 
@@ -1253,7 +1253,7 @@ app.get('/api/affection/rules', (req, res) => {
 });
 
 // 设置好感度判定规则
-app.post('/api/affection/rules', (req, res) => {
+app.post('/api/affection/rules', requireHost, (req, res) => {
     try {
         const { rules } = req.body;
         const success = galgameModule.setAffectionRules(rules);
@@ -1264,7 +1264,7 @@ app.post('/api/affection/rules', (req, res) => {
 });
 
 // 重置好感度判定规则为默认
-app.post('/api/affection/rules/reset', (req, res) => {
+app.post('/api/affection/rules/reset', requireHost, (req, res) => {
     try {
         galgameModule.resetAffectionRules();
         const rules = galgameModule.getAffectionRules();
@@ -1278,7 +1278,7 @@ app.get('/api/narrator/status', (req, res) => {
     res.json(systemNarrator.getStatus());
 });
 
-app.post('/api/narrator/trigger', async (req, res) => {
+app.post('/api/narrator/trigger', requireHost, async (req, res) => {
     try {
         const sessionId = req.body ? req.body.sessionId : null;
         const count = await systemNarrator.triggerNow(sessionId);
@@ -1288,7 +1288,7 @@ app.post('/api/narrator/trigger', async (req, res) => {
     }
 });
 
-app.post('/api/narrator/toggle', (req, res) => {
+app.post('/api/narrator/toggle', requireHost, (req, res) => {
     try {
         const { enabled } = req.body;
         systemNarrator.setEnabled(enabled);
@@ -1303,7 +1303,7 @@ app.get('/api/schedule', (req, res) => {
     res.json({ success: true, ...scheduleStore.describe() });
 });
 
-app.post('/api/schedule/save', (req, res) => {
+app.post('/api/schedule/save', requireHost, (req, res) => {
     try {
         const { enabled, tasks } = req.body || {};
         if (typeof enabled === 'boolean') {
@@ -1334,7 +1334,7 @@ app.post('/api/backup/create', requireAdmin, async (req, res) => {
     }
 });
 
-app.post('/api/session/create', (req, res) => {
+app.post('/api/session/create', requireHost, (req, res) => {
     try {
         const { sessionId, ...characterConfig } = req.body;
         const sessionId_header = req.headers['x-session-id'] || req.query.sessionId;
@@ -1466,7 +1466,7 @@ app.get('/api/session/:sessionId/prompt-preview', (req, res) => {
     }
 });
 
-app.delete('/api/session/delete/:sessionId', (req, res) => {
+app.delete('/api/session/delete/:sessionId', requireHost, (req, res) => {
     try {
         const sessionId_header = req.headers['x-session-id'] || req.query.sessionId;
         const session = authModule.validateSession(sessionId_header);
@@ -1520,7 +1520,7 @@ app.get('/api/session/:sessionId', (req, res) => {
     }
 });
 
-app.post('/api/session/:sessionId/join', (req, res) => {
+app.post('/api/session/:sessionId/join', requireHost, (req, res) => {
     try {
         const sessionId_header = req.headers['x-session-id'] || req.query.sessionId;
         const loginSession = authModule.validateSession(sessionId_header);
@@ -1569,7 +1569,7 @@ app.get('/api/user/custom-api', (req, res) => {
     }
 });
 
-app.post('/api/user/custom-api', (req, res) => {
+app.post('/api/user/custom-api', requireHost, (req, res) => {
     try {
         const sessionId = req.headers['x-session-id'] || req.query.sessionId;
         const session = authModule.validateSession(sessionId);
@@ -1585,7 +1585,7 @@ app.post('/api/user/custom-api', (req, res) => {
     }
 });
 
-app.delete('/api/user/custom-api', (req, res) => {
+app.delete('/api/user/custom-api', requireHost, (req, res) => {
     try {
         const sessionId = req.headers['x-session-id'] || req.query.sessionId;
         const session = authModule.validateSession(sessionId);
@@ -1601,7 +1601,7 @@ app.delete('/api/user/custom-api', (req, res) => {
     }
 });
 
-app.post('/api/user/custom-api/test', (req, res) => {
+app.post('/api/user/custom-api/test', requireHost, (req, res) => {
     try {
         const sessionId = req.headers['x-session-id'] || req.query.sessionId;
         const session = authModule.validateSession(sessionId);
@@ -1635,7 +1635,7 @@ app.post('/api/user/custom-api/test', (req, res) => {
 });
 
 // 浏览器直连中转站的 /models 会被 CORS 拦掉，这里由服务端代取一次，供面板下拉选模型
-app.post('/api/user/custom-api/models', (req, res) => {
+app.post('/api/user/custom-api/models', requireHost, (req, res) => {
     try {
         const sessionId = req.headers['x-session-id'] || req.query.sessionId;
         const session = authModule.validateSession(sessionId);
@@ -1836,7 +1836,7 @@ app.get('/api/session/:sessionId/user/:userId/history', (req, res) => {
     }
 });
 
-app.delete('/api/session/:sessionId', (req, res) => {
+app.delete('/api/session/:sessionId', requireHost, (req, res) => {
     try {
         const sessionId_header = req.headers['x-session-id'] || req.query.sessionId;
         const loginSession = authModule.validateSession(sessionId_header);
@@ -1864,7 +1864,7 @@ const { startQQHeartbeat } = require('./qq/bridge')(app, {
 });
 
 // B站直播 + TTS 路由（已抽到 ./bilibili，依赖经 ctx 注入）
-require('./bilibili')(app, { requireAdmin, biliLiveConfig, biliBridge, ttsModule });
+require('./bilibili')(app, { requireHost, requireAdmin, biliLiveConfig, biliBridge, ttsModule });
 
 // 画板笔迹存档：母本一律是 JSON（strokes 里每点带 x/y/p 笔压/t 时间戳），落 data/canvas/<name>.json
 const CANVAS_DIR = path.join(__dirname, '../../data/canvas');
@@ -1882,7 +1882,7 @@ function canvasNameToFile(name) {
     return { name: base.slice(0, 60), file };
 }
 
-app.post('/api/canvas/save', (req, res) => {
+app.post('/api/canvas/save', requireHost, (req, res) => {
     const { name, data } = req.body || {};
     const target = canvasNameToFile(name);
 
@@ -2116,7 +2116,7 @@ app.delete('/api/admin/users/:username', requireAdmin, (req, res) => {
 });
 
 // 用户创建bot后增加计数
-app.post('/api/bot/increment-count', (req, res) => {
+app.post('/api/bot/increment-count', requireHost, (req, res) => {
     try {
         const sessionId = req.headers['x-session-id'] || req.body.sessionId;
         const session = authModule.validateSession(sessionId);
@@ -2157,7 +2157,7 @@ app.get('/api/user/admin-invitation', (req, res) => {
 });
 
 // 接受管理员邀请
-app.post('/api/user/accept-admin-invitation', (req, res) => {
+app.post('/api/user/accept-admin-invitation', requireHost, (req, res) => {
     try {
         const sessionId = req.headers['x-session-id'] || req.body.sessionId;
         const session = authModule.validateSession(sessionId);

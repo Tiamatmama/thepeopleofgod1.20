@@ -7,7 +7,7 @@ const path = require('path');
 const fs = require('fs');
 
 function registerBilibiliRoutes(app, ctx) {
-    const { requireAdmin, biliLiveConfig, biliBridge, ttsModule } = ctx;
+    const { requireHost, requireAdmin, biliLiveConfig, biliBridge, ttsModule } = ctx;
 
     // ==================== B站直播接口 ====================
     // 弹幕源的三种取值：mock（本地假弹幕）/ unofficial（需 SESSDATA）/ official（需开放平台四要素）。
@@ -77,7 +77,7 @@ function registerBilibiliRoutes(app, ctx) {
         res.json({ success: true, voices });
     });
 
-    app.post('/api/tts/synthesize', async (req, res) => {
+    app.post('/api/tts/synthesize', requireHost, async (req, res) => {
         try {
             const { text, voice, speed, volume } = req.body;
 
@@ -103,13 +103,13 @@ function registerBilibiliRoutes(app, ctx) {
         res.sendFile(audioPath);
     });
 
-    app.delete('/api/tts/audio/:filename', (req, res) => {
+    app.delete('/api/tts/audio/:filename', requireHost, (req, res) => {
         const deleted = ttsModule.deleteAudioFile(req.params.filename);
         res.json({ success: deleted });
     });
 
     // 音色复刻接口 - 自动上传文件
-    app.post('/api/tts/clone', async (req, res) => {
+    app.post('/api/tts/clone', requireHost, async (req, res) => {
         try {
             const { voiceName, text } = req.body;
 
@@ -133,7 +133,7 @@ function registerBilibiliRoutes(app, ctx) {
     });
 
     // 音色复刻接口 - 手动提供file_id
-    app.post('/api/tts/clone-with-fileid', async (req, res) => {
+    app.post('/api/tts/clone-with-fileid', requireHost, async (req, res) => {
         try {
             const { fileId, voiceName, text } = req.body;
 
@@ -153,7 +153,7 @@ function registerBilibiliRoutes(app, ctx) {
     });
 
     // 刷新自定义音色列表
-    app.post('/api/tts/refresh-voices', async (req, res) => {
+    app.post('/api/tts/refresh-voices', requireHost, async (req, res) => {
         try {
             await ttsModule.loadCustomVoices();
             const voices = ttsModule.getVoiceList();
