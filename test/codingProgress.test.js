@@ -150,6 +150,8 @@ test('progressLabel：已知 phase → 固定人话，未知 / 缺失 → 空串
 // ---- 服务端：两条 status 路由门禁 + POST 清键 ----
 
 const SERVER_SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'index.js'), 'utf8');
+// 编程沙箱路由已抽到独立模块，路由级断言改读该模块源码（PROGRESS_ID_RE 声明仍留在 index.js）。
+const CODING_ROUTES_SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'routes', 'coding.js'), 'utf8');
 const HTML_SRC = fs.readFileSync(path.join(__dirname, '..', 'public', 'coding.html'), 'utf8');
 
 function sliceBetween(src, startMarker, endMarker) {
@@ -162,14 +164,14 @@ function sliceBetween(src, startMarker, endMarker) {
 test('服务端：声明进度 id 白名单，两条 status 路由都过 requireCodingUser + 白名单，未知回 busy:false', () => {
   assert.match(SERVER_SRC, /const PROGRESS_ID_RE = \/\^\[A-Za-z0-9_-\]\{1,64\}\$\/;/, '应声明进度 id 白名单');
 
-  const discuss = sliceBetween(SERVER_SRC, "app.get('/api/coding/discuss/status'", "app.post('/api/coding/review'");
+  const discuss = sliceBetween(CODING_ROUTES_SRC, "app.get('/api/coding/discuss/status'", "app.post('/api/coding/review'");
   assert.ok(discuss, '应存在 discuss/status 路由');
   assert.match(discuss, /requireCodingUser/, 'discuss/status 应过编程沙箱门禁');
   assert.match(discuss, /PROGRESS_ID_RE\.test\(/, 'discuss/status 应校验 id 白名单');
   assert.match(discuss, /status\(400\)/, '非法 id 应 400');
   assert.match(discuss, /busy: false/, '未知/已结束应回 busy:false');
 
-  const review = sliceBetween(SERVER_SRC, "app.get('/api/coding/review/status'", "app.post('/api/coding/review/commit'");
+  const review = sliceBetween(CODING_ROUTES_SRC, "app.get('/api/coding/review/status'", "app.post('/api/coding/review/commit'");
   assert.ok(review, '应存在 review/status 路由');
   assert.match(review, /requireCodingUser/);
   assert.match(review, /PROGRESS_ID_RE\.test\(/);
@@ -178,14 +180,14 @@ test('服务端：声明进度 id 白名单，两条 status 路由都过 require
 });
 
 test('服务端：POST discuss/review 读 clientToken 注入 onProgress，finally 清键', () => {
-  const discuss = sliceBetween(SERVER_SRC, "app.post('/api/coding/discuss'", "app.get('/api/coding/discuss/status'");
+  const discuss = sliceBetween(CODING_ROUTES_SRC, "app.post('/api/coding/discuss'", "app.get('/api/coding/discuss/status'");
   assert.ok(discuss);
   assert.match(discuss, /normalizeProgressToken\(body\.clientToken\)/, 'discuss 应读 clientToken');
   assert.match(discuss, /onProgress:/, 'discuss 应注入 onProgress');
   assert.match(discuss, /finally/, 'discuss 应 finally 清键');
   assert.match(discuss, /discussProgress\.end\(token\)/, 'discuss 结束时清进度键');
 
-  const review = sliceBetween(SERVER_SRC, "app.post('/api/coding/review'", "app.get('/api/coding/review/status'");
+  const review = sliceBetween(CODING_ROUTES_SRC, "app.post('/api/coding/review'", "app.get('/api/coding/review/status'");
   assert.ok(review);
   assert.match(review, /normalizeProgressToken\(body\.clientToken\)/);
   assert.match(review, /onProgress:/);

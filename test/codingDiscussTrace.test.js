@@ -10,7 +10,8 @@ const CodingBoard = require('../public/coding-board');
 // 深化八：② 溯源前半（任务卡片「来源讨论」徽章 + 只读弹窗）+ getDiscussion :id 白名单。
 // 覆盖：纯视图函数四态 / 客户端-服务端白名单一致 / 前端禁 innerHTML 门禁。
 
-const SERVER_SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'index.js'), 'utf8');
+// 编程沙箱路由（含 :id 白名单）已抽到独立模块，改读该模块源码。
+const SERVER_SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'routes', 'coding.js'), 'utf8');
 const HTML_SRC = fs.readFileSync(path.join(__dirname, '..', 'public', 'coding.html'), 'utf8');
 
 // 截取 [startMarker, endMarker) 之间的源码切片（找不到返回空串）。
