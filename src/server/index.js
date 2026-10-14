@@ -338,6 +338,21 @@ function requireHost(req, res, next) {
     next();
 }
 
+// B1：路由内 500 的统一出口。服务端记录完整错误（堆栈）便于排障，客户端只回一句通用话术，
+// 不回吐 error.message——避免把内部细节、路径、库信息泄露给调用方。
+// 保留各路由既有的响应外形（success / ok / status），不改动前端既有读取方式。
+function serverError(res, error, shape = 'success') {
+    console.error('[Server] 内部错误:', (error && error.stack) ? error.stack : error);
+    if (res.headersSent) return;
+    if (shape === 'ok') {
+        return res.status(500).json({ ok: false, error: '服务器内部错误' });
+    }
+    if (shape === 'status') {
+        return res.status(500).json({ status: 'error', message: '服务器内部错误' });
+    }
+    return res.status(500).json({ success: false, message: '服务器内部错误' });
+}
+
 function requireAdmin(req, res, next) {
     const sessionId = req.headers['x-session-id'] || req.query.sessionId;
     const session = authModule.validateSession(sessionId);
@@ -895,7 +910,7 @@ app.post('/api/input', async (req, res) => {
         res.json(apiResponse);
     } catch (error) {
         console.error('API处理错误:', error);
-        res.status(500).json({ status: 'error', message: error.message });
+        serverError(res, error, 'status');
     } finally {
         if (sessionId) systemNarrator.setProcessing(sessionId, false);
     }
@@ -957,7 +972,7 @@ app.post('/api/local-semantic/analyze', async (req, res) => {
         });
     } catch (error) {
         console.error('语义分析错误:', error);
-        res.status(500).json({ ok: false, error: error.message });
+        serverError(res, error, 'ok');
     }
 });
 
@@ -975,7 +990,7 @@ app.post('/api/local-semantic/learn', (req, res) => {
         res.json({ ok: true, data: { total: semanticLearner.trainingData.length } });
     } catch (error) {
         console.error('语义训练失败:', error);
-        res.status(500).json({ ok: false, error: error.message });
+        serverError(res, error, 'ok');
     }
 });
 
@@ -984,7 +999,7 @@ app.get('/api/local-semantic/train-stats', (req, res) => {
         res.json({ ok: true, data: semanticLearner.getTrainingStats() });
     } catch (error) {
         console.error('获取语义训练统计失败:', error);
-        res.status(500).json({ ok: false, error: error.message });
+        serverError(res, error, 'ok');
     }
 });
 
@@ -1037,7 +1052,7 @@ app.post('/api/memory/rollback-dedup', requireLogin, (req, res) => {
         const result = memoryModule.rollbackDedupMerge(userId, keepId);
         res.json({ success: true, ...result });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1051,7 +1066,7 @@ app.post('/api/address', requireLogin, (req, res) => {
         const address = memoryModule.setAddress(userId, { roleCallsUser, userCallsRole }, { replace: true });
         res.json({ success: true, address: address });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1070,7 +1085,7 @@ app.post('/api/camera', (req, res) => {
         cameraModule.updateConfig(patch);
         res.json({ success: true, camera: cameraModule.getStatus() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1089,7 +1104,7 @@ app.post('/api/screen', (req, res) => {
         screenModule.updateConfig(patch);
         res.json({ success: true, screen: screenModule.getStatus() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1143,7 +1158,7 @@ app.post('/api/process/start/server', requireHost, async (req, res) => {
         const result = await processManager.startServer();
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1152,7 +1167,7 @@ app.post('/api/process/stop/server', requireHost, async (req, res) => {
         const result = await processManager.stopServer();
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1211,7 +1226,7 @@ app.post('/api/developer/swear', requireAdmin, (req, res) => {
         galgameModule.setSwearEnabled(enabled);
         res.json({ success: true, enabled: enabled });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1223,7 +1238,7 @@ app.get('/api/developer/settings', requireAdmin, (req, res) => {
         };
         res.json({ success: true, settings: settings });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1233,7 +1248,7 @@ app.get('/api/affection/rules', (req, res) => {
         const rules = galgameModule.getAffectionRules();
         res.json({ success: true, rules: rules });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1244,7 +1259,7 @@ app.post('/api/affection/rules', (req, res) => {
         const success = galgameModule.setAffectionRules(rules);
         res.json({ success: success });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1255,7 +1270,7 @@ app.post('/api/affection/rules/reset', (req, res) => {
         const rules = galgameModule.getAffectionRules();
         res.json({ success: true, rules: rules });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1269,7 +1284,7 @@ app.post('/api/narrator/trigger', async (req, res) => {
         const count = await systemNarrator.triggerNow(sessionId);
         res.json({ success: true, count });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1279,7 +1294,7 @@ app.post('/api/narrator/toggle', (req, res) => {
         systemNarrator.setEnabled(enabled);
         res.json({ success: true, enabled: systemNarrator.isEnabled() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1300,7 +1315,7 @@ app.post('/api/schedule/save', (req, res) => {
         res.json({ success: true, ...scheduleStore.describe() });
     } catch (error) {
         console.error('保存时间表失败:', error);
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1315,7 +1330,7 @@ app.post('/api/backup/create', requireAdmin, async (req, res) => {
         res.json({ success: true, ...result, ...backupManager.describe() });
     } catch (error) {
         console.error('备份失败:', error);
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1368,7 +1383,7 @@ app.post('/api/session/create', (req, res) => {
             res.json({ success: true, session: newSession, isUpdate: false });
         }
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1392,7 +1407,7 @@ app.get('/api/session/list', (req, res) => {
         }
         res.json({ success: true, sessions });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1417,7 +1432,7 @@ app.get('/api/session/get/:sessionId', (req, res) => {
         
         res.json({ success: true, session: targetSession });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1447,7 +1462,7 @@ app.get('/api/session/:sessionId/prompt-preview', (req, res) => {
             systemPrompt: outputModule.buildSystemPrompt(req.params.sessionId)
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1476,7 +1491,7 @@ app.delete('/api/session/delete/:sessionId', (req, res) => {
             res.status(404).json({ success: false, message: '会话不存在' });
         }
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1501,7 +1516,7 @@ app.get('/api/session/:sessionId', (req, res) => {
 
         res.json({ success: true, session });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1534,7 +1549,7 @@ app.post('/api/session/:sessionId/join', (req, res) => {
         const fullUser = targetSession.users[userData.userId];
         res.json({ success: true, ...userData, user: fullUser });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1550,7 +1565,7 @@ app.get('/api/user/custom-api', (req, res) => {
         const config = authModule.getCustomApiConfig(session.username);
         res.json({ success: true, config: config || null });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1566,7 +1581,7 @@ app.post('/api/user/custom-api', (req, res) => {
         const result = authModule.setCustomApiConfig(session.username, req.body);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1582,7 +1597,7 @@ app.delete('/api/user/custom-api', (req, res) => {
         const result = authModule.removeCustomApiConfig(session.username);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1615,7 +1630,7 @@ app.post('/api/user/custom-api/test', (req, res) => {
             res.json({ success: false, message: error.message });
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1649,7 +1664,7 @@ app.post('/api/user/custom-api/models', (req, res) => {
             res.json({ success: false, message: error.message });
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1681,7 +1696,7 @@ app.get('/api/global-config', requireLogin, (req, res) => {
     try {
         res.json({ success: true, config: globalConfig.getMasked() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1702,7 +1717,7 @@ app.post('/api/global-config', requireLogin, (req, res) => {
         console.log('[全局配置] 已通过网页更新');
         res.json({ success: true, config });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1712,7 +1727,7 @@ app.delete('/api/global-config', requireLogin, (req, res) => {
         console.log('[全局配置] 已恢复为 .env 默认值');
         res.json({ success: true, config });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1793,7 +1808,7 @@ app.get('/api/session/:sessionId/user/:userId', (req, res) => {
         }
         res.json({ success: true, user });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1817,7 +1832,7 @@ app.get('/api/session/:sessionId/user/:userId/history', (req, res) => {
         );
         res.json({ success: true, history });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1837,7 +1852,7 @@ app.delete('/api/session/:sessionId', (req, res) => {
         const deleted = sessionManager.deleteSession(req.params.sessionId);
         res.json({ success: deleted });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2004,7 +2019,7 @@ app.post('/api/auth/login', rateLimit, async (req, res) => {
         
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2019,7 +2034,7 @@ app.post('/api/auth/register', rateLimit, async (req, res) => {
         const result = await authModule.register(username, password, 'normal');
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2030,7 +2045,7 @@ app.post('/api/auth/logout', (req, res) => {
         const result = authModule.logout(sessionId);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2055,7 +2070,7 @@ app.get('/api/auth/validate', (req, res) => {
             res.json({ success: false, message: '会话无效或已过期' });
         }
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2073,7 +2088,7 @@ app.post('/api/auth/change-password', async (req, res) => {
         const result = await authModule.changePassword(session.username, oldPassword, newPassword);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2086,7 +2101,7 @@ app.get('/api/admin/users', requireAdmin, (req, res) => {
         });
         res.json({ success: true, users });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2096,7 +2111,7 @@ app.delete('/api/admin/users/:username', requireAdmin, (req, res) => {
         const result = authModule.deleteUser(req.params.username);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2113,7 +2128,7 @@ app.post('/api/bot/increment-count', (req, res) => {
         const result = authModule.incrementBotCount(session.username);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2137,7 +2152,7 @@ app.get('/api/user/admin-invitation', (req, res) => {
             requiredBotCount: 10
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2154,7 +2169,7 @@ app.post('/api/user/accept-admin-invitation', (req, res) => {
         const result = authModule.acceptAdminInvitation(session.username, sessionId);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -2171,7 +2186,7 @@ app.get('/api/user/bot-count', (req, res) => {
         const botCount = authModule.getBotCount(session.username);
         res.json({ success: true, botCount: botCount });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
