@@ -1257,6 +1257,53 @@ ${lines}`;
     return this.archiveDigestChain;
   }
 
+  // 🧠 巩固期去重（方向一②）触发口：与语义巩固/自我模型共用同一条串行链，避免它们并发写同一份 store。
+  // 独立阶段——不内联进既有阶段、不改语义巩固的输出；任何异常静默跳过，不阻断主链。
+  dedupUserMemories(payload = {}) {
+    const previous = this.archiveDigestChain || Promise.resolve();
+    const next = previous
+      .catch(() => null)
+      .then(() => this.runDedupMerge(payload));
+    this.archiveDigestChain = next.catch(error => {
+      console.error('[OutputModule] 巩固期去重失败，跳过:', error.message);
+      return null;
+    });
+    return this.archiveDigestChain;
+  }
+
+  // 🧠 巩固期去重（方向一②）执行体：把已完备的「计划 → 落库」接进巩固主链。
+  // 默认关（MEMORY_DEDUP_ENABLED !== 'enabled' 连计划都不跑、不落盘）；plan 只读 → apply 写，
+  // 全程复用既有 planDedupMerge/applyDedupMerge，不新建第二条代码路径。归属单点：分区键由服务端
+  // normalizeScopeKey 固定，模型无从传入。返回 { planned, applied, skipped, scanMs, applyMs, partition }
+  async runDedupMerge({ userId = null } = {}) {
+    if (!this.memoryModule) return null;
+    if (process.env.MEMORY_DEDUP_ENABLED !== 'enabled') return null; // 默认关：连计划都不跑
+    const baseId = userId || 'default';
+    // 跟着人格分区走（与语义巩固/自我模型一致）
+    const personaScope = this.sessionManager && typeof this.sessionManager.getPersonaScope === 'function'
+      ? this.sessionManager.getPersonaScope(baseId)
+      : 'role';
+    const memoryUserId = typeof this.memoryModule.normalizeScopeKey === 'function'
+      ? this.memoryModule.normalizeScopeKey(baseId, personaScope)
+      : baseId;
+
+    const scanStart = Date.now();
+    const memories = this.memoryModule.getDedupMemories(memoryUserId);
+    // storeKey 进分桶键：跨分区/跨归属绝不合并（归属由服务端分档键固定）
+    const groups = memoryConsolidation.planDedupMerge(memories, null, { storeKey: memoryUserId });
+    const scanMs = Date.now() - scanStart;
+    const planned = Array.isArray(groups) ? groups.length : 0;
+    if (planned === 0) return { planned: 0, applied: 0, skipped: 0, scanMs, applyMs: 0, partition: memoryUserId };
+
+    const applyStart = Date.now();
+    const result = this.memoryModule.applyDedupMerge(memoryUserId, groups);
+    const applyMs = Date.now() - applyStart;
+    const applied = Number(result && result.groups) || 0;
+    const skipped = planned - applied;
+    console.log(`[OutputModule] 巩固期去重：${memoryUserId} 计划 ${planned} 组 / 合并 ${applied} 组 / 跳过 ${skipped} 组（扫描 ${scanMs}ms，落盘 ${applyMs}ms）`);
+    return { planned, applied, skipped, scanMs, applyMs, partition: memoryUserId };
+  }
+
   // 🧠 自我模型（反思落地，见方案 §4.6）：从高显著语义记忆 + 慢层心境轨迹里提炼
   // 「关于她自己」的稳定认知。复用归档蒸馏的同一条串行链，避免与归档/巩固同时写同一份 store
   refreshSelfModel(payload = {}) {
@@ -1316,7 +1363,9 @@ ${lines}`;
     let added = 0;
     for (const text of traits) {
       const saved = this.memoryModule.upsertSelfTrait(memoryUserId, { text, confidence: 0.6, source: 'reflect' });
-      if (saved) added++;
+      // upsertSelfTrait 返回对象（即便 saved:false 整体也 truthy），必须判 saved.saved，
+      // 否则落盘失败仍会数进 added、打出「并入 N 条」的假成功
+      if (saved && saved.saved) added++;
     }
     if (added > 0) {
       console.log(`[OutputModule] 自我模型提炼完成：${baseId} 并入 ${added} 条自我认知`);

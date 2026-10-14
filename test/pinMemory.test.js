@@ -11,7 +11,7 @@ const { ToolRegistry, TOOL_DEFINITIONS } = require('../src/core/toolRegistry');
 function makeMemory(stores = {}) {
     const mem = Object.create(MemoryModule.prototype);
     mem.userMemories = stores;
-    mem.saveUserMemories = () => {};
+    mem.saveUserMemories = () => true;
     return mem;
 }
 

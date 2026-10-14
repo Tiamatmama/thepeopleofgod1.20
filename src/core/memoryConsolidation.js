@@ -257,7 +257,7 @@ function dedupSnippet(text, max = 40) {
 // 把 pinned / semantic / archived / 系统条目 / 已巩固 五处豁免**收敛到这一个谓词**，避免散落各处漏判
 function isEligibleForMaintenance(memory) {
   if (!isConsolidationCandidate(memory)) return false; // 已排除 semantic/archived/【/已巩固/过短
-  if (memory.pinned) return false;                     // 用户明确要留的，绝不静默合并掉
+  if (memoryLifecycle.isPinned(memory)) return false;  // 用户明确要留的，绝不静默合并掉
   return true;
 }
 

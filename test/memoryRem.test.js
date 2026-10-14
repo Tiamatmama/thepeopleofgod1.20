@@ -114,3 +114,66 @@ test('buildRemPrompt：带话题号与样本，空样本/空输入返回空串',
     assert.equal(out.buildRemPrompt({ topicIds: ['T1', 'T2'], samples: [{ id: 'a', text: '   ' }] }), '');
     assert.equal(out.buildRemPrompt(null), '');
 });
+
+// —— A5：系统生成的摘要不计入滚动摘要计数 / 好感度 ——
+
+// 造一个能跑 storeMemory 的裸实例，userMemories 里预置一个完整 store
+function makeStoreMemoryModule() {
+    const store = {
+        memories: [],
+        relationshipScore: 50,
+        emotionHistory: [],
+        summaryMemory: [],
+        tombstones: [],
+        lastSummaryTime: Date.now(),
+        eventsSinceLastSummary: 0,
+        address: {}
+    };
+    const mem = Object.create(MemoryModule.prototype);
+    mem.userMemories = { 'u1__role': store };
+    mem._dirtyKeys = new Set();
+    mem._lastSweepAtByKey = new Map();
+    mem.SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+    mem.SUMMARY_EVENT_THRESHOLD = 20;
+    mem.SUMMARY_TIME_THRESHOLD = 3600000;
+    mem.saveUserMemories = () => true;
+    mem.assignTopicId = () => null;
+    mem.maintainStore = () => ({ sweep: null, evicted: 0 });
+    mem.queueVectorUpsert = () => {};
+    mem.emotionIntensityOf = () => 0;
+    return { mem, store };
+}
+
+test('A5：普通用户文本照常计入摘要计数与好感度', () => {
+    const { mem, store } = makeStoreMemoryModule();
+    mem.storeMemory({ value: 5, scene: '今天很开心' }, 'u1', '今天很开心');
+
+    assert.equal(store.eventsSinceLastSummary, 1);
+    assert.ok(store.relationshipScore > 50);
+    assert.equal(store.memories.length, 1);
+});
+
+test('A5：系统生成的摘要（正文以【开头）仍入库，但不计计数/好感度、不参与聚类', () => {
+    const { mem, store } = makeStoreMemoryModule();
+    const before = store.relationshipScore;
+    const text = '【早期对话摘要·滚动】这是系统生成的摘要正文';
+
+    mem.storeMemory({ value: 0, scene: text }, 'u1', text);
+
+    assert.equal(store.memories.length, 1);              // 照常入库（进衰减/遗忘链路）
+    assert.equal(store.memories[0].topicId, undefined);  // 不参与话题聚类
+    assert.equal(store.eventsSinceLastSummary, 0);       // 不抬高摘要触发计数
+    assert.equal(store.relationshipScore, before);       // 不动好感度
+});
+
+test('A5：计数已过阈值时，系统摘要也不会触发再摘要', () => {
+    const { mem, store } = makeStoreMemoryModule();
+    store.eventsSinceLastSummary = 20; // 已达 SUMMARY_EVENT_THRESHOLD
+    let generated = false;
+    mem.generateSummaryMemory = () => { generated = true; };
+
+    const text = '【早期对话摘要·滚动】又一份系统摘要';
+    mem.storeMemory({ value: 0, scene: text }, 'u1', text);
+
+    assert.equal(generated, false); // 系统摘要不该把自己喂成「够格再摘要」
+});

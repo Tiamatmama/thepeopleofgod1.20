@@ -120,13 +120,11 @@ if (ENABLE_HTTPS && fs.existsSync(CERT_KEY_PATH) && fs.existsSync(CERT_CRT_PATH)
     process.exit(1);
 }
 
-app.use(express.json());
-app.use(express.static(path.join(__dirname, '../../public')));
-app.use('/tts-audio', express.static(path.join(__dirname, '../data/tts_output')));
-
+// 安全响应头：必须注册在静态资源之前，否则静态文件响应会绕过这些头。
+// 注意：不要把 Content-Type 塞进这一段——serve-static 一旦发现 Content-Type 已设置，
+// 就不再按文件后缀写自身 MIME，会把 HTML/CSS/JS 当成 application/json 返回、前端整体失效。
+// JSON 的 Content-Type 单独放在静态资源之后（见下）。
 app.use((req, res, next) => {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -137,8 +135,20 @@ app.use((req, res, next) => {
   next();
 });
 
+// 请求体大小上限：挡住超大 JSON 体拖垮内存（本机自用足够，前端单条消息远小于此）
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, '../../public')));
+app.use('/tts-audio', express.static(path.join(__dirname, '../data/tts_output')));
+
+// API 响应统一按 JSON 返回（放在静态资源之后：静态文件要保留自身 MIME）
+app.use((req, res, next) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  next();
+});
+
 const InputModule = require('../core/input');
 const MemoryModule = require('../core/memory');
+const { writeServerLock, clearServerLock } = require('../storage/writeLock');
 const EmotionModule = require('../core/emotion');
 const EmotionLedger = require('../core/emotionLedger');
 const GalgameModule = require('../core/galgame');
@@ -198,9 +208,11 @@ const codingLoop = new CodingLoop({
     sessionManager
 });
 // 对话超出 200 条后，溢出的旧对话会被剪进独立归档空间；这里再把它们蒸馏成摘要写进长期记忆，
-// 随后触发一次语义巩固（情景 → 语义）与自我模型提炼（反思落地），复用同一条串行链，不会与蒸馏并发写同一份 store
+// 随后触发一次语义巩固（情景 → 语义）、巩固期去重（方向一②，默认关）与自我模型提炼（反思落地），
+// 复用同一条串行链，不会与蒸馏并发写同一份 store
 sessionManager.setArchiveHandler((payload) => outputModule.summarizeArchivedConversation(payload)
     .then(() => outputModule.consolidateUserMemories({ userId: payload && payload.userId }))
+    .then(() => outputModule.dedupUserMemories({ userId: payload && payload.userId }))
     .then(() => outputModule.refreshSelfModel({ userId: payload && payload.userId, sessionId: payload && payload.sessionId })));
 // 角色时间表：默认关闭，到点由角色自己开口；落 data/schedule.json
 const scheduleStore = new ScheduleStore();
@@ -362,6 +374,16 @@ function requireAdmin(req, res, next) {
     next();
 }
 
+// 【0c · 归属越权 — 云端版本待启用，本机版不校验】
+// 现状（本机单人自用）：记忆侧的 userId 由客户端提交（req.query.userId / body.userId / WS data.userId），
+//   服务端只验「会话有效」，不比对该 userId 是否属于当前登录用户。本地自用无威胁，暂不拦截。
+// 为何现在可以不管：qq_/bili_ 前缀的 id 均为系统生成的（非用户自选），不存在伪造他人身份的空间。
+// 云端启用时（CODING_ACCESS=cloud，届时另开版本）：归属必须由 session 推导，
+//   客户端传的 userId 只当 persona（角色分档），不得当账号身份。落地形态照抄既有 codingOwner：
+//     const owner = session.username;            // 账号身份只认登录名
+//     const persona = req.query.userId;          // 客户端值只用于分档，不用于鉴权
+//   即：请求里的「账号维度」与 session.username 不一致时拒绝（403），或直接忽略之、一律用 session.username 读档。
+// 注意：存量档名为 qq_xxx__role 形态、无 owner 字段，换键会让旧档失联，需配套迁移方案。
 function requireLogin(req, res, next) {
     const sessionId = req.headers['x-session-id'] || req.query.sessionId;
     const session = authModule.validateSession(sessionId);
@@ -371,6 +393,9 @@ function requireLogin(req, res, next) {
     }
 
     req.user = session;
+    // 【云端版本启用点】本机版到此为止；上云端后在此加归属校验，例如：
+    // const requestedOwner = req.query.userId || req.body?.userId;
+    // if (requestedOwner && requestedOwner !== session.username && !CODING_CLOUD_MODE) { ... }
     next();
 }
 
@@ -421,6 +446,11 @@ function rateLimit(req, res, next) {
     next();
 }
 
+// 【B4 · CSRF 防护 — 云端版本待启用，本机版未挂载】
+// 现状（本机单人自用）：本函数未在任何路由上 app.use 挂载，属「预留但未启用」。
+// 为何现在可以不管：本机版仅监听回环地址、无跨站攻击面。
+// 云端启用时（CODING_ACCESS=cloud，届时另开版本）：在写操作路由前挂载 app.use(csrfProtect)，
+//   并让前端在请求头带上 x-csrf-token（与 securityModule.validateCSRFToken 配套）。
 function csrfProtect(req, res, next) {
     if (req.method === 'GET' || req.method === 'OPTIONS') {
         return next();
@@ -714,10 +744,13 @@ async function processInput(data) {
     const personaScope = sessionManager.resolvePersonaScope(userIdentifier, data?.data);
     const memoryKey = memoryModule.normalizeScopeKey(userIdentifier, personaScope);
     const storedMemory = memoryModule.storeMemory(processedInput, memoryKey, data?.data);
-    if (storedMemory) {
+    if (!storedMemory.stored) {
+      console.log('memoryModule.storeMemory 内容被过滤');
+    } else if (storedMemory.persisted) {
       console.log('memoryModule.storeMemory 完成');
     } else {
-      console.log('memoryModule.storeMemory 内容被过滤');
+      // 内容记得住却没落盘：与「内容被过滤」分开报，便于运维区分两类失败（重启即丢）
+      console.error('memoryModule.storeMemory 落盘失败，本条记忆未持久化');
     }
     
     emotionModule.updateEmotion(processedInput.value, sessionId, userIdentifier, processedInput.signals);
@@ -1000,6 +1033,9 @@ app.get('/api/summary', requireLogin, (req, res) => {
         return res.json({
             recentMemories: [],
             summaryMemories: [],
+            pinnedCount: 0,
+            associations: [],
+            mergedGroups: [],
             address: {},
             currentRelationshipScore: 0,
             totalMemoryCount: 0,
@@ -1010,8 +1046,22 @@ app.get('/api/summary', requireLogin, (req, res) => {
     res.json(memoryModule.getAllMemoriesWithSummary(userId));
 });
 
+// 去重合并的可恢复入口（DB-6 同款透明，无 token）：撤销某次合并——把被并入条复原、扣回保留条权重。
+// 与 CLI `dedup-apply.js --rollback` 等价；面板「去重合并（可恢复）」区块据此调用。
+app.post('/api/memory/rollback-dedup', requireLogin, (req, res) => {
+    try {
+        const { userId, keepId } = req.body || {};
+        if (!userId) return res.status(400).json({ success: false, message: '缺少 userId' });
+        if (!keepId) return res.status(400).json({ success: false, message: '缺少 keepId' });
+        const result = memoryModule.rollbackDedupMerge(userId, keepId);
+        res.json({ success: true, ...result });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 // 称呼的手动覆盖入口：面板上改了就存，之后每轮提示词都按改后的来
-app.post('/api/address', (req, res) => {
+app.post('/api/address', requireLogin, (req, res) => {
     try {
         const { userId, roleCallsUser = '', userCallsRole = '' } = req.body || {};
         if (!userId) {
@@ -3871,12 +3921,34 @@ app.post('/api/server/shutdown', requireHost, (req, res) => {
     res.json({ success: true, message: '服务器正在关闭...' });
     
     setTimeout(() => {
+        flushMemoryOnExit();
         process.exit(0);
     }, 1000);
 });
 
+// 全局错误兜底：只兜「没被各路由内 try/catch 接住」的错误（请求体解析失败/过大、同步抛错等）。
+// 路由内已自行 catch 的响应维持原样——全量改写那百余处状态码无 HTTP 契约测试兜底，属盲改，不做。
+// 这里保证：漏网错误只写服务端日志，向客户端回一句通用话术，不回吐 error.message / 堆栈。
+app.use((err, req, res, next) => {
+    if (res.headersSent) {
+        return next(err);
+    }
+    const label = `${req.method} ${req.path}`;
+    if (err && err.type === 'entity.too.large') {
+        console.error(`[Server] 请求体过大 ${label}`);
+        return res.status(413).json({ success: false, message: '请求体过大' });
+    }
+    if (err && err.type === 'entity.parse.failed') {
+        console.error(`[Server] 请求体解析失败 ${label}`);
+        return res.status(400).json({ success: false, message: '请求体格式错误' });
+    }
+    console.error(`[Server] 未捕获错误 ${label}:`, (err && err.stack) ? err.stack : err);
+    return res.status(500).json({ success: false, message: '服务器内部错误' });
+});
+
 const PORT = config.serverPort || 41888;
-const HOST = process.env.NODE_ENV === 'production' ? '0.0.0.0' : '0.0.0.0';
+// 本机自用：绑回回环地址，局域网/公网无法直连（若需手机/平板访问，再改回 0.0.0.0）
+const HOST = '127.0.0.1';
 
 // 自主发言调度和 QQ 心跳与端口无关，只在第一个起来的端口上跑一遍。
 // 只开 HTTPS 时若把它们挂在 HTTP 的回调里，就永远不会启动
@@ -3884,10 +3956,34 @@ let started = false;
 function onServerReady() {
     if (started) return;
     started = true;
+    // 🔒 落服务锁：供 CLI 维护脚本探测「服务是否在跑」→ 拒绝并发整档写（方向二·持久化并发）
+    writeServerLock(memoryModule.storagePath);
     console.log(`当前使用API: ${inputModule.getCurrentAPIName()}`);
     systemNarrator.start();
     startQQHeartbeat();
 }
+
+// 退出收尾：先把内存里尚未落盘的脏记忆刷到盘（close 内部 clearTimeout + flushDirty），
+// 再清掉服务锁。任一环节失败都只告警，不挡住退出
+function flushMemoryOnExit() {
+    try {
+        memoryModule.close();
+    } catch (error) {
+        console.error('[Server] 退出前刷记忆失败:', (error && error.message) ? error.message : error);
+    }
+    clearServerLock(memoryModule.storagePath);
+}
+
+// 退出时清掉服务锁（正常退出/process.exit 都会触发；信号残留由 pid 存活检测兜底）
+process.on('exit', flushMemoryOnExit);
+
+// Ctrl+C / kill 默认不触发 'exit' 事件——不显式接上就会丢掉 30s 节流窗口里还没落盘的记忆
+['SIGINT', 'SIGTERM'].forEach((signal) => {
+    process.on(signal, () => {
+        flushMemoryOnExit();
+        process.exit(0);
+    });
+});
 
 // 监听失败兜底：端口占用等错误给出人话提示并退出，而不是未捕获异常崩溃
 function onListenError(fallbackPort) {

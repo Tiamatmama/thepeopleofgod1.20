@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
-const { execSync, exec } = require('child_process');
+const { execSync, exec, execFileSync } = require('child_process');
 
 // 编程沙箱（她的代码自留地）😀
 // 跟研究平台并列的另一块地：任务板、代码工作台、运行日志、多人格讨论记录，
@@ -501,16 +501,18 @@ class CodingCenter {
     }
   }
 
-  // 跑一条 git 子命令（在工作区内）。参数含空格时加引号；失败返回 stderr。
+  // 跑一条 git 子命令（在工作区内）。参数走 execFileSync，不经 shell：
+  // 含空格/引号/&|; 的 ref、message 会被当成完整参数原样传给 git，既不会破串也不会有注入面。
   git(userId, taskId, args = [], options = {}) {
     const dir = this.taskDir(userId, taskId);
     if (!dir || !fs.existsSync(dir)) {
       return { success: false, error: `工作区不存在: ${taskId}` };
     }
-    const argv = Array.isArray(args) ? args : [];
-    const command = ['git', ...argv].map(a => (/\s/.test(String(a)) ? `"${String(a)}"` : String(a))).join(' ');
+    const argv = Array.isArray(args) ? args.map(String) : [];
+    // command 仅作人类可读展示/日志用，不参与执行
+    const command = ['git', ...argv].join(' ');
     try {
-      const stdout = execSync(command, {
+      const stdout = execFileSync('git', argv, {
         cwd: dir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],

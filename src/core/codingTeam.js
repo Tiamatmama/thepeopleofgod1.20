@@ -165,15 +165,25 @@ function applyVerdictTransition(idea, verdict) {
 }
 
 const SKILL_SNIPPET_LIMIT = 1200; // 单个技能要点最多喂这么多字，防止上下文膨胀
+const READ_TOOL_MAX_ROUNDS = 4;     // 人格发言里最多允许几轮「读工具 → 再读」；用尽后强制收敛成结论
+const READ_TOOL_OUTPUT_LIMIT = 6000; // 单次只读工具结果回填给模型的最大字节，防上下文膨胀
 
 class CodingTeam {
   // coding: CodingCenter（讨论/巡检落盘）；skills: SkillLibrary（给人格带技能）；
-  // api: 独立 UnifiedAPI（纯文本讨论，不需要工具循环）；sessionManager: 取主控的名字
-  constructor({ coding, skills, api, sessionManager }) {
+  // api: 独立 UnifiedAPI；sessionManager: 取主控的名字；
+  // readTools: 可选只读工具 { definitions, execute }——注入后人格发言可先读真实代码再断言；
+  //            不注入（默认 null）时 discuss 行为与原来完全一致，既有的纯文本调用方不受影响。
+  constructor({ coding, skills, api, sessionManager, readTools = null }) {
     this.coding = coding;
     this.skills = skills;
     this.api = api;
     this.sessionManager = sessionManager;
+    this.readTools = (readTools
+      && Array.isArray(readTools.definitions)
+      && readTools.definitions.length
+      && typeof readTools.execute === 'function')
+      ? readTools
+      : null;
     this._skillCache = {};
     this.patrolTimer = null;
     this.patrolCursor = 0; // 已巡检到的最新运行时间戳，避免重复报警
@@ -348,7 +358,7 @@ class CodingTeam {
           ? `议题：${safeTopic}${fencedContext}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
           : `议题：${safeTopic}${fencedContext}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
         emit('speech');
-        const text = await this.speak(persona, ask);
+        const text = this.readTools ? await this.speakWithTools(persona, ask) : await this.speak(persona, ask);
         transcript.push({ persona: persona.name, personaId: persona.id, round, kind: 'speech', text });
       }
     }
@@ -363,7 +373,7 @@ class CodingTeam {
       const point = String(r.point || '').trim();
       const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请针对「${to.name}」的发言做定向反驳或补充${point ? `，重点回应这一点：${point}` : ''}。要指名道姓、给出理由，别泛泛而谈。`;
       emit('rebuttal');
-      const text = await this.speak(from, ask);
+      const text = this.readTools ? await this.speakWithTools(from, ask) : await this.speak(from, ask);
       transcript.push({ persona: from.name, personaId: from.id, round: roundCount, kind: 'rebuttal', toName: to.name, text });
     }
 
@@ -704,6 +714,72 @@ class CodingTeam {
         { role: 'system', content: this.buildPersonaPrompt(persona) },
         { role: 'user', content: ask }
       ]);
+    } catch (error) {
+      return `（${persona.name} 这轮调用失败：${error.message}）`;
+    }
+  }
+
+  // 只读工具循环的系统提示：仅在注入 readTools 时追加到人格提示后面
+  buildReadToolPrompt() {
+    const defs = this.readTools.definitions.map((d) => {
+      const fn = d.function || {};
+      const params = fn.parameters && fn.parameters.properties
+        ? Object.keys(fn.parameters.properties).join('、')
+        : '';
+      return `- ${fn.name}(${params})：${fn.description || ''}`;
+    }).join('\n');
+    return [
+      '你手上有一组只读工具，可以在发言前先读项目里的真实代码，把判断落在证据上：',
+      defs,
+      '读工具纪律：',
+      '- 凡是涉及代码事实（某函数怎么实现、某文件有没有某段逻辑、报错在哪一行），先读再断言；不许凭印象编造。',
+      '- 断言要给出「文件路径 + 行号」；读不到、工具报错、或项目里确实没有，就明说读不到，绝不编。',
+      '- 只读、不改；一次读一点，够用就停，别把整个仓库过一遍。'
+    ].join('\n');
+  }
+
+  // 执行一次只读工具调用，返回回填给模型的文本（失败也返回文本观察，不中断讨论）
+  async runReadTool(call) {
+    let name = '';
+    let args = {};
+    try {
+      name = String((call && call.function && call.function.name) || '');
+      const rawArgs = call && call.function ? call.function.arguments : '';
+      args = rawArgs ? JSON.parse(rawArgs) : {};
+    } catch (error) {
+      return `（只读工具参数解析失败：${error.message}）`;
+    }
+    try {
+      const out = await this.readTools.execute(name, args);
+      return boundText(String(out == null ? '' : out), READ_TOOL_OUTPUT_LIMIT);
+    } catch (error) {
+      return `（只读工具 ${name} 执行失败：${error.message}）`;
+    }
+  }
+
+  // 带只读工具的人格发言：模型先请求读代码 → 本地执行 → 回填观察 → 再判断；
+  // 轮次用尽后强制收敛成结论。契约与 speak 相同（返回字符串，失败也返回文本不中断讨论）。
+  async speakWithTools(persona, ask) {
+    const messages = [
+      { role: 'system', content: `${this.buildPersonaPrompt(persona)}\n\n${this.buildReadToolPrompt()}` },
+      { role: 'user', content: ask }
+    ];
+    try {
+      for (let round = 0; round < READ_TOOL_MAX_ROUNDS; round++) {
+        const result = await this.api.callAPI(messages, null, { temperature: 0.4, tools: this.readTools.definitions });
+        const message = (result && result.choices && result.choices[0] && result.choices[0].message) || {};
+        const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+        if (!toolCalls.length) return String(message.content || '').trim();
+        messages.push({ role: 'assistant', content: message.content || '', tool_calls: message.tool_calls });
+        for (const call of toolCalls) {
+          const observation = await this.runReadTool(call);
+          messages.push({ role: 'tool', tool_call_id: call.id, content: observation });
+        }
+      }
+      // 轮次用尽：不再挂工具，强制给结论
+      messages.push({ role: 'user', content: '（只读轮次已用尽）现在不要再调工具，直接基于上面读到的内容给出你的判断与建议。' });
+      const finalResult = await this.api.callAPI(messages, null, { temperature: 0.4 });
+      return String((finalResult && finalResult.choices && finalResult.choices[0] && finalResult.choices[0].message && finalResult.choices[0].message.content) || '').trim();
     } catch (error) {
       return `（${persona.name} 这轮调用失败：${error.message}）`;
     }

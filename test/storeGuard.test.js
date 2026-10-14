@@ -116,3 +116,23 @@ test('MemoryModule.guardUserMemoryStore：启动时清 tmp 并隔离坏记忆文
     cleanup(root);
   }
 });
+
+test('quarantineCorruptFiles：隔离时原档字节原样保留、原名不再被当数据档（V1）', () => {
+  const dir = makeTempDir();
+  try {
+    const original = '{ "memories": [ 半截的坏内容';
+    const target = path.join(dir, 'u1__role.json');
+    fs.writeFileSync(target, original);
+
+    const report = quarantineCorruptFiles(dir, { stamp: 99 });
+    assert.equal(report.quarantined.length, 1);
+
+    const renamed = path.join(dir, 'u1__role.json.corrupt-99');
+    assert.equal(fs.existsSync(renamed), true);
+    assert.equal(fs.readFileSync(renamed, 'utf8'), original); // 改名不动内容，原字节完整保留
+    assert.equal(fs.existsSync(target), false);               // 原名让位，加载器扫不到
+    assert.equal(renamed.endsWith('.json'), false);           // 只认 .json → 不再被当记忆档加载
+  } finally {
+    cleanup(dir);
+  }
+});

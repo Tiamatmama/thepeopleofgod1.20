@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
@@ -73,7 +74,9 @@ class AuthModule {
     }
     
     createDefaultAdmin() {
-        const hashedPassword = bcrypt.hashSync("People's Republic of China", 10);
+        // 默认口令外置到 .env（DEFAULT_ADMIN_PASSWORD）；未配置时回落到原值，保证本机首启仍能登录
+        const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD || "People's Republic of China";
+        const hashedPassword = bcrypt.hashSync(defaultPassword, 10);
         this.users['管理员'] = {
             username: '管理员',
             password: hashedPassword,
@@ -187,7 +190,8 @@ class AuthModule {
     }
     
     generateSessionId() {
-        return `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        // 用 CSPRNG 生成会话 ID：旧实现的 Math.random() 可预测，攻击者能猜到他人 session
+        return crypto.randomUUID();
     }
     
     getUser(username) {

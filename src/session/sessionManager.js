@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 // 在场对话硬下限：会话文件里始终保留最近这么多条，任何一次归档都不会把它削得更少
@@ -63,11 +64,11 @@ class SessionManager {
   }
 
   generateSessionId() {
-    return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    return `session_${crypto.randomUUID()}`;
   }
 
   generateUserId() {
-    return `user_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    return `user_${crypto.randomUUID()}`;
   }
 
   normalizeName(name) {

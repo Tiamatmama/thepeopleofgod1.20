@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 
 class SecurityModule {
@@ -17,26 +15,10 @@ class SecurityModule {
         this.accountFailures = new Map();
         this.maxAccountFailures = 10;
         this.accountLockMs = 15 * 60 * 1000;
-    }
-
-    sanitizeFilename(filename) {
-        if (!filename) return '';
-        return filename.replace(/[\\/:*?"<>|\x00-\x1F]/g, '_').replace(/\.{2,}/g, '.');
-    }
-
-    validatePath(baseDir, userPath) {
-        if (!userPath || typeof userPath !== 'string') {
-            return null;
-        }
-        
-        const sanitizedPath = this.sanitizeFilename(userPath);
-        const fullPath = path.join(baseDir, sanitizedPath);
-        
-        if (!fullPath.startsWith(baseDir)) {
-            return null;
-        }
-        
-        return fs.existsSync(fullPath) ? fullPath : null;
+        // 过期项清理节流：挂在每请求都走的 checkRateLimit 上，最多每 5 分钟扫一次，
+        // 免得 csrfTokens / rateLimitStore / accountFailures 三张 Map 只增不减。
+        this.lastCleanupAt = 0;
+        this.cleanupIntervalMs = 5 * 60 * 1000;
     }
 
     sanitizeInput(input) {
@@ -89,6 +71,13 @@ class SecurityModule {
 
     checkRateLimit(ip) {
         const now = Date.now();
+
+        // 顺手清理过期项（节流：最多每 cleanupIntervalMs 一次）
+        if (now - this.lastCleanupAt >= this.cleanupIntervalMs) {
+            this.lastCleanupAt = now;
+            this.cleanExpiredTokens();
+        }
+
         const minute = Math.floor(now / 60000);
         
         if (!this.rateLimitStore.has(ip)) {

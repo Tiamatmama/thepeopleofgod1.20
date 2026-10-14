@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 class GalgameModule {
   // 确保存储目录存在
@@ -134,7 +135,8 @@ class GalgameModule {
 
       this.ensureStorageDir(this.storagePath);
 
-      fs.writeFileSync(this.relationshipFile, JSON.stringify(this.relationships, null, 2));
+      // 原子写：先写临时文件再 rename，崩溃/断电时不会留下半截 JSON 导致好感度档损坏
+      writeJsonAtomicSync(this.relationshipFile, this.relationships);
     } catch (error) {
       console.error('保存关系状态失败:', error);
     }

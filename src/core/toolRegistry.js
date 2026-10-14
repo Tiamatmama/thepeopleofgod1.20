@@ -1715,7 +1715,9 @@ class ToolRegistry {
       if (!target) {
         return { success: false, error: '没找到这条记忆（编号不属于当前对话的记忆）' };
       }
-      this.memory.setMemoryPinned(key, target.id, true);
+      if (!this.memory.setMemoryPinned(key, target.id, true)) {
+        return { success: false, error: '记忆落盘失败，这次钉住没有生效，请稍后再试' };
+      }
       return {
         success: true,
         pinned: true,
@@ -1754,7 +1756,9 @@ class ToolRegistry {
         message: `这条记忆本来就已经钉住了：${this.memorySnippet(only.data)}`
       };
     }
-    this.memory.setMemoryPinned(key, only.id, true);
+    if (!this.memory.setMemoryPinned(key, only.id, true)) {
+      return { success: false, error: '记忆落盘失败，这次钉住没有生效，请稍后再试' };
+    }
     return {
       success: true,
       pinned: true,
@@ -1782,7 +1786,9 @@ class ToolRegistry {
       if (!target) {
         return { success: false, error: '没找到这条记忆（编号不属于当前对话的记忆）' };
       }
-      this.memory.setMemoryPinned(key, target.id, false);
+      if (!this.memory.setMemoryPinned(key, target.id, false)) {
+        return { success: false, error: '记忆落盘失败，这次解钉没有生效，请稍后再试' };
+      }
       return {
         success: true,
         pinned: false,
@@ -1821,7 +1827,9 @@ class ToolRegistry {
         message: `这条记忆本来就没有被钉住，无需解钉：${this.memorySnippet(only.data)}`
       };
     }
-    this.memory.setMemoryPinned(key, only.id, false);
+    if (!this.memory.setMemoryPinned(key, only.id, false)) {
+      return { success: false, error: '记忆落盘失败，这次解钉没有生效，请稍后再试' };
+    }
     return {
       success: true,
       pinned: false,

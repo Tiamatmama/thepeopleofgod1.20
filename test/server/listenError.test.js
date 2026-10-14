@@ -12,8 +12,10 @@ const ROOT = path.resolve(__dirname, '..', '..');
 // 占住一个端口，验证 server 在 EADDRINUSE 时能给出人话提示并以非 0 退出（而非未捕获崩溃）。
 test('server：端口被占用时输出人话提示并以非 0 退出', async () => {
     const blocker = http.createServer((req, res) => res.end('blocked'));
+    // 占位必须与 server 实际绑定的地址一致：server 现绑 127.0.0.1，
+    // 若这里仍绑 0.0.0.0，Windows 下两者不冲突（server 能照常起），EADDRINUSE 路径就测不到
     const port = await new Promise((resolve) => {
-        blocker.listen(0, '0.0.0.0', () => resolve(blocker.address().port));
+        blocker.listen(0, '127.0.0.1', () => resolve(blocker.address().port));
     });
 
     const child = spawn(process.execPath, [SERVER_ENTRY], {

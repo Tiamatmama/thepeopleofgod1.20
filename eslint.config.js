@@ -60,12 +60,16 @@ module.exports = [
         languageOptions: { globals: { ...nodeGlobals } }
     },
     {
+        // 前端纯逻辑脚本（如 UMD 的 coding-board.js）：浏览器/Worker 下 self、window 是运行环境给的
+        files: ['public/**/*.js'],
+        languageOptions: { globals: { ...nodeGlobals, self: 'readonly', window: 'readonly' } }
+    },
+    {
         ignores: [
             'node_modules/**',
             'data/**',
             'backups/**',
             'coverage/**',
-            'public/**',
             'skills/**',
             '.trae/**',
             'assets/**'

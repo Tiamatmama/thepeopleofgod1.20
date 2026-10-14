@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 // 情绪状态层：把「她此刻什么心情」放在对话上下文之外，持久化保存，让心情能跨轮、跨重启延续。
 // 设计要点（对应「情感连续性」方案）：
@@ -100,7 +101,8 @@ class EmotionModule {
 
   save() {
     try {
-      fs.writeFileSync(STORAGE_PATH, JSON.stringify({ version: 1, states: this.states }, null, 2), 'utf8');
+      // 原子写：先写临时文件再 rename，崩溃/断电时不会留下半截 JSON 导致下次读取失败
+      writeJsonAtomicSync(STORAGE_PATH, { version: 1, states: this.states });
     } catch (error) {
       console.error('[情绪] 状态落盘失败:', error.message);
     }
@@ -305,12 +307,6 @@ class EmotionModule {
   // 获取当前情绪状态（按时间投影到此刻，同样不写回）
   getCurrentEmotions(sessionId = 'default', userId = 'default') {
     return this.projectEmotions(sessionId, userId);
-  }
-
-  // 情绪时间衰减：把投影结果落盘（保留旧接口名）
-  decayEmotions(sessionId = 'default', userId = 'default') {
-    this.advanceState(this.getEmotionState(sessionId, userId));
-    this.save();
   }
 
   // 重置情绪状态

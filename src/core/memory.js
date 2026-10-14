@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const OptimizedStorage = require('../storage/optimizedStorage');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
+const { withFileLock } = require('../storage/writeLock');
 const { cleanTempFiles, quarantineCorruptFiles } = require('../storage/storeGuard');
 const storeSchema = require('../storage/storeSchema');
 const MemoryVectorStore = require('../learning/memoryVectorStore');
@@ -49,17 +49,25 @@ function maskKey(k) {
   });
 }
 
+// 记忆键的落盘安全基线：userId 来自客户端，键会被 path.join 拼成 `${key}.json`，
+// 一旦含路径分隔符（../ 或绝对路径）就能越出 data/ 写到别处，甚至命中他人档。
+// 这里只做「负向拒绝」——不用正向白名单（\w 是 ASCII-only，会把中文/空格/emoji 昵称整类误杀）；
+// 非法键一律回落 'default' + 告警，不抛错（保住 normalizeScopeKey/baseUserKey 返回值恒为 string 的契约）。
+function safeScopeBase(userId) {
+  const raw = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
+  if (raw === '.' || raw === '..' || /[/\\]/.test(raw) || raw !== path.basename(raw)) {
+    console.warn(`[Memory] 非法记忆键（含路径分隔符或非法段）已回落 default: ${JSON.stringify(raw)}`);
+    return 'default';
+  }
+  return raw;
+}
+
 class MemoryModule {
   constructor() {
     this.userMemories = {};
     
     this.SUMMARY_EVENT_THRESHOLD = 20;
     this.SUMMARY_TIME_THRESHOLD = 3600000;
-    
-    this.optimizedStorage = new OptimizedStorage(
-      path.join(__dirname, '../../data/memory_cache'),
-      { maxMemoryItems: 100, maxDiskItems: 5000, compressData: true }
-    );
 
     // 🧠 记忆的向量索引（Qdrant）。本地 JSON 才是真相源，向量只是 best-effort 双写，
     // 实例化失败/云端不通都不影响记忆主流程
@@ -90,8 +98,11 @@ class MemoryModule {
     this._dirtyKeys = new Set();
     this._flushTimer = null;
     this._flushDelayMs = 30 * 1000;          // 30s 合并写一次
-    this._lastSweepAt = 0;                    // 上次全量遗忘扫描时间
-    this.SWEEP_INTERVAL_MS = 10 * 60 * 1000;  // 遗忘扫描节流：10 分钟跑一次
+    this._lastSweepAtByKey = new Map();       // 各用户上次全量遗忘扫描时间（按 key 分桶）
+    this.SWEEP_INTERVAL_MS = 10 * 60 * 1000;  // 遗忘扫描节流：每个用户各自 10 分钟跑一次
+    // 记忆落盘失败累计（可读观测字段）：多个调用点忽略 saveUserMemories 返回值，
+    // 统一在 saveUserMemories 的 catch 里集中计数，不再逐点加 if
+    this.saveFailures = 0;
   }
   
   ensureStorageDir() {
@@ -131,7 +142,7 @@ class MemoryModule {
   //  - ai  ：AI 态记忆（元层面交互：查代码/跑脚本/系统自检等）
   // 已带分档后缀的键原样返回（幂等）；角色态只读 role 档，AI 态由上层合并读取两档
   normalizeScopeKey(userId, scope = 'role') {
-    const base = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
+    const base = safeScopeBase(userId);
     if (/__(?:role|ai)$/.test(base)) return base;
     return `${base}__${scope === 'ai' ? 'ai' : 'role'}`;
   }
@@ -139,7 +150,7 @@ class MemoryModule {
   // 自我模型的存储键：剥掉角色态/AI 态分档后缀，回到「这个用户本人」。
   // 这样 ledger（用裸 userId 写）与提示词注入（用分档键读）能对齐到同一份自我认知
   baseUserKey(userId) {
-    const base = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
+    const base = safeScopeBase(userId);
     return base.replace(/__(?:role|ai)$/, '') || 'default';
   }
 
@@ -257,12 +268,30 @@ class MemoryModule {
     };
     
     const filePath = path.join(userMemDir, `${key}.json`);
+    // 前向兼容守卫（方向二）：磁盘档来自更新版本时拒绝降级覆盖——否则
+    // 「升级写过一次 → 降级跑一次」就把新版本才认识的字段抹掉，且无法回滚
+    if (userStore.futureVersion) {
+      console.warn(`[Memory] 用户 ${key} 的记忆档来自更新版本，拒绝降级写入`);
+      return false;
+    }
     try {
       // 落盘前盖上结构版本号（方向二）：格式演进后可识别旧档、可迁移/回滚
-      writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.userMemory));
+      // 整档写加文件锁（方向二·持久化并发）：与其它进程的写尽力串行化；
+      // 抢不到锁时 fail-open 照常写（可用性优先），故只降低、不能根除交错写坏的可能
+      withFileLock(filePath, () => {
+        writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.userMemory));
+      });
       console.log(`[Memory] 用户 ${key} 的记忆已保存`);
+      return true;
     } catch (error) {
+      // 写失败必须让调用方知道（方向二）：返回值 = 是否真的落盘成功，调用方据此决定是否报成功。
+      // 其余忽略返回值的调用点不逐点加 if，统一在这里集中计数 + 首次告警（可读字段 this.saveFailures）
+      this.saveFailures = (this.saveFailures || 0) + 1;
       console.error(`[Memory] 保存用户 ${key} 记忆失败:`, error);
+      if (this.saveFailures === 1) {
+        console.warn('[Memory] 记忆落盘开始出现失败（首次告警）；后续失败只累计在 this.saveFailures，不再逐条刷屏');
+      }
+      return false;
     }
   }
   
@@ -276,7 +305,8 @@ class MemoryModule {
         const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         // 前向兼容守卫（方向二）：档来自更新构建时告警——继续按当前字段兜底读取，
         // 但不静默假装一切正常，便于发现「降级后读旧档」的情况
-        if (storeSchema.isFutureVersion(data, storeSchema.CURRENT_VERSIONS.userMemory)) {
+        const futureVersion = storeSchema.isFutureVersion(data, storeSchema.CURRENT_VERSIONS.userMemory);
+        if (futureVersion) {
           console.warn(`[Memory] 用户 ${maskKey(key)} 的记忆档版本 ${storeSchema.readVersion(data)} 高于当前 ${storeSchema.CURRENT_VERSIONS.userMemory}，可能由更新版本写入`);
         }
         this.userMemories[key] = {
@@ -288,7 +318,9 @@ class MemoryModule {
           lastSummaryTime: data.lastSummaryTime || Date.now(),
           eventsSinceLastSummary: data.eventsSinceLastSummary || 0,
           address: this.normalizeAddress(data.address),
-          initialized: true
+          initialized: true,
+          // 标记来源版本：本档来自更新版本时，saveUserMemories 拒绝降级覆盖
+          futureVersion
         };
         console.log(`[Memory] 加载了用户 ${maskKey(key)} 的 ${this.userMemories[key].memories.length} 条记忆`);
       } catch (error) {
@@ -319,6 +351,8 @@ class MemoryModule {
 
   // 写入一条长期记忆：data 存用户的原话（缺失时退回语义场景摘要），供后续召回注入提示词
   // userId 可带分区后缀（xxx__ai）；不带的按角色态处理——落库、向量、好感度、摘要都跟同一个键走
+  // 返回 { stored, persisted, memory }：stored=是否记住一条内容（false=内容被过滤）；
+  // persisted=是否落盘成功（false=重启即丢）；memory=构造出的记忆条目
   storeMemory(processedInput, userId = 'default', rawText = '') {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
@@ -363,18 +397,23 @@ class MemoryModule {
       // 🧠 本地落完后异步双写一份向量，不 await、不阻塞回复，云端挂了只警告
       this.queueVectorUpsert(key, memory);
     }
-    
-    this.updateRelationshipScore(value, memory.type, key);
-    
-    userStore.eventsSinceLastSummary++;
-    
-    if (this.shouldGenerateSummary(key)) {
-      this.generateSummaryMemory(key);
+
+    // 正文以【开头的是系统生成的摘要（滚动归档摘要等），不是「用户/她的经历」：
+    // 不计好感度、不抬高滚动摘要的触发计数，否则摘要自己会把计数喂大，加速再摘要。
+    // 它们仍照常入库、进入衰减/遗忘链路，只是不参与对话侧的统计
+    const isSystemSummary = text.startsWith('【');
+    if (!isSystemSummary) {
+      this.updateRelationshipScore(value, memory.type, key);
+      userStore.eventsSinceLastSummary++;
+      if (this.shouldGenerateSummary(key)) {
+        this.generateSummaryMemory(key);
+      }
     }
+
+    const persisted = this.saveUserMemories(key);
     
-    this.saveUserMemories(key);
-    
-    return memory;
+    // 三类结果分开交给调用方（而不是塌进同一个 else）：内容被过滤 / 落盘失败 / 成功
+    return { stored: text.length > 0, persisted, memory };
   }
 
   // 🧠 阶段 4｜多模态汇入：把视觉/屏幕记忆（camera/screen 的文字总结）写进主记忆生命周期。
@@ -450,7 +489,7 @@ class MemoryModule {
       }
     }
 
-    return this.storeMemory({ value: 0, scene: text }, userId, text);
+    return this.storeMemory({ value: 0, scene: text }, userId, text).memory;
   }
 
   // 🧠 巩固（阶段 2）：挑出可被抽象成「语义结论」的情景记忆候选（纯逻辑在 memoryConsolidation）
@@ -561,6 +600,12 @@ class MemoryModule {
     return { restored, removed };
   }
 
+  // 🧠 巩固期去重（方向一②）：取某分区内全部原始记忆（只读，供 planDedupMerge 扫描）。
+  // 返回数组引用；planDedupMerge 只读不改，调用方据计划再走 applyDedupMerge。
+  getDedupMemories(userId = 'default') {
+    return this.getUserMemoryStore(userId).memories;
+  }
+
   // 🧠 巩固期去重合并（方向一②）：按 planDedupMerge 产出的组，把「归一化正文完全相同」的情景记忆
   // 合并成一条。保留条聚合权重（recallCount 求和 / salience 不降 / lastRecallAt 取最新），被并入条
   // 转 archived 退出召回池并留溯源——与语义巩固同款「可回滚」。pinned / 系统 / 已归档条目本就不在
@@ -667,6 +712,25 @@ class MemoryModule {
     return { restored, kept: !!keep };
   }
 
+  // 🧠 去重合并的可恢复入口（DB-6 同款透明）：列出「曾被去重合并」的保留条及其并入项，
+  // 面板/接口据此提供一键撤销（rollbackDedupMerge）。只读，不改动 store。
+  getDedupMergedGroups(userId = 'default') {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const groups = [];
+    for (const memory of userStore.memories) {
+      if (!memory || !Array.isArray(memory.mergedIds) || memory.mergedIds.length === 0) continue;
+      const raw = typeof memory.data === 'string' ? memory.data : String(memory.value || '');
+      groups.push({
+        keepId: String(memory.id),
+        text: raw.replace(/\s+/g, ' ').trim().slice(0, 60),
+        mergedCount: memory.mergedIds.length,
+        mergedIds: memory.mergedIds.map(String)
+      });
+    }
+    return groups;
+  }
+
   // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本。
   // 排除 REM 联想条（kind='association'）——联想只是弱猜测，不进正式注入，避免污染既有结论
   getSemanticMemories(userId = 'default', limit = 5) {
@@ -732,20 +796,37 @@ class MemoryModule {
     }
     const filePath = path.join(this.selfModelDir, `${key}.json`);
     let model = selfModelModule.normalizeModel(null);
+    let futureVersion = false;
     if (fs.existsSync(filePath)) {
       try {
-        model = selfModelModule.normalizeModel(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+        const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        // 前向兼容守卫（方向二）：版本判定必须作用在 raw 上——normalizeModel 是白名单重建，
+        // 只回 version/updatedAt/traits，会把 schemaVersion 抹掉，对归一化后的对象判版本永远为 v1
+        futureVersion = storeSchema.isFutureVersion(raw, storeSchema.CURRENT_VERSIONS.selfModel);
+        if (futureVersion) {
+          console.warn(`[Memory] 用户 ${maskKey(key)} 的自我模型档版本 ${storeSchema.readVersion(raw)} 高于当前 ${storeSchema.CURRENT_VERSIONS.selfModel}，可能由更新版本写入`);
+        }
+        model = selfModelModule.normalizeModel(raw);
       } catch (error) {
         console.error(`[Memory] 加载 ${maskKey(key)} 的自我模型失败:`, error.message);
       }
     }
-    this.selfModels[key] = { ...model, initialized: true };
+    // 标记来源版本：本档来自更新版本时，saveSelfModel 拒绝降级覆盖
+    this.selfModels[key] = { ...model, initialized: true, futureVersion };
     return this.selfModels[key];
   }
 
+  // 落盘自我模型。返回值 = 是否真的落盘成功（私有签名，仅 upsertSelfTrait 内部调用）；
+  // 失败时回滚内存里的 updatedAt，兑现不变量「落盘失败 ⇒ 内存缓存零残留」
   saveSelfModel(userId = 'default') {
     const key = this.baseUserKey(userId);
     const model = this.loadSelfModel(key);
+    // 前向兼容守卫（方向二）：磁盘档来自更新版本时拒绝降级覆盖
+    if (model.futureVersion) {
+      console.warn(`[Memory] 用户 ${maskKey(key)} 的自我模型来自更新版本，拒绝降级写入`);
+      return false;
+    }
+    const previousUpdatedAt = model.updatedAt;
     model.updatedAt = Date.now();
     const filePath = path.join(this.selfModelDir, `${key}.json`);
     const data = {
@@ -754,25 +835,34 @@ class MemoryModule {
       traits: model.traits || []
     };
     try {
-      writeJsonAtomicSync(filePath, data);
+      // 落盘前盖上结构版本号（方向二）：兑现 storeSchema 里 selfModel 的版本登记
+      writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.selfModel));
       console.log(`[Memory] 用户 ${key} 的自我模型已保存（${data.traits.length} 条）`);
+      return true;
     } catch (error) {
+      model.updatedAt = previousUpdatedAt; // 回滚：内存不能假装这次更新落盘了
       console.error(`[Memory] 保存用户 ${key} 的自我模型失败:`, error);
+      return false;
     }
-    return model;
   }
 
-  // 并入一条自我认知：规范化 → 去重合并 → 限条落盘。返回 { merged, traits } 或 null
+  // 并入一条自我认知：规范化 → 去重合并 → 限条落盘。返回 { merged, traits, saved } 或 null
+  // saved=false 时已把内存 traits 回滚到落盘前的状态（不变量：失败 ⇒ 零残留）
   upsertSelfTrait(userId = 'default', input = {}) {
     const trait = selfModelModule.normalizeTrait(input);
     if (!trait) return null;
     const model = this.loadSelfModel(userId);
     const { traits, merged } = selfModelModule.mergeTrait(model.traits, trait);
+    const previousTraits = model.traits;
     model.traits = traits;
-    this.saveSelfModel(userId);
+    const saved = this.saveSelfModel(userId);
+    if (!saved) {
+      model.traits = previousTraits; // 回滚：提示词注入不能看到没落盘的条目
+      return { merged, traits, saved: false };
+    }
     const key = this.baseUserKey(userId);
     console.log(`[Memory] 用户 ${key} 的自我认知${merged ? '已更新' : '已新增'}：${trait.text}`);
-    return { merged, traits };
+    return { merged, traits, saved: true };
   }
 
   // 供提示词注入：取前 limit 条高置信自我认知纯文本（§七「严格限条」）
@@ -962,6 +1052,12 @@ class MemoryModule {
       // getRecentMemories 的第二个参数是「毫秒时间窗」不是条数，早先误传 100 等于只取最近 100ms，面板因此恒空
       recentMemories: this.getMemories(userId, 20),
       summaryMemories: this.getSummaryMemories(userId, 10),
+      // ① 可见性：钉住的条数（面板据此提示用户「这条别忘」确实生效了）
+      pinnedCount: userStore.memories.filter(memory => memory && memory.pinned).length,
+      // ③ 观察：REM 联想条（kind='association'，只展示、不注入提示词，见 getAssociationMemories）
+      associations: this.getAssociationMemories(userId, 5),
+      // ④ 可恢复：去重合并产生的「保留条 + 并入项」组（面板据此提供一键撤销）
+      mergedGroups: this.getDedupMergedGroups(userId),
       address: this.normalizeAddress(userStore.address),
       currentRelationshipScore: userStore.relationshipScore,
       totalMemoryCount: userStore.memories.length,
@@ -1393,8 +1489,10 @@ class MemoryModule {
     const userStore = this.getUserMemoryStore(key);
     const now = Date.now();
     let sweep = null;
-    if (force || now - this._lastSweepAt >= this.SWEEP_INTERVAL_MS) {
-      this._lastSweepAt = now;
+    // 节流按用户分桶：A 扫过不该抑制 B 的扫描（原来共用一个时间戳会互相压制）
+    const lastSweepAt = this._lastSweepAtByKey.get(key) || 0;
+    if (force || now - lastSweepAt >= this.SWEEP_INTERVAL_MS) {
+      this._lastSweepAtByKey.set(key, now);
       sweep = memoryLifecycle.applyForgetting(userStore, now);
     }
     const evicted = memoryLifecycle.evictOverflow(userStore, now);
@@ -1427,16 +1525,25 @@ class MemoryModule {
     if (this._flushTimer && typeof this._flushTimer.unref === 'function') this._flushTimer.unref();
   }
 
-  // 把当前所有脏键批量落盘（顺带做一次维护），返回落盘的用户数
+  // 把当前所有脏键批量落盘（顺带做一次维护），返回真正落盘成功的用户数。
+  // 契约：自身不抛错、单键失败不中断其余键、失败的键保留脏标记等下一次重试（不静默丢更新）。
+  // 只删「本快照内且落盘成功」的键：循环中新 markDirty 的键不在快照里，不会被误删清掉。
   flushDirty() {
     if (!this._dirtyKeys || this._dirtyKeys.size === 0) return 0;
     const keys = Array.from(this._dirtyKeys);
-    this._dirtyKeys.clear();
+    let saved = 0;
     for (const key of keys) {
-      this.maintainStore(key);
-      this.saveUserMemories(key);
+      try {
+        this.maintainStore(key);
+        if (this.saveUserMemories(key)) {
+          this._dirtyKeys.delete(key);
+          saved++;
+        }
+      } catch (error) {
+        console.error('[Memory] 批量落盘处理失败，键保留待下次重试:', error);
+      }
     }
-    return keys.length;
+    return saved;
   }
 
   // 遗忘的可观测性：某用户的记忆生命周期快照（调参用，见方案 §九.7）
@@ -1465,8 +1572,13 @@ class MemoryModule {
     const userStore = this.getUserMemoryStore(key);
     const memory = userStore.memories.find((m) => m && String(m.id) === String(memoryId));
     if (!memory) return false;
+    const previous = !!memory.pinned;
     memory.pinned = !!pinned;
-    this.saveUserMemories(key);
+    // 返回值 = 落盘是否真的成功（方向二）；失败回滚内存标记，避免「面板显示已钉住、重启就没了」
+    if (!this.saveUserMemories(key)) {
+      memory.pinned = previous;
+      return false;
+    }
     return true;
   }
 

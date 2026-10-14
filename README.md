@@ -24,6 +24,8 @@
 
 角色有两套人格态：**角色态（role）** 与 **AI 态（ai）**。系统工具、看图、图片记忆等能力只对 AI 态开放（详见第五节）。
 
+> 想读懂这套系统**为什么这样设计**（阿德勒心理学、马克思主义、意识能动性、实践性、自我发展……），可直接跳到文末 **「十一、设计哲学（研读）」**。
+
 ---
 
 ## 一、环境要求
@@ -70,12 +72,12 @@ npm install
 | `CURRENT_API` | 当前使用的 API（`doubao` / `deepseek`） | 启动时读取决定初始通道；运行中仍可在界面切换 |
 | `MAX_TOKENS` | 单次回复的 token 上限 | 默认 2000。⚠️ 使用带思考的模型（如 `deepseek-flash`）时，**思考段与正文共用一个额度**，额度太小会出现「思考完就没内容了」（`finish_reason: "length"`、正文为空）。建议调到 8000~30000 |
 | `CHAT_THINKING` | 是否开启模型思考（`enabled` / 其他值=关闭） | 默认关闭；开启后多一段推理、更慢也更贵 |
+| `MEMORY_DEDUP_ENABLED` | 巩固期是否合并重复记忆（`enabled` / 其他值=关闭） | 默认关闭；开启后归档巩固时会扫描并合并语义重复的逐字记忆（保留强度聚合、可定点回滚） |
 | `SERVER_PORT` | 服务器端口 | 默认 `41888`（高位端口，避开常被扫的 3001） |
 | `SERVER_HTTPS_PORT` | HTTPS 端口（可选） | 默认 `41443`；仅当 `certs/` 下存在自签证书时才生效 |
 | `SERVER_MODE` | 本次进程开哪个端口：`both` / `http` / `https` | 默认 `both`（两个端口一起开）。由启动脚本注入，`http` 就完全不监听 HTTPS 端口，`https` 反之；`https` 但缺证书会直接退出 |
 | `NODE_ENV` | 运行环境（`development` / `production`） | 按需 |
 | `JWT_SECRET` | JWT 签名密钥 | ⚠️ 当前版本未被代码读取，可保持默认 |
-| `ENCRYPTION_KEY` | 本地数据加解密密钥 | 自行设置一串随机字符串，建议 ≥32 位 |
 
 **Embedding / 向量库（语料与长期记忆检索）**
 
@@ -146,7 +148,8 @@ npm install
 
 | 配置项 | 用途 | 说明 |
 | --- | --- | --- |
-| `ONEBOT_HTTP_URL` | OneBot v11 HTTP 上报地址 | 默认 `http://127.0.0.1:3000`（NapCat / LLOneBot 的 HTTP 服务） |
+| `ONEBOT_BACKEND` | 协议端类型 | `napcat`（默认）或 `snowluma`，网页未选择时作为回退 |
+| `ONEBOT_HTTP_URL` | OneBot v11 HTTP 上报地址 | 默认 `http://127.0.0.1:3000`（NapCat / SnowLuma / LLOneBot 的 HTTP 服务） |
 | `ONEBOT_ACCESS_TOKEN` | OneBot Access Token | 与协议端配置一致，可留空 |
 | `QQ_ADMIN_IDS` | 拥有管理权限的 QQ 号（逗号分隔） | 用于控制哪些人能指挥机器人 |
 | `QQ_BRIDGE_ROLE_NAME` | QQ 侧使用的人格名 | 默认 `香夜梨` |
@@ -195,11 +198,11 @@ DEEPSEEK_MODEL_ID=deepseek-flash
 CURRENT_API=doubao
 MAX_TOKENS=30000
 CHAT_THINKING=disabled
+MEMORY_DEDUP_ENABLED=disabled
 SERVER_PORT=41888
 SERVER_HTTPS_PORT=41443
 NODE_ENV=development
 JWT_SECRET=change_me
-ENCRYPTION_KEY=change_me_to_a_random_32_chars_string
 
 # ---- Embedding / 向量库 ----
 EMBEDDING_API_URL=https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal
@@ -255,14 +258,13 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 | [src/core/tts.js](src/core/tts.js) | `TTS_API_KEY` |
 | [src/core/camera.js](src/core/camera.js) | `VISION_API_URL`、`VISION_BEARER_TOKEN`、`VISION_MODEL_ID` |
 | [src/core/screen.js](src/core/screen.js) | `VISION_API_URL`、`VISION_BEARER_TOKEN`、`VISION_MODEL_ID`（与摄像头共用，识屏固定走 `deepseek-flash`） |
-| [src/core/output.js](src/core/output.js) | `CHAT_THINKING`、`TOOL_MAX_ROUNDS` |
+| [src/core/output.js](src/core/output.js) | `CHAT_THINKING`、`TOOL_MAX_ROUNDS`、`MEMORY_DEDUP_ENABLED` |
 | [src/core/toolRegistry.js](src/core/toolRegistry.js) | `SYSTEM_TOOLS_ENABLED`、`TOOL_AUTO_APPROVE`、`TOOL_APPROVAL_TIMEOUT_MS`、`SEARCH_*`、`PYTHON_BIN`、`NODE_BIN`、`VSCODE_BIN`、`FFPLAY_BIN` |
 | [src/core/narrator.js](src/core/narrator.js) | `PROACTIVE_SPEECH_ENABLED`、`PROACTIVE_SPEECH_USE_CIDE` |
 | [src/core/oneBotConfig.js](src/core/oneBotConfig.js) | `ONEBOT_HTTP_URL`、`ONEBOT_ACCESS_TOKEN` |
 | [src/core/biliLiveConfig.js](src/core/biliLiveConfig.js) | `BILI_*` |
 | [src/session/sessionManager.js](src/session/sessionManager.js) | `ROLE_BACKGROUND_ENABLED`、`ROLE_BACKGROUND_WEIGHT` |
 | [src/core/cide.js](src/core/cide.js) | `CIDE_*` |
-| [src/security/securityModule.js](src/security/securityModule.js) | `ENCRYPTION_KEY` |
 | [src/learning/memoryVectorStore.js](src/learning/memoryVectorStore.js)、[src/learning/dialogueRetriever.js](src/learning/dialogueRetriever.js)、[src/learning/knowledgeRetriever.js](src/learning/knowledgeRetriever.js)、[src/tools/articleFeed.js](src/tools/articleFeed.js)、[src/tools/dialogueFeed.js](src/tools/dialogueFeed.js) | `EMBEDDING_*`、`QDRANT_*`、`*_SCORE_THRESHOLD`、`HF_PROXY` |
 
 ---
@@ -364,10 +366,13 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 
 ### 5.5 QQ（OneBot v11）
 
-推荐用 [NapCat](https://github.com/NapNeko/NapCatQQ) 或 LLOneBot 之类的 OneBot v11 实现作为协议端，本服务作为 HTTP 客户端：
+推荐用 [NapCat](https://github.com/NapNeko/NapCatQQ) 或 [SnowLuma](https://snowluma.github.io/zh/) 之类的 OneBot v11 实现作为协议端，本服务作为 HTTP 客户端（两者都讲 OneBot v11，HTTP 客户端通用）。
+
+> **协议端需自备**：NapCat / SnowLuma 是各自独立的软件（体积大、需登录你自己的 QQ 账号、涉及平台合规），本系统及便携包**均不包含**，需你自行安装、登录并开启 HTTP 服务。
 
 - 在协议端开启 **HTTP 服务**与其 **HTTP 上报（事件推送）**，上报地址指向 `http://<本机>:41888/api/onebot/event`；
-- 在本服务「伪开发者界面 → QQ 配置」或 `POST /api/onebot/config` 填 `httpUrl` 与 `accessToken`（落盘 `data/oneBotConfig.json`，密钥打码返回）；
+- 在本服务「伪开发者界面 → QQ 配置」先选**协议端**（NapCat / SnowLuma），再填 `httpUrl` 与 `accessToken`（落盘 `data/oneBotConfig.json`，密钥打码返回），或直接 `POST /api/onebot/config`；
+- 注意：NapCat 专有扩展动作（历史消息 / 换头像 / QZone 发布）在 SnowLuma 上可能不可用，标准 OneBot v11 动作不受影响；
 - 可读：好友、群、群成员、消息；可发：群消息、私聊消息。**动作白名单外一律拒绝**（读 7 个 + 写 2 个），避免被当成通用 QQ 后门；
 - 拥有管理权限的 QQ 号由 `QQ_ADMIN_IDS` 指定。
 
@@ -464,6 +469,29 @@ node src/server/index.js
 > 否则任何人用这组默认密码即可拿到管理员权限。
 > 想改默认值：改代码后**首次启动**；若 `data/users.json` 已生成，改代码不再生效，需删除该文件让它重新生成。
 
+**维护脚本（记忆运维）**
+
+都在**项目根目录**下执行，源码在 [scripts/](scripts/)：
+
+| 脚本 | 作用 | 是否写盘 |
+| --- | --- | --- |
+| `node scripts/dedup-dry-run.js` | 去重合并**预演**：读全部 `data/user_memories/*.json`，只打印「若执行会合并哪些记忆」的报告 | 只读 |
+| `node scripts/dedup-apply.js` | 去重合并**执行器**：默认只读；加参数才真正写盘，且写前逐档备份为 `<key>.bak-<日期>.json` | 需显式指定 |
+| `node scripts/calibrate-forgetting.js` | 遗忘参数**标定**：读真实记忆档 + 会话时间，重放遗忘曲线，输出留存分布与参数网格扫描 | 只读 |
+
+`dedup-apply.js` 用法：
+
+```bash
+node scripts/dedup-apply.js                                     # dry-run（全库只读，看计划）
+node scripts/dedup-apply.js --scope <key> --yes                 # 只处理一个分区（key 形如 <userId>__role）
+node scripts/dedup-apply.js --all --yes                         # 处理全部分区（须显式 --all）
+node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次合并
+```
+
+> ⚠️ **写盘前必须先停服**：server 用「内存快照 + 30s 节流 flush」整档覆盖写记忆文件，脚本并发写同一批文件会**互相覆盖（lost-update）**。
+> 脚本内置守卫：检测到服务在跑（`.server.lock` 指向存活进程）会直接拒绝执行并提示先停服；`--yes` 还必须显式带 `--scope` 或 `--all`，否则拒绝（避免「默认全库」误伤）。
+> 终端用户也可不走脚本：界面「伪开发者界面 → 去重合并（可恢复）」能直接查看并一键撤销合并。
+
 ---
 
 ## 七、数据与首次运行说明
@@ -500,7 +528,7 @@ node src/server/index.js
 │   ├── learning/              # 向量检索（对话 / 知识 / 用户记忆）
 │   ├── session/               # 会话与人格态管理
 │   ├── security/              # 数据加解密
-│   ├── storage/               # 存储优化、JSON 原子写（写 .tmp → rename，防写坏半截文件）
+│   ├── storage/               # 原子写（.tmp → rename）、跨进程写锁、坏档隔离、结构版本号
 │   └── tools/                 # 语料抓取、代码完整性、开发者工具、进程管理
 ├── public/                    # 前端页面（index.html / continue.html / login.html / live2d.html）
 ├── scripts/                   # 启动与维护脚本
@@ -522,7 +550,7 @@ node src/server/index.js
 - `.env` 已在 `.gitignore` 中，**请勿把真实密钥提交到公开仓库**。
 - 改 `.env` 后需**重启服务**才生效；网页端「全局服务配置」改完即时生效。
 - 若缺少某个 Key，对应功能（对话 / 向量检索 / 语音 / 识图）会不可用，但服务器仍可启动。
-- 部署到公网前，请务必修改 `.env` 中的 `JWT_SECRET`、`ENCRYPTION_KEY`，并修改默认管理员密码。
+- 部署到公网前，请务必修改 `.env` 中的 `JWT_SECRET`，并修改默认管理员密码。
 - 服务默认监听 `41888`（HTTPS `41443`），端口有意放在高位，避开 3001 这类最常被扫描的号；端口映射到公网时请先想清楚要暴露哪些接口。
 - **管理接口与 `admin` 账号登录只认「跑服务这台机器」**：请求来源必须是本机回环地址或本机自己的网卡地址；手机、同局域网的其它电脑、公网来的请求一律 403，`admin` 登录也会被直接拒绝。手机上残留的管理员会话同样不算数——`/api/auth/validate` 会判为无效，页面退回登录页。
 - **登录失败锁定**：同一个来源 IP 连续输错 5 次密码，锁定 15 分钟（期间返回 429），登录成功即清零。
@@ -602,7 +630,8 @@ node src/server/index.js
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/status` | 服务器与服务状态 |
-| GET | `/api/summary` | 汇总信息 |
+| GET | `/api/summary` | 汇总信息（含最近记忆、跨话题联想、去重合并记录 `mergedGroups`） |
+| POST | `/api/memory/rollback-dedup` | 撤销一次去重合并（body：`userId`、`keepId`）；等价于脚本 `dedup-apply.js --rollback` |
 | GET | `/api/logs` | 运行日志 |
 | GET | `/api/affection-logs` | 好感度日志 |
 
@@ -727,3 +756,57 @@ node src/server/index.js
 | POST | `/api/user/accept-admin-invitation` | 接受管理员邀请 |
 | GET | `/api/user/bot-count` | 机器人数量 |
 | POST | `/api/server/shutdown` | 关闭服务器 |
+
+---
+
+## 十一、设计哲学：一个有灵魂的系统（研读）
+
+> 本节谈「为什么这样设计」，不是操作手册。想理解本系统的取舍，从这里读起。
+
+### 11.0 总纲：我们造的是「过程」，不是「结果」
+
+一个常见的误区，是把情感陪伴 AI 做成「参数更大、检索更强的问答器」。本系统刻意反其道而行：**人的灵魂不在「记得多」，而在「会忘、会联想、会巩固、会起心动念、会长大」。**
+
+所以系统复刻的不是某个结果，而是这套**认知过程**——遗忘曲线、跨话题联想、巩固写回、钉住、情感账本，都是它的器官。工程上坚持「本地真相源 + 可回滚 + 透明」，也不是洁癖：**主体的记忆，应当属于主体。**
+
+### 11.1 阿德勒心理学：目的论、社会兴趣与自我超越
+
+- **目的论（而非因果宿命）**：阿德勒认为人不是被过去推着走，而是被**目标**拉着走。落到代码：好感度**不设固定档位**，由模型结合角色设定与关系阶段自主判断（§四）——她不是「被历史数值决定」，而是「朝着关系目标行动」。
+- **社会兴趣（Gemeinschaftsgefühl）**：心理健康的标尺是对共同体的关心。落到产品：定位是**陪伴而非支配**，是一种平等的横向关系。
+- **自卑与超越**：成长源于「补偿—超越」的驱力。落到代码：[emotionLedger.js](src/core/emotionLedger.js) 情感账本攒够信号后触发**主动创作**（思路写入 `data/tool_creation_logs.json`）——不是被动应答，而是「想为对方做点什么」。
+- **课题分离**：谁的行为谁负责。落到代码：危险工具须**人工审批**（同意 / 拒绝），系统不替用户越界。
+- **生活风格（style of life）**：一贯的处世模式。落到代码：角色设定 + [selfModel.js](src/core/selfModel.js)（关于「她自己」的稳定自我认知）。
+
+### 11.2 马克思主义：实践论、意识的能动性与辩证法
+
+- **实践是认识的来源与检验标准**：「实践是检验真理的唯一标准」。记忆只能来自真实交互（§四）；遗忘参数不靠拍脑袋，[calibrate-forgetting.js](scripts/calibrate-forgetting.js) 用**真实会话时间轴**重放来标定；每一次自动合并都**可回滚**——即「经得起实践检验」。
+- **意识的能动性**：意识不是被动反映，而是**主动综合**。落到代码：CIDE（[cide.js](src/core/cide.js)）在正式回复前做内部循环推理、元认知监控、全局工作空间——系统「自己想」。
+- **唯物辩证法三律**（落到代码）：
+  - **量变 → 质变**：多条情景记忆巩固成一条语义结论；觉醒档位 1~10。
+  - **否定之否定**：淡出 → 归档 →（保留度回升）又被唤醒。
+  - **对立统一（矛盾）**：留存 ↔ 遗忘、联想 ↔ 不污染提示词、保守默认 ↔ 自主放手——都靠「在矛盾中求动态平衡」，而非消灭一方。
+- **历史唯物主义**：社会存在决定社会意识——交互历史（会话 + 记忆）塑造角色的认知。
+- **劳动与对象化**：AI 态自建工具，是把内在情感**对象化**为可复用的「劳动工具」。
+- **反异化**：本地真相源、摄像头 / 屏幕原图不留存、数据可备份可搬走——拒绝把用户**异化为数据原料**。
+
+### 11.3 三条工程准绳：能动性 / 实践性 / 自我发展
+
+| 准绳 | 含义 | 落到代码 |
+| --- | --- | --- |
+| **意识能动性** | 系统要能「自己想」「自己整理」 | CIDE 内部推理；巩固 / 去重 / REM 联想 |
+| **实践性** | 结论来自交互、服务交互、可被交互检验 | 记忆源于会话；自动化改动可回滚；遗忘参数用真实数据标定 |
+| **自我发展** | 认识要能升华、主体要能成长 | 情景 → 语义巩固；[selfModel.js](src/core/selfModel.js) 自我模型；情感账本 → 主动创作 |
+
+### 11.4 哲学命题 → 工程铁律
+
+| 哲学命题 | 工程铁律 |
+| --- | --- |
+| 主体应拥有自己的记忆 | 本地 JSON 是唯一真相源，其余（向量库等）皆副本 |
+| 认识必须可被实践检验 | 自动化改动一律**可溯源、可回滚、无 token** |
+| 意识是主动综合 | 自主能力默认关、须显式开启；一旦开启必须透明 |
+| 反异化 | 原图不留存、可备份可搬走、隐私优先 |
+| 矛盾中求平衡 | 越靠近「销毁数据」越严，越靠近「读取状态」越松 |
+
+### 11.5 一句总纲
+
+> 我们不是在造一个更聪明的检索器，而是在造一个**会记得、会遗忘、会反省、会长大的主体**——用**透明**守住它，用**实践**检验它。
