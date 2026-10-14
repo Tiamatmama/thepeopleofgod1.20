@@ -101,7 +101,7 @@ const IDEATION_PERSONAS = [
     id: 'inventor',
     name: '发明家',
     title: '创意生成',
-    skillId: null,
+    skillId: 'brainstorming',
     style: '脑洞大、爱跳步，开口就是「如果……会怎样」，不怕离谱，只怕没新意。',
     duty: '只负责造可能，不管可不可行：先把没想过的解法摆出来。',
     focus: [
@@ -116,7 +116,7 @@ const IDEATION_PERSONAS = [
     id: 'analogist',
     name: '类比迁移',
     title: '跨域类比',
-    skillId: null,
+    skillId: 'brainstorming',
     style: '三句话不离打比方，总能把别的领域（生物/游戏/仓储/交通）的成熟套路搬过来。',
     duty: '只负责跨域迁移：把别的领域已被验证的套路映射到当前问题。',
     focus: [
@@ -131,7 +131,7 @@ const IDEATION_PERSONAS = [
     id: 'contrarian',
     name: '逆向假设',
     title: '反向思考',
-    skillId: null,
+    skillId: 'brainstorming',
     style: '专门唱反调，先假设相反的命题成立，再看会推出什么。',
     duty: '只负责反向假设：假设反面成立、或去掉某个「必须」，看会打开什么新空间。',
     focus: [
@@ -147,6 +147,20 @@ const IDEATION_PERSONAS = [
 function ideationById(id) {
   const key = String(id || '').trim().toLowerCase();
   return IDEATION_PERSONAS.find(p => p.id === key || p.name.toLowerCase() === key) || null;
+}
+
+// spike 结论 → 点子状态迁移的唯一权威映射（单点纯函数；迁移规则不得散落到别处 if/else）。
+// 只读 idea、不改；对 verdict 做枚举白名单，非法一律抛错（default 拒绝，绝不透传任意串）。
+const VERDICT_OUTCOMES = {
+  supported:    { status: 'validated',   promote: true  }, // 成立 → 终态 + 生成正式任务候选
+  refuted:      { status: 'dropped',     promote: false }, // 证伪 → 淘汰（留痕不删数据）
+  inconclusive: { status: 'shortlisted', promote: false }  // 存疑 → 退回候选池
+};
+function applyVerdictTransition(idea, verdict) {
+  const key = String(verdict || '').trim().toLowerCase();
+  const outcome = VERDICT_OUTCOMES[key];
+  if (!outcome) throw new Error(`非法 verdict：${verdict}`);
+  return { status: outcome.status, verdict: key, promote: outcome.promote };
 }
 
 const SKILL_SNIPPET_LIMIT = 1200; // 单个技能要点最多喂这么多字，防止上下文膨胀
@@ -635,8 +649,27 @@ class CodingTeam {
     const winners = ['supported', 'refuted', 'inconclusive'].filter(k => tally[k] === top);
     const verdict = winners.length === 1 ? winners[0] : 'inconclusive';
     const reason = votes.map(v => `${v.persona}：${v.verdict}${v.reason ? '（' + v.reason + '）' : ''}`).join('\n');
-    this.coding.updateIdea(ideaId, { verdict, reason });
-    return { success: true, ideaId, verdict, votes, orchestrator: name };
+    // 单点迁移：非法 verdict 在此抛错，不落库；先写状态、后立项（立项抛错时点子已 validated，重入靠任务判重不重复立项）
+    const plan = applyVerdictTransition(idea, verdict);
+    this.coding.updateIdea(ideaId, { status: plan.status, verdict: plan.verdict, reason });
+    let promoted = null;
+    if (plan.promote) promoted = this.promoteIdea(idea);
+    return { success: true, ideaId, verdict, status: plan.status, promoted, votes, orchestrator: name };
+  }
+
+  // 已验证点子 → 任务板「正式任务候选」（只立项、不自动开跑，仍需人工认领）。
+  // addTask 不去重，故幂等必须自己做：同 ideaId 已有 idea-promoted 任务就复用，绝不重复立项。
+  promoteIdea(idea) {
+    const src = (idea && typeof idea === 'object') ? idea : {};
+    const ideaId = String(src.id || '');
+    const existing = this.coding.listTasks().find(t =>
+      t.params && t.params.kind === 'idea-promoted' && t.params.ideaId === ideaId);
+    if (existing) return { success: true, task: existing, deduped: true };
+    return this.coding.addTask({
+      title: `[已验证] ${src.title || ''}`.slice(0, 80),
+      desc: `spike 已判定「支持」：${src.oneLiner || src.title || ''}\n\n（来源 ideaId=${ideaId}，spike=${src.spikeTaskId || '—'}；正式实现仍需人工认领。）`,
+      params: { kind: 'idea-promoted', ideaId }
+    });
   }
 
   // 单人发言的小封装：调用失败也留痕，不中断整场讨论
@@ -773,3 +806,4 @@ class CodingTeam {
 module.exports = CodingTeam;
 module.exports.PERSONAS = PERSONAS;
 module.exports.IDEATION_PERSONAS = IDEATION_PERSONAS;
+module.exports.applyVerdictTransition = applyVerdictTransition;

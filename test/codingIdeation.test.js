@@ -9,6 +9,9 @@ const path = require('path');
 const CodingCenter = require('../src/core/coding');
 const CodingLoop = require('../src/core/codingLoop');
 const CodingTeam = require('../src/core/codingTeam');
+const SkillLibrary = require('../src/core/skills');
+
+const { applyVerdictTransition } = CodingTeam;
 
 // 方向三：点子板（灵感小组）+ spike。
 // 覆盖定稿 §7 用例矩阵：空库 / 非法 status / 重复 idea / diverge 归纳失败 / spike 中断回退 / verdict 不复用 pass。
@@ -345,4 +348,141 @@ test('量基线：单条字段超长被截断到上限（addIdea 与 updateIdea 
   const back = center.getIdea(add.idea.id).idea;
   assert.equal(back.reason.length, 500);
   assert.equal(back.verdict.length, 500);
+});
+
+// ---- 深化 L1：verdict 驱动状态迁移（单点纯函数 + 幂等立项）----
+
+test('applyVerdictTransition：真值表——supported/refuted/inconclusive 三态映射', () => {
+  assert.deepEqual(applyVerdictTransition({}, 'supported'), { status: 'validated', verdict: 'supported', promote: true });
+  assert.deepEqual(applyVerdictTransition({}, 'refuted'), { status: 'dropped', verdict: 'refuted', promote: false });
+  assert.deepEqual(applyVerdictTransition({}, 'inconclusive'), { status: 'shortlisted', verdict: 'inconclusive', promote: false });
+});
+
+test('applyVerdictTransition：大小写/空白归一；非法输入一律抛错（白名单 + default 拒绝）', () => {
+  assert.equal(applyVerdictTransition({}, 'SUPPORTED').verdict, 'supported');
+  assert.equal(applyVerdictTransition({}, '  Refuted ').verdict, 'refuted');
+  for (const bad of [null, undefined, '', 'validated', 'bogus', 'supported!']) {
+    assert.throws(() => applyVerdictTransition({}, bad), /非法 verdict/);
+  }
+});
+
+test('judgeSpike：supported → 状态置 validated 且生成 idea-promoted 任务候选（只立项、不开跑）', async () => {
+  const center = new CodingCenter(tmpRoot('verdict-supported'));
+  const idea = center.addIdea({ title: '点子', oneLiner: 'l' }).idea;
+  center.updateIdea(idea.id, { status: 'spike', spikeTaskId: `spike_${idea.id}` });
+  const team = makeTeam(center, () => '结论：supported\n理由：核心假设被验证');
+
+  const res = await team.judgeSpike({ ideaId: idea.id, run: { status: 'passed', goal: 'g', iterations: [] } });
+  assert.equal(res.verdict, 'supported');
+  assert.equal(res.status, 'validated');
+  assert.equal(center.getIdea(idea.id).idea.status, 'validated');
+
+  const promoted = center.listTasks().filter(t => t.params && t.params.kind === 'idea-promoted');
+  assert.equal(promoted.length, 1);
+  assert.equal(promoted[0].params.ideaId, idea.id);
+  assert.equal(promoted[0].status, 'todo'); // 只立项，人工认领
+});
+
+test('judgeSpike：supported 重复判定不重复立项（addTask 不去重，幂等由 promoteIdea 兜）', async () => {
+  const center = new CodingCenter(tmpRoot('verdict-idem'));
+  const idea = center.addIdea({ title: '点子', oneLiner: 'l' }).idea;
+  const team = makeTeam(center, () => '结论：supported\n理由：ok');
+
+  await team.judgeSpike({ ideaId: idea.id, run: { status: 'passed', iterations: [] } });
+  const second = await team.judgeSpike({ ideaId: idea.id, run: { status: 'passed', iterations: [] } });
+  assert.equal(second.promoted.deduped, true);
+  assert.equal(center.listTasks().filter(t => t.params && t.params.kind === 'idea-promoted').length, 1);
+});
+
+test('judgeSpike：refuted → 淘汰为 dropped 且理由留痕（不删数据）', async () => {
+  const center = new CodingCenter(tmpRoot('verdict-refuted'));
+  const idea = center.addIdea({ title: '点子' }).idea;
+  const team = makeTeam(center, () => '结论：refuted\n理由：核心假设没被验证');
+
+  const res = await team.judgeSpike({ ideaId: idea.id, run: { status: 'passed', iterations: [] } });
+  assert.equal(res.status, 'dropped');
+  const back = center.getIdea(idea.id).idea;
+  assert.equal(back.status, 'dropped');
+  assert.match(back.reason, /refuted/); // 结论 + 理由留痕
+  assert.equal(center.listTasks().filter(t => t.params && t.params.kind === 'idea-promoted').length, 0);
+});
+
+test('judgeSpike：inconclusive → 退回 shortlisted，且保留 spikeTaskId 取证链', async () => {
+  const center = new CodingCenter(tmpRoot('verdict-inconclusive'));
+  const idea = center.addIdea({ title: '点子' }).idea;
+  center.updateIdea(idea.id, { status: 'spike', spikeTaskId: `spike_${idea.id}` });
+  const team = makeTeam(center, (messages, n) => (n === 0 ? '结论：supported\n理由：a' : '结论：refuted\n理由：b'));
+
+  const res = await team.judgeSpike({ ideaId: idea.id, run: { status: 'passed', iterations: [] } });
+  assert.equal(res.status, 'shortlisted');
+  assert.equal(center.getIdea(idea.id).idea.spikeTaskId, `spike_${idea.id}`);
+});
+
+// ---- 深化 L1：votes 写侧校验 ----
+
+test('votes 写侧只认非负安全整数：小数/负数/NaN/Infinity 一律不写入', () => {
+  const center = new CodingCenter(tmpRoot('votes-guard'));
+  const idea = center.addIdea({ title: '点子' }).idea;
+
+  for (const bad of [2.5, -1, NaN, Infinity, '9']) center.updateIdea(idea.id, { votes: bad });
+  assert.equal(center.getIdea(idea.id).idea.votes, 0); // 一律被拒
+
+  center.updateIdea(idea.id, { votes: 7 });
+  assert.equal(center.getIdea(idea.id).idea.votes, 7);   // 合法值写入
+});
+
+// ---- 深化 L3：listIdeas 按 votes 排序（显式 sortBy，纯读）----
+
+test('listIdeas：sortBy=votes 按票数降序，tie 保持插入序', () => {
+  const center = new CodingCenter(tmpRoot('sort-votes'));
+  const a = center.addIdea({ title: '甲' }).idea;
+  const b = center.addIdea({ title: '乙' }).idea;
+  const c = center.addIdea({ title: '丙' }).idea; // 存储序（unshift）：丙 乙 甲
+  center.updateIdea(a.id, { votes: 5 });
+  center.updateIdea(b.id, { votes: 9 });
+  center.updateIdea(c.id, { votes: 5 });
+
+  assert.deepEqual(center.listIdeas().map(i => i.id), [c.id, b.id, a.id]);              // 默认不变
+  assert.deepEqual(center.listIdeas({ sortBy: 'votes' }).map(i => i.id), [b.id, c.id, a.id]); // 降序 + tie 保插入序
+});
+
+test('listIdeas：显式 sortBy 不传时行为与旧版一致，且排序是纯读（底层文件零改动）', () => {
+  const center = new CodingCenter(tmpRoot('sort-pure'));
+  center.addIdea({ title: '甲' });
+  center.addIdea({ title: '乙' });
+  const before = fs.readFileSync(center.ideasFile, 'utf8');
+
+  center.listIdeas({ sortBy: 'votes' });
+  center.listIdeas();
+  assert.equal(fs.readFileSync(center.ideasFile, 'utf8'), before); // 只读不写盘
+});
+
+// ---- 深化 L5：灵感小组补方法论技能 ----
+
+test('灵感小组：3 个人格均挂上 brainstorming 技能', () => {
+  const center = new CodingCenter(tmpRoot('skill-personas'));
+  const team = new CodingTeam({ coding: center, skills: new SkillLibrary(path.join(__dirname, '..')), api: null, sessionManager: null });
+
+  const personas = team.listIdeationPersonas();
+  assert.deepEqual(personas.map(p => p.id), ['inventor', 'analogist', 'contrarian']);
+  assert.ok(personas.every(p => p.skillId === 'brainstorming'));
+  assert.ok(personas.every(p => p.skillName === 'brainstorming'));
+});
+
+test('灵感小组：brainstorming 正文确实进了人格 prompt（不只是文件存在）', () => {
+  const center = new CodingCenter(tmpRoot('skill-prompt'));
+  const team = new CodingTeam({ coding: center, skills: new SkillLibrary(path.join(__dirname, '..')), api: null, sessionManager: null });
+
+  const prompt = team.buildIdeationPrompt(CodingTeam.IDEATION_PERSONAS[0]);
+  assert.match(prompt, /SCAMPER/);                    // 来自 SKILL.md 正文
+  assert.match(prompt, /brainstorming/);              // 技能名注入
+});
+
+test('回归：新增 brainstorming 后，原有 6 个技能仍能正常加载', () => {
+  const lib = new SkillLibrary(path.join(__dirname, '..'));
+  for (const id of ['debugging', 'refactor', 'security-audit', 'code-review', 'api-design', 'test-writing']) {
+    const res = lib.load(id);
+    assert.equal(res.success, true, `${id} 应能加载`);
+    assert.ok(String(res.instructions || '').length > 0, `${id} 正文非空`);
+  }
 });

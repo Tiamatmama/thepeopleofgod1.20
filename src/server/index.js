@@ -1481,7 +1481,7 @@ app.get('/api/coding/ideation/personas', requireCodingUser, (req, res) => {
 // 点子清单（可按 status 过滤 + limit 有界）
 app.get('/api/coding/ideas', requireCodingUser, (req, res) => {
     try {
-        res.json({ success: true, ideas: toolRegistry.coding.listIdeas({ status: req.query.status, limit: req.query.limit }) });
+        res.json({ success: true, ideas: toolRegistry.coding.listIdeas({ status: req.query.status, limit: req.query.limit, sortBy: req.query.sort }) });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

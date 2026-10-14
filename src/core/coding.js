@@ -21,8 +21,8 @@ const UI_STATE_DIR = path.join(CODING_DIR, 'ui-state');
 
 // 任务状态白名单，别让脏字符串混进面板
 const TASK_STATUS = new Set(['todo', 'doing', 'done']);
-// 点子状态机：new=刚生出 / shortlisted=入选待验证 / spike=正在低成本验证 / dropped=淘汰（留痕不删）
-const IDEA_STATUS = new Set(['new', 'shortlisted', 'spike', 'dropped']);
+// 点子状态机：new=刚生出 / shortlisted=入选待验证 / spike=正在低成本验证 / validated=已验证成立 / dropped=淘汰（留痕不删）
+const IDEA_STATUS = new Set(['new', 'shortlisted', 'spike', 'validated', 'dropped']);
 // ideas.json 写侧上限（动作 9）：条目数与单条字段长度，防模型长文本把文件无界撑大
 const IDEA_MAX_ITEMS = 500;
 const IDEA_FIELD_MAX = 500;
@@ -206,13 +206,18 @@ class CodingCenter {
   }
 
   // 有界读取：默认最多 200 条，硬上限 500；可按状态过滤（防无界增长）
-  listIdeas({ status, limit } = {}) {
+  // sortBy='votes' 时按票数降序（tie-break 保持插入序，纯读不改底层）；不传则与旧行为逐字节一致
+  listIdeas({ status, limit, sortBy } = {}) {
     const ideas = this.loadIdeas().ideas;
     const filtered = (status && IDEA_STATUS.has(String(status)))
       ? ideas.filter(i => i.status === status)
       : ideas;
+    const ordered = (String(sortBy) === 'votes')
+      ? [...filtered].sort((a, b) => (Number.isFinite(b.votes) ? b.votes : -Infinity)
+                                  - (Number.isFinite(a.votes) ? a.votes : -Infinity))
+      : filtered;
     const max = Math.max(1, Math.min(parseInt(limit, 10) || 200, 500));
-    return filtered.slice(0, max);
+    return ordered.slice(0, max);
   }
 
   getIdea(id) {
@@ -268,7 +273,8 @@ class CodingCenter {
     if (typeof patch.verdict === 'string') idea.verdict = patch.verdict.trim().slice(0, IDEA_FIELD_MAX);
     if (typeof patch.oneLiner === 'string') idea.oneLiner = patch.oneLiner.trim().slice(0, IDEA_FIELD_MAX);
     if (typeof patch.spikeTaskId === 'string') idea.spikeTaskId = patch.spikeTaskId.trim();
-    if (Number.isFinite(patch.votes)) idea.votes = patch.votes;
+    // votes 写侧只认非负安全整数（拒 NaN/Infinity/小数）；读侧 normalizeIdea 仍归一为 0，读不炸
+    if (Number.isSafeInteger(patch.votes) && patch.votes >= 0) idea.votes = patch.votes;
     if (Array.isArray(patch.tags)) idea.tags = patch.tags.map(x => String(x).trim()).filter(Boolean).slice(0, 8);
     idea.updatedAt = new Date().toISOString();
     this.saveIdeas(store);
