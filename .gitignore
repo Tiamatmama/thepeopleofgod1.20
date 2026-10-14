@@ -1,0 +1,70 @@
+# 环境变量文件（包含敏感信息）
+.env
+.env.local
+.env.*.local
+
+# 代码签名文件（防止被提交）
+.code-signature
+
+# Node.js依赖
+node_modules/
+package-lock.json
+yarn.lock
+
+# 日志文件
+*.log
+logs/
+developer.log
+
+# 本机守护脚本 security/guard.py 的运行产物（快照里存的是本机绝对路径，别提交）
+security/guard_snapshot.json
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 数据文件
+data/
+backups/
+*.db
+*.sqlite
+
+# 临时文件
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# 编辑器配置
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# 操作系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 构建输出
+dist/
+build/
+output/
+
+# 测试覆盖率
+coverage/
+.nyc_output/
+
+# 敏感配置文件
+config/local.js
+config/secrets.js
+
+# TLS 证书与私钥（server.key 是私钥，不能进版本库）
+certs/
+
+# 便携包内置的 Node 运行时（大二进制，不进版本库，打包时再放入）
+runtime/
+
+# 功能文档（如果不需要的话）
+FUNCTIONALITY.md
