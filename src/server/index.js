@@ -1460,9 +1460,17 @@ app.get('/api/coding/discussions', requireCodingUser, (req, res) => {
     }
 });
 
+// 讨论记录 id 白名单：生产端为 `disc_<ts>_<rand>` / `div_<ts>_<rand>`，只允许字母数字下划线连字符。
+// 入口先校验，挡住 `..`（basename 不消除单段 `..`）、Windows 尾随空格/点、NTFS ADS（`:`）等路径穿越面。
+const DISCUSSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 app.get('/api/coding/discussions/:id', requireCodingUser, (req, res) => {
+    const id = String(req.params.id || '');
+    if (!DISCUSSION_ID_RE.test(id)) {
+        res.status(400).json({ success: false, message: '讨论 id 不合法' });
+        return;
+    }
     try {
-        res.json(toolRegistry.coding.getDiscussion(req.params.id));
+        res.json(toolRegistry.coding.getDiscussion(id));
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

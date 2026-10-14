@@ -226,6 +226,8 @@
   .board-badge.run { color: var(--cyan); border-color: #0e7490; }
   .board-badge.ok { color: var(--green); border-color: #14532d; }
   .board-badge.bad { color: var(--red); border-color: #7f1d1d; }
+  .board-badge.src { cursor: pointer; background: transparent; border-style: dashed; }
+  .board-badge.src:hover { border-style: solid; border-color: var(--cyan); color: var(--cyan); }
   .board-actions { flex: 0 0 auto; display: flex; gap: 6px; }
   .board-actions button { padding: 5px 10px; font-size: 12px; }
   .board-diverge { display: flex; gap: 8px; margin-bottom: 10px; }
@@ -435,6 +437,18 @@
       <div id="discuss-result"><div class="empty">还没开会。</div></div>
     </div>
     <div class="board-pane" id="board-runs" style="display:none;"><div class="empty">加载中…</div></div>
+  </div>
+</div>
+
+<!-- 来源讨论（只读）：任务卡片上的「来源」徽章点开，复用 discussView 渲染，不复用一键立项按钮。 -->
+<div class="modal-mask" id="discuss-detail-modal">
+  <div class="modal board-modal">
+    <div class="board-head">
+      <h3>🗣 来源讨论</h3>
+      <div class="spacer"></div>
+      <button onclick="closeDiscussDetail()">关闭</button>
+    </div>
+    <div class="board-pane" id="discuss-detail-body"><div class="empty">加载中…</div></div>
   </div>
 </div>
 
@@ -1455,41 +1469,46 @@ function discussLine(item, badge) {
 }
 
 // 三段只读展示：发言记录（按 kind 分组）/ 立场表决 / 主控归纳；缺段给可懂占位，不空白。
+// 复用点：编码页「讨论」Tab（allowCommit=true）与任务卡片「来源讨论」弹窗（allowCommit=false，纯只读）。
 function renderDiscussResult() {
   const resultEl = document.getElementById('discuss-result');
   if (!resultEl) return;
-  resultEl.textContent = '';
-  const vm = DISCUSS_DATA;
+  renderDiscussInto(resultEl, DISCUSS_DATA, true);
+}
+
+function renderDiscussInto(container, vm, allowCommit) {
+  if (!container) return;
+  container.textContent = '';
   if (!vm || !vm.hasContent) {
-    resultEl.appendChild(boardEl('div', '团队没有给出结论。', 'empty'));
+    container.appendChild(boardEl('div', '团队没有给出结论。', 'empty'));
     return;
   }
-  resultEl.appendChild(boardEl('div', '议题：' + (vm.topic || '（无）'), 'board-sec'));
+  container.appendChild(boardEl('div', '议题：' + (vm.topic || '（无）'), 'board-sec'));
   const meta = [];
   if (vm.orchestrator) meta.push('主控 ' + vm.orchestrator);
   if (vm.rounds) meta.push(vm.rounds + ' 轮');
   if (vm.createdAt) meta.push(vm.createdAt);
-  if (meta.length) resultEl.appendChild(boardEl('div', meta.join(' · '), 'board-sec'));
+  if (meta.length) container.appendChild(boardEl('div', meta.join(' · '), 'board-sec'));
 
-  resultEl.appendChild(boardEl('div', '发言记录 · 共 ' + vm.transcript.length + ' 条', 'board-sec'));
+  container.appendChild(boardEl('div', '发言记录 · 共 ' + vm.transcript.length + ' 条', 'board-sec'));
   if (vm.transcript.length) {
     if (vm.speeches.length) {
-      resultEl.appendChild(boardEl('div', '发言', 'board-sec'));
-      vm.speeches.forEach(t => resultEl.appendChild(discussLine(t, '')));
+      container.appendChild(boardEl('div', '发言', 'board-sec'));
+      vm.speeches.forEach(t => container.appendChild(discussLine(t, '')));
     }
     if (vm.rebuttals.length) {
-      resultEl.appendChild(boardEl('div', '定向反驳', 'board-sec'));
-      vm.rebuttals.forEach(t => resultEl.appendChild(discussLine(t, '反驳')));
+      container.appendChild(boardEl('div', '定向反驳', 'board-sec'));
+      vm.rebuttals.forEach(t => container.appendChild(discussLine(t, '反驳')));
     }
     if (vm.voteLines.length) {
-      resultEl.appendChild(boardEl('div', '表决发言', 'board-sec'));
-      vm.voteLines.forEach(t => resultEl.appendChild(discussLine(t, '表决')));
+      container.appendChild(boardEl('div', '表决发言', 'board-sec'));
+      vm.voteLines.forEach(t => container.appendChild(discussLine(t, '表决')));
     }
   } else {
-    resultEl.appendChild(boardEl('div', '（无发言记录）', 'empty'));
+    container.appendChild(boardEl('div', '（无发言记录）', 'empty'));
   }
 
-  resultEl.appendChild(boardEl('div', '立场表决', 'board-sec'));
+  container.appendChild(boardEl('div', '立场表决', 'board-sec'));
   if (vm.votes.length) {
     vm.votes.forEach(v => {
       const row = boardEl('div', null, 'board-row');
@@ -1500,33 +1519,64 @@ function renderDiscussResult() {
       main.appendChild(title);
       main.appendChild(boardEl('div', v.reason || '（无理由）', 'board-desc'));
       row.appendChild(main);
-      resultEl.appendChild(row);
+      container.appendChild(row);
     });
   } else {
-    resultEl.appendChild(boardEl('div', '（无表决）', 'empty'));
+    container.appendChild(boardEl('div', '（无表决）', 'empty'));
   }
 
-  resultEl.appendChild(boardEl('div', '主控归纳', 'board-sec'));
+  container.appendChild(boardEl('div', '主控归纳', 'board-sec'));
   const subSection = (label, has, render) => {
-    resultEl.appendChild(boardEl('div', label, 'board-sec'));
-    if (has) render(); else resultEl.appendChild(boardEl('div', '（这段没产出结论）', 'empty'));
+    container.appendChild(boardEl('div', label, 'board-sec'));
+    if (has) render(); else container.appendChild(boardEl('div', '（这段没产出结论）', 'empty'));
   };
-  subSection('共识', vm.consensus.length, () => vm.consensus.forEach(c => resultEl.appendChild(boardEl('div', '- ' + c, 'board-desc'))));
+  subSection('共识', vm.consensus.length, () => vm.consensus.forEach(c => container.appendChild(boardEl('div', '- ' + c, 'board-desc'))));
   subSection('分歧', vm.divergences.length, () => vm.divergences.forEach(d => {
     const pos = d.positions.map(p => p.persona + '(' + (p.stance || '?') + ')').join('、');
-    resultEl.appendChild(boardEl('div', '- ' + (d.topic || '（无标题）') + (pos ? '：' + pos : ''), 'board-desc'));
+    container.appendChild(boardEl('div', '- ' + (d.topic || '（无标题）') + (pos ? '：' + pos : ''), 'board-desc'));
   }));
-  subSection('动作', vm.actions.length, () => vm.actions.forEach((a, i) => resultEl.appendChild(boardEl('div', (i + 1) + '. ' + a, 'board-desc'))));
+  subSection('动作', vm.actions.length, () => vm.actions.forEach((a, i) => container.appendChild(boardEl('div', (i + 1) + '. ' + a, 'board-desc'))));
   if (!vm.consensus.length && !vm.divergences.length && !vm.actions.length && vm.synthesis) {
-    resultEl.appendChild(boardEl('div', vm.synthesis, 'board-desc'));
+    container.appendChild(boardEl('div', vm.synthesis, 'board-desc'));
   }
 
-  const bar = boardEl('div', null, 'review-actions');
-  const commitBtn = boardEl('button', '↳ 把动作立成任务', 'primary');
-  if (!vm.actions.length) { commitBtn.disabled = true; commitBtn.title = '这次讨论没有归纳出动作'; }
-  commitBtn.onclick = commitDiscuss;
-  bar.appendChild(commitBtn);
-  resultEl.appendChild(bar);
+  if (allowCommit) {
+    const bar = boardEl('div', null, 'review-actions');
+    const commitBtn = boardEl('button', '↳ 把动作立成任务', 'primary');
+    if (!vm.actions.length) { commitBtn.disabled = true; commitBtn.title = '这次讨论没有归纳出动作'; }
+    commitBtn.onclick = commitDiscuss;
+    bar.appendChild(commitBtn);
+    container.appendChild(bar);
+  }
+}
+
+// 任务卡片「来源」徽章点开：只读弹窗，四态齐全（有效 / 记录不可用 / id 非法 / 加载失败）。
+function openDiscussDetail(id) {
+  const modal = document.getElementById('discuss-detail-modal');
+  const body = document.getElementById('discuss-detail-body');
+  if (!modal || !body) return;
+  modal.classList.add('open');
+  body.textContent = '';
+  const sid = String(id || '');
+  if (!CodingBoard.isDiscussRecordId(sid)) {
+    body.appendChild(boardEl('div', '来源讨论不可用（记录 id 不合法）。', 'empty'));
+    return;
+  }
+  body.appendChild(boardEl('div', '加载中…', 'empty'));
+  api('/api/coding/discussions/' + encodeURIComponent(sid)).then(res => {
+    body.textContent = '';
+    const view = CodingBoard.discussDetailView(res, null);
+    if (view.state === 'ok') renderDiscussInto(body, view.vm, false);
+    else body.appendChild(boardEl('div', view.message, 'empty'));
+  }).catch(e => {
+    body.textContent = '';
+    body.appendChild(boardEl('div', CodingBoard.discussDetailView(null, e).message, 'empty'));
+  });
+}
+
+function closeDiscussDetail() {
+  const modal = document.getElementById('discuss-detail-modal');
+  if (modal) modal.classList.remove('open');
 }
 
 // 一键立项（保留，加双重弹窗确认）：取主控归纳的 actions → 两次 confirm → 复用 review/commit。
@@ -1626,6 +1676,15 @@ function buildTaskRow(t, loopStatus) {
   const st = (t && t.status) || 'todo';
   meta.appendChild(boardEl('span', TASK_STATUS_LABEL[st] || st, 'board-badge'));
   if (params.kind) meta.appendChild(boardEl('span', String(params.kind), 'board-badge kind'));
+  // 来源徽章：只认 params.discussionId（可空），文本取任务自带的 params.topic，避免逐行回拉讨论记录。
+  if (params.discussionId) {
+    const topic = String(params.topic || '').trim();
+    const srcBadge = boardEl('button', CodingBoard.sourceBadgeLabel(topic), 'board-badge src');
+    srcBadge.type = 'button';
+    srcBadge.title = topic ? ('查看来源讨论：' + topic) : '查看这条任务的来源讨论';
+    srcBadge.onclick = () => openDiscussDetail(params.discussionId);
+    meta.appendChild(srcBadge);
+  }
 
   const sum = CodingBoard.summarizeRun(loopStatus, runTaskIdFor(t));
   if (sum.run) {

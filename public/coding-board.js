@@ -234,5 +234,28 @@
     };
   }
 
-  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView };
+  // 讨论记录 id 白名单：与服务端 DISCUSSION_ID_RE 一致（生产端为 disc_<ts>_<rand> / div_<ts>_<rand>）。
+  const DISCUSS_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  function isDiscussRecordId(id) {
+    return DISCUSS_ID_RE.test(String(id == null ? '' : id));
+  }
+
+  // 来源徽章文案：空 topic 回落固定文案，过长截断（完整 topic 走 title 提示）。
+  function sourceBadgeLabel(topic) {
+    const t = String(topic == null ? '' : topic).trim();
+    if (!t) return '🗣 来源讨论';
+    return '🗣 ' + (t.length > 18 ? t.slice(0, 18) + '…' : t);
+  }
+
+  // 「来源讨论」弹窗取数后归一：ok（有效）/ unavailable（记录不可用）/ error（请求失败）。
+  // res 为 GET /discussions/:id 返回（命中 {success:true,discussion}；未命中 {success:false}）；err 为请求异常。
+  function discussDetailView(res, err) {
+    if (err) return { state: 'error', message: '加载失败：' + ((err && err.message) || '未知错误') };
+    if (!res || res.success === false || !res.discussion) {
+      return { state: 'unavailable', message: '来源讨论不可用（记录可能已被清理）。' };
+    }
+    return { state: 'ok', vm: discussView(res.discussion) };
+  }
+
+  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView, isDiscussRecordId, sourceBadgeLabel, discussDetailView };
 });
