@@ -1327,6 +1327,37 @@ function longTaskTimeoutText() {
   return '等待超过 ' + Math.round(LONG_TASK_TIMEOUT_MS / 60000) + ' 分钟仍未返回（可能在排队或服务异常），可稍后重试。';
 }
 
+// 步进可见性（深化十）：长任务先由客户端给一个关联 id（服务端在方法末尾才生成 disc_ id，来不及）；
+// POST 带 clientToken 上行，在飞期间每 2.5s 轮询 status 读 phase，转成「哪一段在跑」。
+// id 只用于「分清哪一条」，非安全边界；客户端生成，满足服务端白名单 [A-Za-z0-9_-]{1,64}。
+const PROGRESS_POLL_MS = 2500;
+function genProgressId() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID().replace(/-/g, '');
+    }
+  } catch (e) { /* 回落下面的时间戳+随机 */ }
+  return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
+// 轮询进度：拉回 phase 交给 onFrame 重绘；单次失败静默降级（不打断主请求）。
+// 返回停止函数，调用方必须在 finally 里停，避免定时器泄漏。
+function startProgressPoll(url, id, onFrame) {
+  let stopped = false;
+  const tick = async () => {
+    if (stopped) return;
+    let phase = null;
+    try {
+      const data = await api(url + '?id=' + encodeURIComponent(id));
+      if (data && data.success !== false && data.busy) phase = data.phase;
+    } catch (e) { /* 轮询失败静默降级，保持上一帧 */ }
+    if (stopped) return;
+    onFrame(phase);
+  };
+  const timer = setInterval(tick, PROGRESS_POLL_MS);
+  return () => { stopped = true; clearInterval(timer); };
+}
+
 // ===== 评审面板（M1）：把材料交给她的编程团队逐个抓点 =====
 let REVIEWING = false;   // single-flight：评审发起 / 立项 期间禁用按钮，防连点
 let REVIEW_DATA = null;  // 归一后的上一次评审结果
@@ -1346,19 +1377,25 @@ async function runReview() {
   REVIEWING = true;
   if (btn) btn.disabled = true;
   if (hint) { hint.textContent = '她的团队正在逐个抓点…'; hint.style.color = 'var(--dim)'; }
-  // 等待可见性（深化九 M1）：本地 elapsed 计时 + 客户端超时兜底；只报真实流逝时间，不编进度。
+  // 等待可见性（深化十）：2.5s 轮询 status 读 phase（哪一段在跑）+ 真实已用时；轮询失败静默降级。
   const startedAt = Date.now();
+  let phase = '';
   const paintWait = () => {
     if (!resultEl) return;
     resultEl.textContent = '';
-    resultEl.appendChild(boardEl('div', '正在逐个抓点…· 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
+    const seg = CodingBoard.progressLabel(phase) || '正在逐个抓点…';
+    resultEl.appendChild(boardEl('div', seg + ' · 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
   };
   paintWait();
-  const timer = setInterval(paintWait, 1000);
+  const clientToken = genProgressId();
+  const stopPoll = startProgressPoll('/api/coding/review/status', clientToken, (p) => {
+    if (p != null) phase = p;
+    paintWait();
+  });
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
   try {
-    const res = await post('/api/coding/review', { target, kind: 'code' }, { signal: controller.signal });
+    const res = await post('/api/coding/review', { target, kind: 'code', clientToken }, { signal: controller.signal });
     REVIEW_DATA = CodingBoard.reviewView((res && res.review) || {});
     renderReviewResult();
     if (hint) hint.textContent = '评审完成，勾选要立成任务的条目。';
@@ -1368,7 +1405,7 @@ async function runReview() {
     if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '评审失败：' + msg, 'empty')); }
     if (hint) { hint.textContent = '评审失败。'; hint.style.color = 'var(--red)'; }
   } finally {
-    clearInterval(timer);
+    stopPoll();
     clearTimeout(timeoutId);
     REVIEWING = false;
     if (btn) btn.disabled = false;
@@ -1459,19 +1496,25 @@ async function runDiscuss() {
   DISCUSSING = true;
   if (btn) btn.disabled = true;
   if (hint) { hint.textContent = '她的团队正在开会：发言 → 反驳 → 表决 → 归纳…'; hint.style.color = 'var(--dim)'; }
-  // 等待可见性（深化九 M1）：本地 elapsed 计时 + 客户端超时兜底；只报真实流逝时间，不编进度。
+  // 等待可见性（深化十）：2.5s 轮询 status 读 phase（发言→反驳→表决→归纳）+ 真实已用时；轮询失败静默降级。
   const startedAt = Date.now();
+  let phase = '';
   const paintWait = () => {
     if (!resultEl) return;
     resultEl.textContent = '';
-    resultEl.appendChild(boardEl('div', '正在开会…（多人格多轮，可能要一会儿）· 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
+    const seg = CodingBoard.progressLabel(phase) || '正在开会…（多人格多轮，可能要一会儿）';
+    resultEl.appendChild(boardEl('div', seg + ' · 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
   };
   paintWait();
-  const timer = setInterval(paintWait, 1000);
+  const clientToken = genProgressId();
+  const stopPoll = startProgressPoll('/api/coding/discuss/status', clientToken, (p) => {
+    if (p != null) phase = p;
+    paintWait();
+  });
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
   try {
-    const res = await post('/api/coding/discuss', { topic, context }, { signal: controller.signal });
+    const res = await post('/api/coding/discuss', { topic, context, clientToken }, { signal: controller.signal });
     DISCUSS_DATA = CodingBoard.discussView((res && res.discussion) || {});
     renderDiscussResult();
     if (hint) hint.textContent = '会议结束。可把主控归纳的动作一键立成任务。';
@@ -1481,7 +1524,7 @@ async function runDiscuss() {
     if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '开会失败：' + msg, 'empty')); }
     if (hint) { hint.textContent = '开会失败。'; hint.style.color = 'var(--red)'; }
   } finally {
-    clearInterval(timer);
+    stopPoll();
     clearTimeout(timeoutId);
     DISCUSSING = false;
     if (btn) btn.disabled = false;

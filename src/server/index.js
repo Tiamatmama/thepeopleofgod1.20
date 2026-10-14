@@ -154,6 +154,7 @@ const { ToolRegistry } = require('../core/toolRegistry');
 const ResearchAgent = require('../core/researchAgent');
 const CodingTeam = require('../core/codingTeam');
 const CodingLoop = require('../core/codingLoop');
+const { createProgressTracker } = require('../core/progressTracker');
 const CameraModule = require('../core/camera');
 const ScreenModule = require('../core/screen');
 const SessionManager = require('../session/sessionManager');
@@ -274,6 +275,17 @@ const codingTeam = new CodingTeam({
 toolRegistry.setCodingTeam(codingTeam);
 // 自动巡检：默认 10 分钟看一次运行日志，有失败才拉相关人格做 log 抓点并留告警
 codingTeam.startPatrol({ sessionId: '' });
+// 讨论/评审的步进进度（深化十）：客户端带 clientToken 上行，前端轮询 status 回读。
+// 内存有界（TTL + 容量上限），请求结束即清键；只服务进度可见性，不落盘、不回显正文。
+const discussProgress = createProgressTracker();
+const reviewProgress = createProgressTracker();
+// 进度关联 id 白名单：客户端随机 id。与讨论记录 id 同风格，挡住超长/异常字符等输入面。
+const PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// 把请求里的 clientToken 归一成「可用 token 或空串」：缺失/非法一律当没带（旧调用方零改动）。
+function normalizeProgressToken(raw) {
+    const token = String(raw == null ? '' : raw).trim();
+    return PROGRESS_ID_RE.test(token) ? token : '';
+}
 // B站直播：配置（房间号 / 弹幕源 / 凭证）+ 桥接（弹幕 → 角色回复 → 语音 → 网页皮套）
 const biliLiveConfig = require('../core/biliLiveConfig');
 const { BiliLiveBridge } = require('../core/biliLiveBridge');
@@ -1387,9 +1399,11 @@ app.get('/api/coding/personas', requireCodingUser, (req, res) => {
 });
 
 // 多人格方案讨论：开会 → 各人格发言 → 主控归纳，落 data/coding/discussions/
+// body.clientToken 可选：带了对本次讨论做步进可见（前端轮询 status 回读），不带则行为与旧版一致。
 app.post('/api/coding/discuss', requireCodingUser, async (req, res) => {
+    const body = req.body || {};
+    const token = normalizeProgressToken(body.clientToken);
     try {
-        const body = req.body || {};
         const result = await codingTeam.discuss({
             topic: body.topic,
             context: body.context,
@@ -1397,28 +1411,61 @@ app.post('/api/coding/discuss', requireCodingUser, async (req, res) => {
             rounds: body.rounds,
             rebuttals: body.rebuttals,
             vote: body.vote,
-            sessionId: body.sessionId
+            sessionId: body.sessionId,
+            onProgress: token ? (evt) => discussProgress.set(token, evt.phase) : null
         });
         res.json({ success: true, discussion: result });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        // 无论成功/异常都清键，避免进度条目残留。
+        if (token) discussProgress.end(token);
     }
 });
 
-// 抓点监控：拿一段代码/日志/方案/任务板，各人格分别列问题
+// 讨论进度（深化十）：前端在 POST /discuss 在飞时轮询，读「跑到哪一步」。
+// 未知/已结束/过期一律 busy:false；非法 id 明确 400。
+app.get('/api/coding/discuss/status', requireCodingUser, (req, res) => {
+    const id = String(req.query.id || '');
+    if (!PROGRESS_ID_RE.test(id)) {
+        return res.status(400).json({ success: false, message: '进度 id 不合法' });
+    }
+    const state = discussProgress.get(id);
+    res.json(state.busy
+        ? { success: true, busy: true, phase: state.phase, at: state.at }
+        : { success: true, busy: false });
+});
+
+// 抓点监控：拿一段代码/日志/方案/任务板，各人格分别列问题。clientToken 语义同 discuss。
 app.post('/api/coding/review', requireCodingUser, async (req, res) => {
+    const body = req.body || {};
+    const token = normalizeProgressToken(body.clientToken);
     try {
-        const body = req.body || {};
         res.json({ success: true, review: await codingTeam.review({
             target: body.target,
             kind: body.kind,
             personaIds: body.personaIds,
             autoTask: !!body.autoTask,
-            sessionId: body.sessionId
+            sessionId: body.sessionId,
+            onProgress: token ? (evt) => reviewProgress.set(token, evt.phase) : null
         }) });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        if (token) reviewProgress.end(token);
     }
+});
+
+// 评审进度（深化十）：与 discuss/status 同构。
+app.get('/api/coding/review/status', requireCodingUser, (req, res) => {
+    const id = String(req.query.id || '');
+    if (!PROGRESS_ID_RE.test(id)) {
+        return res.status(400).json({ success: false, message: '进度 id 不合法' });
+    }
+    const state = reviewProgress.get(id);
+    res.json(state.busy
+        ? { success: true, busy: true, phase: state.phase, at: state.at }
+        : { success: true, busy: false });
 });
 
 // 抓点闭环：把一次 review 的 findings 挑出来一键立成任务板条目

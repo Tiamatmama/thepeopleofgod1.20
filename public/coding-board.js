@@ -268,5 +268,18 @@
     return m + ':' + s;
   }
 
-  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView, isDiscussRecordId, sourceBadgeLabel, discussDetailView, formatElapsed };
+  // 长任务步进标签（深化十）：服务端 phase → 固定人话。未知/缺失一律空串（前端回落通用文案）。
+  // 只映射已知枚举，绝不臆造步骤；phase 是「哪一段在跑」，不是百分比。
+  const PROGRESS_LABELS = {
+    speech: '各人格发言中',
+    rebuttal: '定向反驳中',
+    vote: '人格表决中',
+    synthesis: '主控归纳中',
+    review: '逐个抓点中'
+  };
+  function progressLabel(phase) {
+    return PROGRESS_LABELS[String(phase == null ? '' : phase)] || '';
+  }
+
+  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView, isDiscussRecordId, sourceBadgeLabel, discussDetailView, formatElapsed, progressLabel };
 });

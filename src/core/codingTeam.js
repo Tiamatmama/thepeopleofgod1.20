@@ -316,7 +316,13 @@ class CodingTeam {
   // 组织一场多人格讨论：提案 → 各人格按抓点发言 → 定向反驳 → 立场表决 → 主控归纳
   // topic 必填；context 可贴代码/方案原文；personaIds 不传则全员；rounds 讨论轮数；
   // rebuttals 指定「谁反驳谁」；vote 是否做立场表决
-  async discuss({ topic, context = '', personaIds = null, rounds = 1, rebuttals = [], vote = true, sessionId = '' } = {}) {
+  // onProgress 可选：步进可见性（深化十）。回调必须同步、O(1)、不抛异常、不做 IO；
+  // 这里再兜一层 try/catch，回调就算违约也不拖垮整条讨论链。
+  async discuss({ topic, context = '', personaIds = null, rounds = 1, rebuttals = [], vote = true, sessionId = '', onProgress = null } = {}) {
+    const emit = (phase) => {
+      if (typeof onProgress !== 'function') return;
+      try { onProgress({ phase }); } catch (error) { /* 进度回调失败不影响讨论 */ }
+    };
     const title = String(topic || '').trim();
     if (!title) throw new Error('讨论议题（topic）不能为空');
     const members = Array.isArray(personaIds) && personaIds.length
@@ -341,6 +347,7 @@ class CodingTeam {
         const ask = round === 1
           ? `议题：${safeTopic}${fencedContext}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
           : `议题：${safeTopic}${fencedContext}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
+        emit('speech');
         const text = await this.speak(persona, ask);
         transcript.push({ persona: persona.name, personaId: persona.id, round, kind: 'speech', text });
       }
@@ -355,6 +362,7 @@ class CodingTeam {
       const targetSpeech = [...transcript].reverse().find(t => t.personaId === to.id && t.kind === 'speech');
       const point = String(r.point || '').trim();
       const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请针对「${to.name}」的发言做定向反驳或补充${point ? `，重点回应这一点：${point}` : ''}。要指名道姓、给出理由，别泛泛而谈。`;
+      emit('rebuttal');
       const text = await this.speak(from, ask);
       transcript.push({ persona: from.name, personaId: from.id, round: roundCount, kind: 'rebuttal', toName: to.name, text });
     }
@@ -366,6 +374,7 @@ class CodingTeam {
         const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请就本议题给出你的最终立场，严格按这个格式一行：\n立场：支持/反对/存疑\n理由：一句话`;
         let raw = '';
         try {
+          emit('vote');
           raw = await this.call([
             { role: 'system', content: this.buildPersonaPrompt(persona) },
             { role: 'user', content: ask }
@@ -403,6 +412,7 @@ class CodingTeam {
     const sectionNotes = [];
     for (const section of sections) {
       try {
+        emit('synthesis');
         const out = await this.call([
           { role: 'system', content: orchestratorSystem },
           { role: 'user', content: `${material}\n\n请只做一件事：${section.ask}\n严格只输出一个 JSON 代码块，不要有任何别的文字：\n\`\`\`json\n${section.shape}\n\`\`\`` }
@@ -718,7 +728,12 @@ class CodingTeam {
 
   // 抓点监控：拿一段目标物（代码/日志/方案/任务板）让每个成员从自己抓点出一份发现
   // kind 只作提示语用：code / log / plan / tasks
-  async review({ target, kind = 'code', personaIds = null, sessionId = '', autoTask = false } = {}) {
+  // onProgress 可选：逐个抓点时的步进可见性（深化十），语义同 discuss。
+  async review({ target, kind = 'code', personaIds = null, sessionId = '', autoTask = false, onProgress = null } = {}) {
+    const emit = (phase) => {
+      if (typeof onProgress !== 'function') return;
+      try { onProgress({ phase }); } catch (error) { /* 进度回调失败不影响评审 */ }
+    };
     const text = String(target || '').trim();
     if (!text) throw new Error('审查目标（target）不能为空');
     const members = Array.isArray(personaIds) && personaIds.length
@@ -733,6 +748,7 @@ class CodingTeam {
       const ask = `下面是一份${kindLabel}，请只从你的抓点清单出发，列出你发现的问题（没发现就明说没有，不许凑数）。每条含：位置/类型、问题、建议改法。${fenced}`;
       let output = '';
       try {
+        emit('review');
         output = await this.call([
           { role: 'system', content: this.buildPersonaPrompt(persona) },
           { role: 'user', content: ask }
