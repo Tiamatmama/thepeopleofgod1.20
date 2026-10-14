@@ -45,6 +45,7 @@ test('discuss：材料与议题里的密钥先脱敏，材料进一次性栅栏�
     assert.ok(!user.includes('sk-ABCDEF123456'), '材料里的原始密钥不得进 prompt');
     assert.ok(!user.includes('sk-ZZZZZZZZZZZZ'), '议题里的原始密钥不得进 prompt');
     assert.ok(user.includes('sk-***'), '密钥应被掩码为 sk-***');
+    assert.ok(user.includes('相关代码') && user.includes('结尾'), '材料正文（非密钥部分）应完整保留在栅栏内，不退化');
     assert.ok(user.includes('<idea-data-'), '材料应被一次性 nonce 栅栏包裹');
     const m = /<idea-data-([0-9a-f]+)>([\s\S]*?)<\/idea-data-\1>/.exec(user);
     assert.ok(m, '栅栏须成对闭合、且前后 nonce 一致');
@@ -139,4 +140,27 @@ test('findingsToTasks：讨论动作立成任务，source=discuss、topic 落库
   assert.equal(created[0].params.topic, '深化六');
   assert.ok(created[0].title.includes('补齐 discuss 的 context 脱敏'));
   assert.equal(created[0].desc, '补齐 discuss 的 context 脱敏');
+});
+
+// ---- 回溯：讨论立项带 discussionId，review 任务不带 ----
+
+test('findingsToTasks：讨论立项透传 params.discussionId，review 任务不含该字段', () => {
+  const team = new CodingTeam({
+    coding: makeCenter('discid'),
+    skills: null,
+    api: { callAPI: async () => ({ choices: [{ message: { content: 'x' } }] }) },
+    sessionManager: null
+  });
+
+  const withId = team.findingsToTasks(
+    [{ persona: '主控', output: '补齐回溯字段' }],
+    { kind: 'discuss', topic: '深化七', discussionId: 'disc_123_ab' }
+  );
+  assert.equal(withId[0].params.discussionId, 'disc_123_ab', '讨论任务应带来源讨论 id');
+
+  const review = team.findingsToTasks(
+    [{ persona: '安全', output: '材料未脱敏' }],
+    { kind: 'code', topic: '' }
+  );
+  assert.ok(!('discussionId' in review[0].params), 'review 任务不应出现 discussionId 字段');
 });

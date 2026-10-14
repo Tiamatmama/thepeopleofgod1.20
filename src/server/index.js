@@ -1426,7 +1426,7 @@ app.post('/api/coding/review/commit', requireCodingUser, (req, res) => {
     try {
         const body = req.body || {};
         const findings = Array.isArray(body.findings) ? body.findings : [];
-        const created = codingTeam.findingsToTasks(findings, { kind: body.kind || 'review', topic: body.topic || '', createdBy: codingOwner(req) });
+        const created = codingTeam.findingsToTasks(findings, { kind: body.kind || 'review', topic: body.topic || '', discussionId: body.discussionId || '', createdBy: codingOwner(req) });
         res.json({ success: true, created });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

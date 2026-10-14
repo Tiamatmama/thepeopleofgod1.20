@@ -757,14 +757,17 @@ class CodingTeam {
       const firstLine = String(f.output || '').split('\n').map(s => s.trim()).find(s => s && !/^（.*失败.*）$/.test(s)) || '';
       if (!firstLine) continue;
       const title = `[${f.persona}] ${firstLine.replace(/^[-*\d.、\s]+/, '').slice(0, 60)}`;
+      const params = {
+        source: meta.kind || 'review',
+        persona: f.personaId || '',
+        topic: meta.topic || ''
+      };
+      // 讨论立项时带上来源讨论 id，便于从任务回溯到「哪场讨论产出的」（review 任务无此字段）
+      if (meta.discussionId) params.discussionId = String(meta.discussionId);
       const res = this.coding.addTask({
         title,
         desc: String(f.output || '').trim(),
-        params: {
-          source: meta.kind || 'review',
-          persona: f.personaId || '',
-          topic: meta.topic || ''
-        },
+        params,
         createdBy: String(meta.createdBy || '')
       });
       if (res && res.success) created.push(res.task);

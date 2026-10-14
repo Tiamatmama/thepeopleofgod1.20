@@ -1536,12 +1536,14 @@ async function commitDiscuss() {
   const btn = document.getElementById('btn-discuss');
   if (!vm || !vm.actions.length) { toast('这次讨论没有可立项的动作', true); return; }
   if (!confirm('要把这次讨论归纳出的 ' + vm.actions.length + ' 条动作立成任务吗？')) return;
-  if (!confirm('再确认一次：将新建 ' + vm.actions.length + ' 条任务，确定继续？')) return;
+  const preview = vm.actions.slice(0, 5).map((a, i) => (i + 1) + '. ' + String(a).slice(0, 30)).join('\n');
+  const more = vm.actions.length > 5 ? ('\n…等共 ' + vm.actions.length + ' 条') : '';
+  if (!confirm('再确认一次，将新建 ' + vm.actions.length + ' 条任务：\n\n' + preview + more + '\n\n确定继续？')) return;
   DISCUSSING = true;
   if (btn) btn.disabled = true;
   try {
     const findings = vm.actions.map(a => ({ persona: '主控', output: a }));
-    const res = await post('/api/coding/review/commit', { findings, kind: 'discuss', topic: vm.topic });
+    const res = await post('/api/coding/review/commit', { findings, kind: 'discuss', topic: vm.topic, discussionId: vm.id });
     const created = (res && res.created) || [];
     toast('已立 ' + created.length + ' 条任务');
     switchBoardTab('tasks');
