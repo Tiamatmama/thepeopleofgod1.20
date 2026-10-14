@@ -17,7 +17,8 @@ function registerCodingRoutes(app, ctx) {
         toolRegistry,
         codingTeam,
         codingLoop,
-        authModule
+        authModule,
+        serverError
     } = ctx;
 
 // ===== 编程沙箱 + 编程团队（跟研究平台并列的自留地）=====
@@ -39,7 +40,7 @@ app.get('/api/coding/tasks', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, tasks: toolRegistry.coding.listTasks(req.query.status) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -48,7 +49,7 @@ app.post('/api/coding/tasks', requireCodingUser, (req, res) => {
         // createdBy 一律服务端派生（后置覆盖，禁止客户端伪造归属）
         res.json(toolRegistry.coding.addTask({ ...(req.body || {}), createdBy: codingOwner(req) }));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -56,7 +57,7 @@ app.put('/api/coding/tasks/:id', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.updateTask(req.params.id, req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -64,7 +65,7 @@ app.delete('/api/coding/tasks/:id', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.deleteTask(req.params.id));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -72,7 +73,7 @@ app.get('/api/coding/scripts', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, scripts: toolRegistry.coding.listScripts() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -80,7 +81,7 @@ app.get('/api/coding/file', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.codeRead({ name: req.query.name }));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -88,7 +89,7 @@ app.post('/api/coding/run', requireCodingUser, async (req, res) => {
     try {
         res.json(await toolRegistry.codeRun(req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -97,7 +98,7 @@ app.post('/api/coding/save', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.codeWrite(req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -105,7 +106,7 @@ app.get('/api/coding/runs', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, runs: toolRegistry.coding.recentRuns(req.query.limit) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -113,7 +114,7 @@ app.post('/api/coding/open-vscode', requireCodingUser, async (req, res) => {
     try {
         res.json(await toolRegistry.openInVscode(toolRegistry.coding.workspace));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -122,7 +123,7 @@ app.get('/api/coding/personas', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, personas: codingTeam.listPersonas() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -144,7 +145,7 @@ app.post('/api/coding/discuss', requireCodingUser, async (req, res) => {
         });
         res.json({ success: true, discussion: result });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     } finally {
         // 无论成功/异常都清键，避免进度条目残留。
         if (token) discussProgress.end(token);
@@ -178,7 +179,7 @@ app.post('/api/coding/review', requireCodingUser, async (req, res) => {
             onProgress: token ? (evt) => reviewProgress.set(token, evt.phase) : null
         }) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     } finally {
         if (token) reviewProgress.end(token);
     }
@@ -204,7 +205,7 @@ app.post('/api/coding/review/commit', requireCodingUser, (req, res) => {
         const created = codingTeam.findingsToTasks(findings, { kind: body.kind || 'review', topic: body.topic || '', discussionId: body.discussionId || '', createdBy: codingOwner(req) });
         res.json({ success: true, created });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -213,7 +214,7 @@ app.get('/api/coding/alerts', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, alerts: toolRegistry.coding.recentAlerts(req.query.limit) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -223,7 +224,7 @@ app.post('/api/coding/patrol', requireCodingUser, async (req, res) => {
         const body = req.body || {};
         res.json(await codingTeam.patrolOnce({ sessionId: body.sessionId, personaIds: body.personaIds }));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -231,7 +232,7 @@ app.get('/api/coding/discussions', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, discussions: toolRegistry.coding.listDiscussions(req.query.limit) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -247,7 +248,7 @@ app.get('/api/coding/discussions/:id', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.getDiscussion(id));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -258,7 +259,7 @@ app.get('/api/coding/ideation/personas', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, personas: codingTeam.listIdeationPersonas() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -267,7 +268,7 @@ app.get('/api/coding/ideas', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, ideas: toolRegistry.coding.listIdeas({ status: req.query.status, limit: req.query.limit, sortBy: req.query.sort }) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -284,7 +285,7 @@ app.post('/api/coding/diverge', requireCodingUser, async (req, res) => {
             sessionId: body.sessionId
         }) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -293,7 +294,7 @@ app.post('/api/coding/ideas/shortlist', requireCodingUser, (req, res) => {
     try {
         res.json(codingTeam.shortlistIdeas({ ideaIds: (req.body || {}).ideaIds, createdBy: codingOwner(req) }));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -310,7 +311,7 @@ app.post('/api/coding/spike/start', requireCodingUser, async (req, res) => {
         }
         res.json(await codingLoop.startSpike(body));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -324,7 +325,7 @@ app.post('/api/coding/spike/verdict', requireCodingUser, async (req, res) => {
         const run = body.run || (found.idea.spikeTaskId ? codingLoop.latestRun(found.idea.spikeTaskId) : null);
         res.json(await codingTeam.judgeSpike({ ideaId: body.ideaId, run, sessionId: body.sessionId, userId: codingOwner(req) }));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -335,7 +336,7 @@ app.get('/api/coding/loop/status', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, ...codingLoop.getStatus() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -354,7 +355,7 @@ app.post('/api/coding/loop/start', requireCodingUser, async (req, res) => {
         }
         res.json(await codingLoop.start(body));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -363,7 +364,7 @@ app.post('/api/coding/loop/stop', requireCodingUser, (req, res) => {
     try {
         res.json(codingLoop.stop((req.body || {}).taskId));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -394,7 +395,7 @@ app.post('/api/coding/tasks/:id/start', requireCodingUser, async (req, res) => {
         }
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -403,7 +404,7 @@ app.get('/api/coding/workspaces', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, workspaces: toolRegistry.coding.listWorkspaces(codingOwner(req)) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -419,7 +420,7 @@ app.post('/api/coding/workspace/create', requireCodingUser, (req, res) => {
         }
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -428,7 +429,7 @@ app.post('/api/coding/reveal', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.revealInExplorer(codingOwner(req), (req.body || {}).taskId));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -437,7 +438,7 @@ app.get('/api/coding/browse', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.browseDirs(req.query.dir || ''));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -454,7 +455,7 @@ app.post('/api/coding/import-dir', requireCodingUser, (req, res) => {
         }
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -463,7 +464,7 @@ app.get('/api/coding/workspace/status', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.workspaceStatus(codingOwner(req), req.query.taskId));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -482,7 +483,7 @@ app.get('/api/coding/tree', requireCodingUser, (req, res) => {
         }
         res.json({ success: true, userId, workspaces, taskId: taskId || '', entries, note });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -500,7 +501,7 @@ app.get('/api/coding/project', requireCodingUser, (req, res) => {
         }
         res.json({ success: true, project: result.project });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -516,7 +517,7 @@ app.get('/api/coding/ws/file', requireCodingUser, (req, res) => {
             endLine: req.query.endLine
         }));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -525,7 +526,7 @@ app.get('/api/coding/state', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, state: toolRegistry.coding.getUiState(codingOwner(req)) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -533,7 +534,7 @@ app.post('/api/coding/state', requireCodingUser, (req, res) => {
     try {
         res.json(toolRegistry.coding.saveUiState(codingOwner(req), req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -546,7 +547,7 @@ app.get('/api/coding/trust', requireCodingUser, (req, res) => {
             level: toolRegistry.coding.getTrustLevel(codingOwner(req), req.query.taskId)
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -555,7 +556,7 @@ app.post('/api/coding/trust', requireCodingUser, (req, res) => {
         const body = req.body || {};
         res.json(toolRegistry.coding.setTrustLevel(codingOwner(req), body.taskId, body.level));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -564,7 +565,7 @@ app.get('/api/coding/approvals', requireCodingUser, (req, res) => {
     try {
         res.json({ success: true, approvals: toolRegistry.listPendingApprovals(codingOwner(req)) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -575,7 +576,7 @@ app.post('/api/coding/approvals/:id', requireCodingUser, (req, res) => {
         const matched = toolRegistry.resolveApproval(req.params.id, body.approved === true, body.reason);
         res.json({ success: matched });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 

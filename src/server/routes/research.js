@@ -5,7 +5,7 @@
 const { UnifiedAPI } = require('../../core/api');
 
 function registerResearchRoutes(app, ctx) {
-    const { requireHost, toolRegistry, researchAgent } = ctx;
+    const { requireHost, serverError, toolRegistry, researchAgent } = ctx;
 
 // ===== 研究平台（她的免授权自留地）=====
 // 不要求登录，但一律 requireHost：只许本机打开，局域网里别的机器别想伸进来 😤
@@ -15,7 +15,7 @@ app.get('/api/research/tasks', requireHost, (req, res) => {
     try {
         res.json({ success: true, tasks: toolRegistry.research.listTasks(req.query.status) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -23,7 +23,7 @@ app.post('/api/research/tasks', requireHost, (req, res) => {
     try {
         res.json(toolRegistry.research.addTask(req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -31,7 +31,7 @@ app.put('/api/research/tasks/:id', requireHost, (req, res) => {
     try {
         res.json(toolRegistry.research.updateTask(req.params.id, req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -39,7 +39,7 @@ app.delete('/api/research/tasks/:id', requireHost, (req, res) => {
     try {
         res.json(toolRegistry.research.deleteTask(req.params.id));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -47,7 +47,7 @@ app.get('/api/research/note', requireHost, (req, res) => {
     try {
         res.json(toolRegistry.research.getNote());
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -55,7 +55,7 @@ app.post('/api/research/note', requireHost, (req, res) => {
     try {
         res.json(toolRegistry.research.saveNote((req.body || {}).content));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -67,7 +67,7 @@ app.get('/api/research/search', requireHost, async (req, res) => {
             : await toolRegistry.research.searchPapers(req.query.q, req.query.max);
         res.json(result);
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -75,7 +75,7 @@ app.post('/api/research/run', requireHost, async (req, res) => {
     try {
         res.json(await toolRegistry.researchRun(req.body || {}));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -84,7 +84,7 @@ app.post('/api/research/open-vscode', requireHost, async (req, res) => {
         const workspace = toolRegistry.research.workspace;
         res.json(await toolRegistry.openInVscode(workspace));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -111,7 +111,7 @@ app.post('/api/research/llm', requireHost, async (req, res) => {
         const content = String(result?.choices?.[0]?.message?.content || '').trim();
         res.json({ success: true, model: researchLLMAPI.getCurrentAPIName(), content });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -120,7 +120,7 @@ app.get('/api/research/bots', requireHost, (req, res) => {
     try {
         res.json({ success: true, bots: researchAgent.listBots() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -128,7 +128,7 @@ app.get('/api/research/chat', requireHost, (req, res) => {
     try {
         res.json({ success: true, ...researchAgent.loadChat() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -136,7 +136,7 @@ app.post('/api/research/chat', requireHost, async (req, res) => {
     try {
         res.json(await researchAgent.chat((req.body || {}).message));
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -144,7 +144,7 @@ app.delete('/api/research/chat', requireHost, (req, res) => {
     try {
         res.json(researchAgent.clearChat());
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -152,7 +152,7 @@ app.get('/api/research/agent', requireHost, (req, res) => {
     try {
         res.json({ success: true, ...researchAgent.getStatus() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -166,7 +166,7 @@ app.post('/api/research/agent', requireHost, async (req, res) => {
         }
         res.json({ success: true, ...researchAgent.updateConfig(body) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 

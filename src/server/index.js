@@ -1176,10 +1176,10 @@ app.get('/api/process/status', (req, res) => {
 });
 
 // 研究平台（她的免授权自留地）路由（已抽到 ./routes/research，依赖经 ctx 注入）
-require('./routes/research')(app, { requireHost, toolRegistry, researchAgent });
+require('./routes/research')(app, { requireHost, serverError, toolRegistry, researchAgent });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
-require('./routes/coding')(app, { requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, authModule });
+require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, authModule });
 
 // 开发者日志里有用户原话、情绪与思考过程，只允许管理员看
 app.get('/api/logs', requireAdmin, (req, res) => {
@@ -1857,14 +1857,14 @@ app.delete('/api/session/:sessionId', requireHost, (req, res) => {
 });
 
 // QQ 对接读取接口 + 群聊桥接（已抽到 ./qq/，依赖经 ctx 注入）
-require('./qq/onebotRoutes')(app, { requireAdmin, oneBotConfig, oneBotClient, validateServiceUrl });
+require('./qq/onebotRoutes')(app, { requireAdmin, serverError, oneBotConfig, oneBotClient, validateServiceUrl });
 const { startQQHeartbeat } = require('./qq/bridge')(app, {
     oneBotClient, memoryModule, sessionManager, cideEngine, toolRegistry,
     appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule
 });
 
 // B站直播 + TTS 路由（已抽到 ./bilibili，依赖经 ctx 注入）
-require('./bilibili')(app, { requireHost, requireAdmin, biliLiveConfig, biliBridge, ttsModule });
+require('./bilibili')(app, { requireHost, requireAdmin, serverError, biliLiveConfig, biliBridge, ttsModule });
 
 // 画板笔迹存档：母本一律是 JSON（strokes 里每点带 x/y/p 笔压/t 时间戳），落 data/canvas/<name>.json
 const CANVAS_DIR = path.join(__dirname, '../../data/canvas');

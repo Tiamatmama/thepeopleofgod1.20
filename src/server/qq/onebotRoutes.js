@@ -5,7 +5,7 @@
 const { describeError: describeOneBotError } = require('../../core/oneBotClient');
 
 function registerOnebotRoutes(app, ctx) {
-    const { requireAdmin, oneBotConfig, oneBotClient, validateServiceUrl } = ctx;
+    const { requireAdmin, serverError, oneBotConfig, oneBotClient, validateServiceUrl } = ctx;
 
 // ==================== QQ 对接（OneBot v11 / NapCat）====================
 // 这里只暴露读取类接口；发送能力仅由下面的 QQ 群聊桥接内部调用（send_group_msg）
@@ -13,7 +13,7 @@ app.get('/api/onebot/config', requireAdmin, (req, res) => {
     try {
         res.json({ success: true, config: oneBotConfig.getMasked() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -28,7 +28,7 @@ app.post('/api/onebot/config', requireAdmin, (req, res) => {
         console.log('[OneBot] 配置已通过网页更新');
         res.json({ success: true, config });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -37,7 +37,7 @@ app.delete('/api/onebot/config', requireAdmin, (req, res) => {
         console.log('[OneBot] 配置已清除，回到 .env 默认值');
         res.json({ success: true, config: oneBotConfig.reset() });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 

@@ -7,7 +7,7 @@ const path = require('path');
 const fs = require('fs');
 
 function registerBilibiliRoutes(app, ctx) {
-    const { requireHost, requireAdmin, biliLiveConfig, biliBridge, ttsModule } = ctx;
+    const { requireHost, requireAdmin, serverError, biliLiveConfig, biliBridge, ttsModule } = ctx;
 
     // ==================== B站直播接口 ====================
     // 弹幕源的三种取值：mock（本地假弹幕）/ unofficial（需 SESSDATA）/ official（需开放平台四要素）。
@@ -25,7 +25,7 @@ function registerBilibiliRoutes(app, ctx) {
             biliBridge.applyRoleToSessions();
             res.json({ success: true, config });
         } catch (error) {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -38,7 +38,7 @@ function registerBilibiliRoutes(app, ctx) {
             const result = await biliBridge.start();
             res.json({ success: result.ok, message: result.message, status: biliBridge.status() });
         } catch (error) {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -47,7 +47,7 @@ function registerBilibiliRoutes(app, ctx) {
             const result = await biliBridge.stop();
             res.json({ success: result.ok, message: result.message, status: biliBridge.status() });
         } catch (error) {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -67,7 +67,7 @@ function registerBilibiliRoutes(app, ctx) {
             const result = await biliBridge.say((req.body || {}).text);
             res.json({ success: result.ok !== false, ...result });
         } catch (error) {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -89,7 +89,7 @@ function registerBilibiliRoutes(app, ctx) {
             res.json(result);
         } catch (error) {
             console.error('[TTS] 合成失败:', error);
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -128,7 +128,7 @@ function registerBilibiliRoutes(app, ctx) {
             res.json(result);
         } catch (error) {
             console.error('[TTS] 音色复刻失败:', error);
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -148,7 +148,7 @@ function registerBilibiliRoutes(app, ctx) {
             res.json(result);
         } catch (error) {
             console.error('[TTS] 音色复刻失败:', error);
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 
@@ -159,7 +159,7 @@ function registerBilibiliRoutes(app, ctx) {
             const voices = ttsModule.getVoiceList();
             res.json({ success: true, voices });
         } catch (error) {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         }
     });
 }
