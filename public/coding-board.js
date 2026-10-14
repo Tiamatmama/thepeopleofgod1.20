@@ -171,5 +171,68 @@
     });
   }
 
-  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView };
+  // 讨论结果归一：{ topic, orchestrator, transcript[], votes[], structured{consensus,divergences,actions}, synthesis }。
+  // 全部字段来自模型产物（不可信）：只做字符串强转 / 数组兜底，缺段给空；脏项一律不炸。
+  // transcript 按 kind 分成 speech / rebuttal / vote 三组，供「发言记录」分段渲染。
+  function discussView(discussion) {
+    const src = (discussion && typeof discussion === 'object') ? discussion : {};
+    const rawTx = Array.isArray(src.transcript) ? src.transcript : [];
+    const transcript = rawTx.map(t => {
+      const it = (t && typeof t === 'object') ? t : {};
+      const kind = String(it.kind || '');
+      return {
+        persona: String(it.persona || ''),
+        personaId: String(it.personaId || ''),
+        round: String(it.round == null ? '' : it.round),
+        kind: (kind === 'rebuttal' || kind === 'vote') ? kind : 'speech',
+        toName: String(it.toName || ''),
+        text: String(it.text == null ? '' : it.text)
+      };
+    });
+    const rawVotes = Array.isArray(src.votes) ? src.votes : [];
+    const votes = rawVotes.map(v => {
+      const it = (v && typeof v === 'object') ? v : {};
+      return {
+        persona: String(it.persona || ''),
+        personaId: String(it.personaId || ''),
+        stance: String(it.stance || ''),
+        reason: String(it.reason || '')
+      };
+    });
+    const structured = (src.structured && typeof src.structured === 'object') ? src.structured : {};
+    const consensus = (Array.isArray(structured.consensus) ? structured.consensus : []).map(x => String(x));
+    const actions = (Array.isArray(structured.actions) ? structured.actions : []).map(x => String(x));
+    const rawDiv = Array.isArray(structured.divergences) ? structured.divergences : [];
+    const divergences = rawDiv.map(d => {
+      const it = (d && typeof d === 'object') ? d : {};
+      const positions = (Array.isArray(it.positions) ? it.positions : []).map(p => {
+        const pp = (p && typeof p === 'object') ? p : {};
+        return { persona: String(pp.persona || ''), stance: String(pp.stance || '') };
+      });
+      return { topic: String(it.topic || ''), positions };
+    });
+    const speeches = transcript.filter(t => t.kind === 'speech');
+    const rebuttals = transcript.filter(t => t.kind === 'rebuttal');
+    const voteLines = transcript.filter(t => t.kind === 'vote');
+    const synthesis = String(src.synthesis || '');
+    return {
+      id: String(src.id || ''),
+      topic: String(src.topic || ''),
+      orchestrator: String(src.orchestrator || ''),
+      rounds: String(src.rounds == null ? '' : src.rounds),
+      createdAt: safeIso(src.createdAt),
+      transcript,
+      speeches,
+      rebuttals,
+      voteLines,
+      votes,
+      consensus,
+      divergences,
+      actions,
+      synthesis,
+      hasContent: !!(transcript.length || votes.length || consensus.length || divergences.length || actions.length || synthesis)
+    };
+  }
+
+  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView };
 });

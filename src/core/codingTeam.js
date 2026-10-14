@@ -329,15 +329,18 @@ class CodingTeam {
     const id = `disc_${now}_${Math.random().toString(36).slice(2, 6)}`;
 
     const transcript = []; // { persona, personaId, round, kind, toName, text }
-    const contextBlock = context ? `\n\n【相关材料】\n${context}` : '';
+    // 不可信材料进 prompt 前统一脱敏 + 一次性 nonce 栅栏（与 diverge/review 对齐）；
+    // 入口 fence 一次，下游复用同一块，避免逐处改漏掉某一处 prompt。
+    const fencedContext = context ? this.fenceData('相关材料', context, 4000) : '';
+    const safeTopic = sanitizeForPrompt(title);
 
     // 1) 常规发言轮
     for (let round = 1; round <= roundCount; round++) {
       for (const persona of members) {
         const prior = transcript.length ? `\n\n【已发言记录】\n${this.transcriptBlock(transcript)}` : '';
         const ask = round === 1
-          ? `议题：${title}${contextBlock}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
-          : `议题：${title}${contextBlock}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
+          ? `议题：${safeTopic}${fencedContext}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
+          : `议题：${safeTopic}${fencedContext}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
         const text = await this.speak(persona, ask);
         transcript.push({ persona: persona.name, personaId: persona.id, round, kind: 'speech', text });
       }
@@ -351,7 +354,7 @@ class CodingTeam {
       if (!from || !to || from.id === to.id) continue;
       const targetSpeech = [...transcript].reverse().find(t => t.personaId === to.id && t.kind === 'speech');
       const point = String(r.point || '').trim();
-      const ask = `议题：${title}${contextBlock}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请针对「${to.name}」的发言做定向反驳或补充${point ? `，重点回应这一点：${point}` : ''}。要指名道姓、给出理由，别泛泛而谈。`;
+      const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请针对「${to.name}」的发言做定向反驳或补充${point ? `，重点回应这一点：${point}` : ''}。要指名道姓、给出理由，别泛泛而谈。`;
       const text = await this.speak(from, ask);
       transcript.push({ persona: from.name, personaId: from.id, round: roundCount, kind: 'rebuttal', toName: to.name, text });
     }
@@ -360,7 +363,7 @@ class CodingTeam {
     const votes = [];
     if (vote && members.length > 1) {
       for (const persona of members) {
-        const ask = `议题：${title}${contextBlock}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请就本议题给出你的最终立场，严格按这个格式一行：\n立场：支持/反对/存疑\n理由：一句话`;
+        const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请就本议题给出你的最终立场，严格按这个格式一行：\n立场：支持/反对/存疑\n理由：一句话`;
         let raw = '';
         try {
           raw = await this.call([
@@ -390,7 +393,7 @@ class CodingTeam {
       ? `\n\n【立场表决】\n${votes.map(v => `${v.persona}：${v.stance}${v.reason ? '（' + v.reason + '）' : ''}`).join('\n')}`
       : '';
     const orchestratorSystem = this.buildOrchestratorPrompt(name, members.map(m => m.name));
-    const material = `议题：${title}${contextBlock}\n\n【完整发言与表决记录】\n${this.transcriptBlock(transcript)}${voteSummary}`;
+    const material = `议题：${safeTopic}${fencedContext}\n\n【完整发言与表决记录】\n${this.transcriptBlock(transcript)}${voteSummary}`;
     const sections = [
       { key: 'consensus', label: '共识', ask: '只归纳「已达成共识的结论」，每条一行。', shape: '{"consensus":["..."]}' },
       { key: 'divergences', label: '分歧', ask: '只归纳「尚未谈拢的分歧点」，每个分歧点写清各方立场。', shape: '{"divergences":[{"topic":"...","positions":[{"persona":"...","stance":"支持/反对/存疑"}]}]}' },

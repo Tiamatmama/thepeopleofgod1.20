@@ -259,6 +259,7 @@
   <button onclick="openBoard()" title="任务板：点子 → 验证 → 实现，一键开跑">📋 任务板</button>
   <button onclick="openBoard('project')" title="项目记忆：闭环跨会话记下的目标、进度与教训（只读）">🧠 项目记忆</button>
   <button onclick="openBoard('review')" title="让她的编程团队逐个抓点评审你粘的代码">🔎 让团队看看</button>
+  <button onclick="openBoard('discuss')" title="让她的编程团队就一个议题开会：提方案、找分歧、给收敛结论">🗣 让团队开会</button>
   <button onclick="location.href='/research.html'">🔬 研究平台</button>
   <button onclick="location.href='/'">← 返回主界面</button>
 </div>
@@ -398,6 +399,7 @@
         <button class="board-tab" data-tab="ideas" onclick="switchBoardTab('ideas')">点子板</button>
         <button class="board-tab" data-tab="project" onclick="switchBoardTab('project')">🧠 项目</button>
         <button class="board-tab" data-tab="review" onclick="switchBoardTab('review')">🔎 评审</button>
+        <button class="board-tab" data-tab="discuss" onclick="switchBoardTab('discuss')">🗣 讨论</button>
         <button class="board-tab" data-tab="runs" onclick="switchBoardTab('runs')">📈 运行</button>
       </div>
       <div class="spacer"></div>
@@ -420,6 +422,17 @@
         <button class="primary" id="btn-review" onclick="runReview()">🔎 让团队看看</button>
       </div>
       <div id="review-result"><div class="empty">还没评审。</div></div>
+    </div>
+    <div class="board-pane" id="board-discuss" style="display:none;">
+      <div class="board-diverge">
+        <input type="text" id="discuss-topic" placeholder="讨论议题：想让团队就什么开会？">
+      </div>
+      <textarea id="discuss-context" class="review-target" placeholder="可选：贴相关材料（代码 / 方案片段）。会脱敏后交给团队，不会读你的工作区文件"></textarea>
+      <div class="review-row">
+        <span class="hint" id="discuss-hint">填一个议题，让她的团队开会：发言 → 定向反驳 → 立场表决 → 主控归纳。</span>
+        <button class="primary" id="btn-discuss" onclick="runDiscuss()">🗣 让团队开会</button>
+      </div>
+      <div id="discuss-result"><div class="empty">还没开会。</div></div>
     </div>
     <div class="board-pane" id="board-runs" style="display:none;"><div class="empty">加载中…</div></div>
   </div>
@@ -1164,7 +1177,7 @@ function closeBoard() {
 }
 
 function switchBoardTab(tab) {
-  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'runs') ? tab : 'tasks';
+  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'discuss' || tab === 'runs') ? tab : 'tasks';
   document.querySelectorAll('#board-modal .board-tab').forEach(b => {
     b.classList.toggle('on', b.getAttribute('data-tab') === BOARD_TAB);
   });
@@ -1174,6 +1187,8 @@ function switchBoardTab(tab) {
   if (projectPane) projectPane.style.display = BOARD_TAB === 'project' ? '' : 'none';
   const reviewPane = document.getElementById('board-review');
   if (reviewPane) reviewPane.style.display = BOARD_TAB === 'review' ? '' : 'none';
+  const discussPane = document.getElementById('board-discuss');
+  if (discussPane) discussPane.style.display = BOARD_TAB === 'discuss' ? '' : 'none';
   const runsPane = document.getElementById('board-runs');
   if (runsPane) runsPane.style.display = BOARD_TAB === 'runs' ? '' : 'none';
   // 项目记忆是低频只读，只在切到该项目 Tab 时拉一次，不进 refreshBoard、不轮询。
@@ -1384,6 +1399,157 @@ async function commitReview() {
     toast('立项失败：' + e.message, true);
   } finally {
     REVIEWING = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ===== 讨论面板（M1）：让她的编程团队就一个议题开会（只读展示 + 一键立项） =====
+let DISCUSSING = false;   // single-flight：开会 / 立项 期间禁用按钮，防连点
+let DISCUSS_DATA = null;  // 归一后的上一次讨论结果
+
+// 发一次讨论：空议题先拦；按钮禁用 + 提示防假死（多人格多轮多段串行，最慢的一块）。
+async function runDiscuss() {
+  if (DISCUSSING) return;
+  const hint = document.getElementById('discuss-hint');
+  const btn = document.getElementById('btn-discuss');
+  const resultEl = document.getElementById('discuss-result');
+  const topicInput = document.getElementById('discuss-topic');
+  const contextInput = document.getElementById('discuss-context');
+  const topic = topicInput ? String(topicInput.value || '').trim() : '';
+  const context = contextInput ? String(contextInput.value || '').trim() : '';
+  if (!topic) {
+    if (hint) { hint.textContent = '先填一个讨论议题。'; hint.style.color = 'var(--dim)'; }
+    return;
+  }
+  DISCUSSING = true;
+  if (btn) btn.disabled = true;
+  if (hint) { hint.textContent = '她的团队正在开会：发言 → 反驳 → 表决 → 归纳…'; hint.style.color = 'var(--dim)'; }
+  if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '正在开会…（多人格多轮，可能要一会儿）', 'empty')); }
+  try {
+    const res = await post('/api/coding/discuss', { topic, context });
+    DISCUSS_DATA = CodingBoard.discussView((res && res.discussion) || {});
+    renderDiscussResult();
+    if (hint) hint.textContent = '会议结束。可把主控归纳的动作一键立成任务。';
+  } catch (e) {
+    DISCUSS_DATA = null;
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '开会失败：' + e.message, 'empty')); }
+    if (hint) { hint.textContent = '开会失败。'; hint.style.color = 'var(--red)'; }
+  } finally {
+    DISCUSSING = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// 单条发言行：人格名 + 轮次/标签 + 正文（全 textContent 构造）。
+function discussLine(item, badge) {
+  const row = boardEl('div', null, 'board-row');
+  const main = boardEl('div', null, 'board-main');
+  const title = boardEl('div', null, 'board-title');
+  title.appendChild(boardEl('span', item.persona || '（未知人格）'));
+  if (badge) title.appendChild(boardEl('span', ' ' + badge, 'board-badge'));
+  if (item.toName) title.appendChild(boardEl('span', ' → ' + item.toName, 'board-badge kind'));
+  main.appendChild(title);
+  main.appendChild(boardEl('div', item.text || '（空）', 'board-desc'));
+  row.appendChild(main);
+  return row;
+}
+
+// 三段只读展示：发言记录（按 kind 分组）/ 立场表决 / 主控归纳；缺段给可懂占位，不空白。
+function renderDiscussResult() {
+  const resultEl = document.getElementById('discuss-result');
+  if (!resultEl) return;
+  resultEl.textContent = '';
+  const vm = DISCUSS_DATA;
+  if (!vm || !vm.hasContent) {
+    resultEl.appendChild(boardEl('div', '团队没有给出结论。', 'empty'));
+    return;
+  }
+  resultEl.appendChild(boardEl('div', '议题：' + (vm.topic || '（无）'), 'board-sec'));
+  const meta = [];
+  if (vm.orchestrator) meta.push('主控 ' + vm.orchestrator);
+  if (vm.rounds) meta.push(vm.rounds + ' 轮');
+  if (vm.createdAt) meta.push(vm.createdAt);
+  if (meta.length) resultEl.appendChild(boardEl('div', meta.join(' · '), 'board-sec'));
+
+  resultEl.appendChild(boardEl('div', '发言记录 · 共 ' + vm.transcript.length + ' 条', 'board-sec'));
+  if (vm.transcript.length) {
+    if (vm.speeches.length) {
+      resultEl.appendChild(boardEl('div', '发言', 'board-sec'));
+      vm.speeches.forEach(t => resultEl.appendChild(discussLine(t, '')));
+    }
+    if (vm.rebuttals.length) {
+      resultEl.appendChild(boardEl('div', '定向反驳', 'board-sec'));
+      vm.rebuttals.forEach(t => resultEl.appendChild(discussLine(t, '反驳')));
+    }
+    if (vm.voteLines.length) {
+      resultEl.appendChild(boardEl('div', '表决发言', 'board-sec'));
+      vm.voteLines.forEach(t => resultEl.appendChild(discussLine(t, '表决')));
+    }
+  } else {
+    resultEl.appendChild(boardEl('div', '（无发言记录）', 'empty'));
+  }
+
+  resultEl.appendChild(boardEl('div', '立场表决', 'board-sec'));
+  if (vm.votes.length) {
+    vm.votes.forEach(v => {
+      const row = boardEl('div', null, 'board-row');
+      const main = boardEl('div', null, 'board-main');
+      const title = boardEl('div', null, 'board-title');
+      title.appendChild(boardEl('span', v.persona || '（未知人格）'));
+      title.appendChild(boardEl('span', ' ' + (v.stance || '未表态'), 'board-badge kind'));
+      main.appendChild(title);
+      main.appendChild(boardEl('div', v.reason || '（无理由）', 'board-desc'));
+      row.appendChild(main);
+      resultEl.appendChild(row);
+    });
+  } else {
+    resultEl.appendChild(boardEl('div', '（无表决）', 'empty'));
+  }
+
+  resultEl.appendChild(boardEl('div', '主控归纳', 'board-sec'));
+  const subSection = (label, has, render) => {
+    resultEl.appendChild(boardEl('div', label, 'board-sec'));
+    if (has) render(); else resultEl.appendChild(boardEl('div', '（这段没产出结论）', 'empty'));
+  };
+  subSection('共识', vm.consensus.length, () => vm.consensus.forEach(c => resultEl.appendChild(boardEl('div', '- ' + c, 'board-desc'))));
+  subSection('分歧', vm.divergences.length, () => vm.divergences.forEach(d => {
+    const pos = d.positions.map(p => p.persona + '(' + (p.stance || '?') + ')').join('、');
+    resultEl.appendChild(boardEl('div', '- ' + (d.topic || '（无标题）') + (pos ? '：' + pos : ''), 'board-desc'));
+  }));
+  subSection('动作', vm.actions.length, () => vm.actions.forEach((a, i) => resultEl.appendChild(boardEl('div', (i + 1) + '. ' + a, 'board-desc'))));
+  if (!vm.consensus.length && !vm.divergences.length && !vm.actions.length && vm.synthesis) {
+    resultEl.appendChild(boardEl('div', vm.synthesis, 'board-desc'));
+  }
+
+  const bar = boardEl('div', null, 'review-actions');
+  const commitBtn = boardEl('button', '↳ 把动作立成任务', 'primary');
+  if (!vm.actions.length) { commitBtn.disabled = true; commitBtn.title = '这次讨论没有归纳出动作'; }
+  commitBtn.onclick = commitDiscuss;
+  bar.appendChild(commitBtn);
+  resultEl.appendChild(bar);
+}
+
+// 一键立项（保留，加双重弹窗确认）：取主控归纳的 actions → 两次 confirm → 复用 review/commit。
+async function commitDiscuss() {
+  if (DISCUSSING) return;
+  const vm = DISCUSS_DATA;
+  const btn = document.getElementById('btn-discuss');
+  if (!vm || !vm.actions.length) { toast('这次讨论没有可立项的动作', true); return; }
+  if (!confirm('要把这次讨论归纳出的 ' + vm.actions.length + ' 条动作立成任务吗？')) return;
+  if (!confirm('再确认一次：将新建 ' + vm.actions.length + ' 条任务，确定继续？')) return;
+  DISCUSSING = true;
+  if (btn) btn.disabled = true;
+  try {
+    const findings = vm.actions.map(a => ({ persona: '主控', output: a }));
+    const res = await post('/api/coding/review/commit', { findings, kind: 'discuss', topic: vm.topic });
+    const created = (res && res.created) || [];
+    toast('已立 ' + created.length + ' 条任务');
+    switchBoardTab('tasks');
+    await refreshBoard();
+  } catch (e) {
+    toast('立项失败：' + e.message, true);
+  } finally {
+    DISCUSSING = false;
     if (btn) btn.disabled = false;
   }
 }
