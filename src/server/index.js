@@ -3842,7 +3842,26 @@ function onServerReady() {
     startQQHeartbeat();
 }
 
+// 监听失败兜底：端口占用等错误给出人话提示并退出，而不是未捕获异常崩溃
+function onListenError(fallbackPort) {
+    return (err) => {
+        const port = (err && err.port) || fallbackPort;
+        if (err && err.code === 'EADDRINUSE') {
+            console.error(`[Server] 端口 ${port} 已被占用，无法启动。`);
+            console.error(`[Server] 可能情感中枢已在运行，或其它程序占用了该端口；请关闭占用该端口的程序，或修改 .env 中的端口配置后重试。`);
+        } else {
+            console.error('[Server] 服务器启动失败：', (err && err.message) ? err.message : err);
+        }
+        process.exit(1);
+    };
+}
+
+// ws 会把 HTTP server 的 'error' 事件转发到 WebSocketServer 上，这里必须一并兜住，
+// 否则端口占用时会以「Unhandled 'error' event on WebSocketServer」崩溃
+wss.on('error', onListenError(PORT));
+
 if (ENABLE_HTTP) {
+    server.on('error', onListenError(PORT));
     server.listen(PORT, HOST, () => {
         console.log(`情感中枢服务器运行在 http://${HOST}:${PORT}`);
         onServerReady();
@@ -3850,6 +3869,7 @@ if (ENABLE_HTTP) {
 }
 
 if (httpsServer) {
+    httpsServer.on('error', onListenError(HTTPS_PORT));
     httpsServer.listen(HTTPS_PORT, HOST, () => {
         console.log(`HTTPS 已开启：https://<局域网IP>:${HTTPS_PORT}（自签证书，浏览器提示不安全时点「继续访问」）`);
         onServerReady();
