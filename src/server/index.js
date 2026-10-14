@@ -1196,7 +1196,7 @@ app.get('/api/logs', requireAdmin, (req, res) => {
             res.json({ success: true, content: '暂无日志' });
         }
     } catch (error) {
-        res.json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1215,7 +1215,7 @@ app.get('/api/affection-logs', requireAdmin, (req, res) => {
             res.json({ success: true, logs: [] });
         }
     } catch (error) {
-        res.json({ success: false, message: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1627,7 +1627,7 @@ app.post('/api/user/custom-api/test', requireHost, (req, res) => {
         userApiClient.testApi(config).then(testResult => {
             res.json(testResult);
         }).catch(error => {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         });
     } catch (error) {
         serverError(res, error);
@@ -1661,7 +1661,7 @@ app.post('/api/user/custom-api/models', requireHost, (req, res) => {
         userApiClient.fetchModels(config).then(result => {
             res.json(result);
         }).catch(error => {
-            res.json({ success: false, message: error.message });
+            serverError(res, error);
         });
     } catch (error) {
         serverError(res, error);
@@ -1904,7 +1904,7 @@ app.post('/api/canvas/save', requireHost, (req, res) => {
         res.json({ success: true, name: target.name, strokeCount: data.strokes.length });
     } catch (error) {
         console.error('[画板] 保存失败:', error);
-        res.json({ success: false, error: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1921,7 +1921,7 @@ app.get('/api/canvas/load', (req, res) => {
         res.json({ success: true, data: JSON.parse(fs.readFileSync(target.file, 'utf8')) });
     } catch (error) {
         console.error('[画板] 载入失败:', error);
-        res.json({ success: false, error: error.message });
+        serverError(res, error);
     }
 });
 
@@ -1947,7 +1947,7 @@ app.get('/api/canvas/list', (req, res) => {
         res.json({ success: true, list });
     } catch (error) {
         console.error('[画板] 列表失败:', error);
-        res.json({ success: false, list: [], error: error.message });
+        serverError(res, error);
     }
 });
 
