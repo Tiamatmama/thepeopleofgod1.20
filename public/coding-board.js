@@ -1,0 +1,175 @@
+// 任务板 / 点子板 的纯视图逻辑（不触 DOM、可单测）。
+// 浏览器里挂 window.CodingBoard；Node 里 require 到同一批函数。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.CodingBoard = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const TASK_STATUS_ORDER = ['todo', 'doing', 'done'];
+
+  // 三态分组：状态非法/缺失一律归 todo（读不炸），同组内保持原序。
+  function groupTasksByStatus(tasks) {
+    const out = { todo: [], doing: [], done: [] };
+    const list = Array.isArray(tasks) ? tasks : [];
+    for (const task of list) {
+      const status = task && TASK_STATUS_ORDER.indexOf(task.status) >= 0 ? task.status : 'todo';
+      out[status].push(task);
+    }
+    return out;
+  }
+
+  // 把 taskId 投影成运行态：先看在跑的（currentAll），再回落历史（recent），都没有就 run:null。
+  function summarizeRun(loopStatus, taskId) {
+    const id = String(taskId || '');
+    const status = loopStatus || {};
+    const currentAll = Array.isArray(status.currentAll) ? status.currentAll : [];
+    const running = currentAll.find(r => r && String(r.taskId || '') === id);
+    if (running) return { running: true, run: running };
+    const recent = Array.isArray(status.recent) ? status.recent : [];
+    const last = recent.find(r => r && String(r.taskId || '') === id);
+    if (last) return { running: false, run: last };
+    return { running: false, run: null };
+  }
+
+  // 工作区治理：只读提示。超阈值时给出建议归档的 spike 产物（前缀 spike_），不做任何写操作。
+  function governanceHint(workspaces, threshold = 30) {
+    const list = Array.isArray(workspaces) ? workspaces : [];
+    const total = list.length;
+    const th = Number.isFinite(threshold) ? threshold : 30;
+    const over = total >= th;
+    const candidates = over
+      ? list.filter(w => /^spike_/.test(String((w && w.taskId) || ''))).map(w => String(w.taskId || ''))
+      : [];
+    return { total, threshold: th, over, candidates };
+  }
+
+  const START_ERROR_TEXT = {
+    not_found: '任务不存在或已被删除',
+    forbidden: '这条任务不属于你，无法开跑',
+    conflict: '这个工作区已经有闭环在跑了，先停或等它结束',
+    done: '任务已完成，不再重复开跑',
+    unsupported_kind: '这类任务不支持一键开跑（仅限 spike / 已验证实现的候选）'
+  };
+
+  // 把后端错误码翻成人话；未知码回落原始 error，两者都空时给个兜底。
+  function startErrorText(code, error) {
+    const text = START_ERROR_TEXT[String(code || '')];
+    if (text) return text;
+    const msg = String(error || '').trim();
+    return msg || '开跑失败';
+  }
+
+  // 链接协议白名单：只放行 http/https，其余（javascript: / data: 等）一律丢弃，杜绝注入。
+  function safeLinkHref(url) {
+    const raw = String(url == null ? '' : url).trim();
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? raw : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // ISO 时效的安全格式化：不可解析/缺失一律给空串，避免渲染出 Invalid Date。
+  function safeIso(v) {
+    const s = String(v == null ? '' : v).trim();
+    return Number.isFinite(Date.parse(s)) ? s : '';
+  }
+
+  // 把项目记忆 DTO 归一成安全渲染模型：字符串强转、数组兜底、进度倒序截断最近 N 条。
+  function projectView(project, limit) {
+    const n = (Number.isFinite(limit) && limit > 0) ? Math.floor(limit) : 20;
+    const src = (project && typeof project === 'object') ? project : {};
+    const goal = String(src.goal || '');
+    const status = String(src.status || 'active');
+    const all = (Array.isArray(src.progress) ? src.progress : []).map(p => {
+      const it = (p && typeof p === 'object') ? p : {};
+      return {
+        at: String(it.at || ''),
+        runId: String(it.runId || ''),
+        status: String(it.status || ''),
+        iterations: String(it.iterations == null ? '' : it.iterations),
+        result: String(it.result || '')
+      };
+    });
+    const lessons = (Array.isArray(src.lessons) ? src.lessons : []).map(l => {
+      const it = (l && typeof l === 'object') ? l : {};
+      return { at: String(it.at || ''), text: String(it.text || '') };
+    });
+    const total = all.length;
+    const progress = all.slice().reverse().slice(0, n);   // 倒序：最新的在前
+    return {
+      goal,
+      status,
+      updatedAt: safeIso(src.updatedAt),
+      progress,
+      lessons,
+      truncated: total > progress.length,
+      total,
+      hasMemory: !!(goal || total || lessons.length)
+    };
+  }
+
+  // 一次评审的归一：{ kind, createdAt, findings:[{ personaId, persona, output, ok }] }。
+  // output 是模型产物（不可信）：只做字符串强转；ok=false 表示该人格本轮调用失败
+  // （后端约定占位文案「（<人格名> 调用失败：<msg>）」），据此禁用勾选、避免把失败文案立成任务。
+  const REVIEW_FAIL_RE = /^（[\s\S]*失败[\s\S]*）$/;
+  function reviewView(review) {
+    const src = (review && typeof review === 'object') ? review : {};
+    const list = Array.isArray(src.findings) ? src.findings : [];
+    const findings = list.map(f => {
+      const it = (f && typeof f === 'object') ? f : {};
+      const output = String(it.output == null ? '' : it.output);
+      return {
+        personaId: String(it.personaId || ''),
+        persona: String(it.persona || ''),
+        output,
+        ok: !REVIEW_FAIL_RE.test(output.trim())
+      };
+    });
+    return {
+      kind: String(src.kind || ''),
+      createdAt: String(src.createdAt || ''),
+      findings
+    };
+  }
+
+  // 运行日志归一：入参已倒序（最新在前），只截最近 N 条并做字符串强转。
+  function runsView(runs, limit) {
+    const n = (Number.isFinite(limit) && limit > 0) ? Math.floor(limit) : 20;
+    const list = Array.isArray(runs) ? runs : [];
+    return list.slice(0, n).map(r => {
+      const it = (r && typeof r === 'object') ? r : {};
+      return {
+        time: String(it.time || ''),
+        script: String(it.script || ''),
+        exitCode: String(it.exitCode == null ? '' : it.exitCode),
+        success: it.success === true
+      };
+    });
+  }
+
+  // 巡检告警归一：{ id, createdAt, failedCount, findings:[{ persona, output }] }，只取最近 N 条。
+  function alertsView(alerts, limit) {
+    const n = (Number.isFinite(limit) && limit > 0) ? Math.floor(limit) : 10;
+    const list = Array.isArray(alerts) ? alerts : [];
+    return list.slice(0, n).map(a => {
+      const it = (a && typeof a === 'object') ? a : {};
+      const fs = Array.isArray(it.findings) ? it.findings : [];
+      const failedCount = Number(it.failedCount);
+      return {
+        id: String(it.id || ''),
+        createdAt: String(it.createdAt || ''),
+        failedCount: Number.isFinite(failedCount) ? failedCount : 0,
+        findings: fs.map(f => {
+          const ff = (f && typeof f === 'object') ? f : {};
+          return { persona: String(ff.persona || ''), output: String(ff.output == null ? '' : ff.output) };
+        })
+      };
+    });
+  }
+
+  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView };
+});

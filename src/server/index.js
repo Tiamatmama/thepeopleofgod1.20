@@ -1305,7 +1305,8 @@ app.get('/api/coding/tasks', requireCodingUser, (req, res) => {
 
 app.post('/api/coding/tasks', requireCodingUser, (req, res) => {
     try {
-        res.json(toolRegistry.coding.addTask(req.body || {}));
+        // createdBy 一律服务端派生（后置覆盖，禁止客户端伪造归属）
+        res.json(toolRegistry.coding.addTask({ ...(req.body || {}), createdBy: codingOwner(req) }));
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -1425,7 +1426,7 @@ app.post('/api/coding/review/commit', requireCodingUser, (req, res) => {
     try {
         const body = req.body || {};
         const findings = Array.isArray(body.findings) ? body.findings : [];
-        const created = codingTeam.findingsToTasks(findings, { kind: body.kind || 'review', topic: body.topic || '' });
+        const created = codingTeam.findingsToTasks(findings, { kind: body.kind || 'review', topic: body.topic || '', createdBy: codingOwner(req) });
         res.json({ success: true, created });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -1507,7 +1508,7 @@ app.post('/api/coding/diverge', requireCodingUser, async (req, res) => {
 // 半自动（B）：把 shortlisted 点子立成任务板上的 spike 候选（只立项、不自动开跑）
 app.post('/api/coding/ideas/shortlist', requireCodingUser, (req, res) => {
     try {
-        res.json(codingTeam.shortlistIdeas({ ideaIds: (req.body || {}).ideaIds }));
+        res.json(codingTeam.shortlistIdeas({ ideaIds: (req.body || {}).ideaIds, createdBy: codingOwner(req) }));
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -1538,7 +1539,7 @@ app.post('/api/coding/spike/verdict', requireCodingUser, async (req, res) => {
         if (!found.success) return res.json({ success: false, error: found.error });
         // 未显式给 run 就取该 idea 对应 spike 工作区的最近一次运行作证据
         const run = body.run || (found.idea.spikeTaskId ? codingLoop.latestRun(found.idea.spikeTaskId) : null);
-        res.json(await codingTeam.judgeSpike({ ideaId: body.ideaId, run, sessionId: body.sessionId }));
+        res.json(await codingTeam.judgeSpike({ ideaId: body.ideaId, run, sessionId: body.sessionId, userId: codingOwner(req) }));
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -1578,6 +1579,37 @@ app.post('/api/coding/loop/start', requireCodingUser, async (req, res) => {
 app.post('/api/coding/loop/stop', requireCodingUser, (req, res) => {
     try {
         res.json(codingLoop.stop((req.body || {}).taskId));
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// 从任务板一键开跑：按任务 params.kind 分派（spike 候选 → spike；idea-promoted 候选 → 实现闭环）。
+// userId 一律服务端派生（codingOwner），不接受客户端传入，避免越权在别人工作区开跑。
+app.post('/api/coding/tasks/:id/start', requireCodingUser, async (req, res) => {
+    try {
+        const body = { ...(req.body || {}) };
+        if (String(body.model || '').trim().toLowerCase() === 'custom') {
+            const raw = authModule.getCustomApiConfigRaw(req.user.username);
+            if (!raw || !raw.apiUrl) {
+                return res.json({ success: false, error: '已选自定义通道，但还没配置自定义API：请在编程页「自定义API」里填好地址/密钥/模型并保存' });
+            }
+            body.userApiConfig = raw; // 含真实密钥，仅服务端内使用，不回传前端
+        }
+        const result = await codingLoop.startFromTask({
+            taskId: req.params.id,
+            userId: codingOwner(req),
+            sessionId: body.sessionId,
+            model: body.model,
+            maxIterations: body.maxIterations,
+            userApiConfig: body.userApiConfig
+        });
+        // 按失败码映射 HTTP 状态；响应体补 message，供前端 api() 兜底显示人话
+        if (result && result.success === false) {
+            const status = { not_found: 404, forbidden: 403, conflict: 409, done: 409, unsupported_kind: 400 }[result.code] || 200;
+            return res.status(status).json({ ...result, message: result.error });
+        }
+        res.json(result);
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -1666,6 +1698,24 @@ app.get('/api/coding/tree', requireCodingUser, (req, res) => {
             else note = listed.error || '读取目录失败';
         }
         res.json({ success: true, userId, workspaces, taskId: taskId || '', entries, note });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// 跨会话项目记忆（只读）：把 project.json 的只读投影给编码页「项目」Tab。
+// 404 = 工作区不存在（taskId 非法/穿越/数组/空，或 taskDir 不存在）；存在但无项目记忆是空态 200。
+app.get('/api/coding/project', requireCodingUser, (req, res) => {
+    try {
+        const taskId = req.query.taskId;
+        if (typeof taskId !== 'string' || !toolRegistry.coding.safeTaskId(taskId)) {
+            return res.status(404).json({ success: false, message: '工作区不存在' });
+        }
+        const result = codingLoop.readProjectMemory(codingOwner(req), taskId);
+        if (!result.exists) {
+            return res.status(404).json({ success: false, message: '工作区不存在' });
+        }
+        res.json({ success: true, project: result.project });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

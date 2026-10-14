@@ -69,6 +69,7 @@ class CodingCenter {
       params: (t.params && typeof t.params === 'object') ? t.params : {},
       status: TASK_STATUS.has(t.status) ? t.status : 'todo',
       result: String(t.result || ''),
+      createdBy: String(t.createdBy || ''),
       parent: typeof t.parent === 'string' ? t.parent : '',
       order: Number.isFinite(t.order) ? t.order : index,
       createdAt: t.createdAt || '',
@@ -123,6 +124,7 @@ class CodingCenter {
       params: (input.params && typeof input.params === 'object') ? input.params : {},
       status: 'todo',
       result: '',
+      createdBy: String(input.createdBy || ''),
       parent,
       order: Number.isFinite(input.order) ? input.order : store.seq,
       createdAt: now,
@@ -488,6 +490,23 @@ class CodingCenter {
       return { success: false, error: '只允许访问工作区内的路径（越界被拒）' };
     }
     return { success: true, taskId: String(taskId), base, path: target, rel: path.relative(base, target) };
+  }
+
+  // M2 留痕：把 spike 结论写进该 spike 工作区根 VERDICT.md（best-effort，写失败返回 success:false，由调用方忽略）。
+  // 落在工作区根而非 .trae/，避开 loadSessionMemory 对 .trae/session_*.md 的受限读路径，不会被当「会话记忆」读走。
+  saveVerdict(userId, taskId, content) {
+    const dir = this.taskDir(userId, taskId);
+    if (!dir) return { success: false, error: 'taskId 或用户身份非法' };
+    const text = String(content == null ? '' : content);
+    if (!text.trim()) return { success: false, error: '结论内容为空' };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, 'VERDICT.md');
+      fs.writeFileSync(file, text, 'utf8');
+      return { success: true, file };
+    } catch (error) {
+      return { success: false, error: `写入 VERDICT.md 失败: ${error.message}` };
+    }
   }
 
   // 跑一条 git 子命令（在工作区内）。参数含空格时加引号；失败返回 stderr。

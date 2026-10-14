@@ -203,6 +203,41 @@
   .modal .actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
   .modal .actions .hint { font-size: 11.5px; color: var(--dim); flex: 1; }
   .modal .result { display: none; margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px; white-space: pre-wrap; word-break: break-word; background: var(--panel-2); border: 1px solid var(--line); }
+
+  /* ---------- 任务板 / 点子板 抽屉 ---------- */
+  .board-modal { width: min(880px, 94vw); display: flex; flex-direction: column; }
+  .board-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .board-head h3 { margin: 0; }
+  .board-head .spacer { flex: 1; }
+  .board-tabs { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .board-tab { border: none; border-radius: 0; background: transparent; padding: 5px 12px; font-size: 12.5px; }
+  .board-tab + .board-tab { border-left: 1px solid var(--line); }
+  .board-tab.on { background: #0e3a52; color: var(--cyan); }
+  .board-pane { min-height: 120px; max-height: 62vh; overflow: auto; }
+  .board-sec { color: var(--dim); font-size: 11.5px; margin: 10px 0 6px; letter-spacing: .5px; }
+  .board-sec:first-child { margin-top: 0; }
+  .board-row { display: flex; align-items: flex-start; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin-bottom: 7px; }
+  .board-main { flex: 1; min-width: 0; }
+  .board-title { font-size: 13px; line-height: 1.5; word-break: break-word; }
+  .board-desc { color: var(--dim); font-size: 11.5px; margin-top: 3px; line-height: 1.55; word-break: break-word; }
+  .board-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .board-badge { font-size: 10.5px; color: var(--dim); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+  .board-badge.kind { color: var(--purple); border-color: #3b2d63; }
+  .board-badge.run { color: var(--cyan); border-color: #0e7490; }
+  .board-badge.ok { color: var(--green); border-color: #14532d; }
+  .board-badge.bad { color: var(--red); border-color: #7f1d1d; }
+  .board-actions { flex: 0 0 auto; display: flex; gap: 6px; }
+  .board-actions button { padding: 5px 10px; font-size: 12px; }
+  .board-diverge { display: flex; gap: 8px; margin-bottom: 10px; }
+  .board-diverge input { flex: 1; min-width: 0; }
+  .review-target { width: 100%; min-height: 96px; max-height: 240px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.6; margin-bottom: 9px; }
+  .review-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .review-row .hint { flex: 1; color: var(--dim); font-size: 11.5px; }
+  .review-actions { margin: 4px 0 10px; }
+  .review-check { flex: 0 0 auto; margin-top: 3px; }
+  .ws-hint { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--amber); background: #2a1a0a; border-radius: 8px; font-size: 11.5px; line-height: 1.55; }
+  .ws-hint-title { color: var(--amber); }
+  .ws-hint-sub { color: var(--dim); margin-top: 4px; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -221,6 +256,9 @@
   </div>
   <button onclick="revealDir()" title="在文件管理器中打开当前工作区目录">📂 打开目录</button>
   <button onclick="openVscode()">🛠 VS Code</button>
+  <button onclick="openBoard()" title="任务板：点子 → 验证 → 实现，一键开跑">📋 任务板</button>
+  <button onclick="openBoard('project')" title="项目记忆：闭环跨会话记下的目标、进度与教训（只读）">🧠 项目记忆</button>
+  <button onclick="openBoard('review')" title="让她的编程团队逐个抓点评审你粘的代码">🔎 让团队看看</button>
   <button onclick="location.href='/research.html'">🔬 研究平台</button>
   <button onclick="location.href='/'">← 返回主界面</button>
 </div>
@@ -236,6 +274,7 @@
       </div>
       <button class="primary" onclick="openImportModal()" style="width:100%;margin-bottom:10px;">📂 导入本地目录</button>
       <div id="ws-list"><div class="empty">还没有工作区</div></div>
+      <div id="ws-hint" class="ws-hint" style="display:none;"></div>
     </div>
   </div>
 
@@ -350,8 +389,45 @@
   </div>
 </div>
 
+<div class="modal-mask" id="board-modal">
+  <div class="modal board-modal">
+    <div class="board-head">
+      <h3>📋 任务板 / 点子板</h3>
+      <div class="board-tabs">
+        <button class="board-tab on" data-tab="tasks" onclick="switchBoardTab('tasks')">任务板</button>
+        <button class="board-tab" data-tab="ideas" onclick="switchBoardTab('ideas')">点子板</button>
+        <button class="board-tab" data-tab="project" onclick="switchBoardTab('project')">🧠 项目</button>
+        <button class="board-tab" data-tab="review" onclick="switchBoardTab('review')">🔎 评审</button>
+        <button class="board-tab" data-tab="runs" onclick="switchBoardTab('runs')">📈 运行</button>
+      </div>
+      <div class="spacer"></div>
+      <button onclick="refreshBoard()">刷新</button>
+      <button onclick="closeBoard()">关闭</button>
+    </div>
+    <div class="board-pane" id="board-tasks"><div class="empty">加载中…</div></div>
+    <div class="board-pane" id="board-ideas" style="display:none;">
+      <div class="board-diverge">
+        <input type="text" id="diverge-topic" placeholder="发散议题：想要哪个方向的点子？">
+        <button class="primary" onclick="divergeIdeas()">✨ 发散</button>
+      </div>
+      <div id="ideas-list"><div class="empty">加载中…</div></div>
+    </div>
+    <div class="board-pane" id="board-project" style="display:none;"><div class="empty">加载中…</div></div>
+    <div class="board-pane" id="board-review" style="display:none;">
+      <textarea id="review-target" class="review-target" placeholder="把要审的代码粘进来（会脱敏后交给团队逐个抓点，不会读你的工作区文件）"></textarea>
+      <div class="review-row">
+        <span class="hint" id="review-hint">粘一段代码，让她的团队逐个抓点。</span>
+        <button class="primary" id="btn-review" onclick="runReview()">🔎 让团队看看</button>
+      </div>
+      <div id="review-result"><div class="empty">还没评审。</div></div>
+    </div>
+    <div class="board-pane" id="board-runs" style="display:none;"><div class="empty">加载中…</div></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
+<script src="/coding-board.js"></script>
 <script>
 // ===== 身份与请求 =====
 let ME = null;                                  // { username, role, cloudMode }
@@ -600,11 +676,12 @@ async function loadWorkspaces() {
 function renderWorkspaces() {
   const box = document.getElementById('ws-list');
   document.getElementById('ws-count').textContent = TASKS.length ? TASKS.length + ' 个' : '';
-  if (!TASKS.length) { box.innerHTML = '<div class="empty">还没有工作区</div>'; return; }
+  if (!TASKS.length) { box.innerHTML = '<div class="empty">还没有工作区</div>'; renderWorkspaceHint(); return; }
   box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${esc(w.taskId)}')">
     <div class="w-name">${esc(w.taskId)}</div>
     <div class="w-meta">${w.gitReady ? 'git 就绪' : '未初始化'} · ${esc((w.mtime || '').replace('T', ' ').slice(5, 16))}</div>
   </div>`).join('');
+  renderWorkspaceHint();
 }
 
 async function createWorkspace() {
@@ -1042,6 +1119,511 @@ async function confirmImport() {
     toast('目录已导入为工作区');
   } catch (e) { hint.textContent = e.message; hint.style.color = 'var(--red)'; }
 }
+
+// ===== 任务板 / 点子板（抽屉）=====
+let BOARD_TAB = 'tasks';
+let BOARD_TIMER = null;
+
+const TASK_STATUS_LABEL = { todo: '待办', doing: '进行中', done: '已完成' };
+const RUN_STATUS_LABEL = { running: '运行中', passed: '通过', failed: '未过判据', stalled: '停滞', stopped: '已停止', timeout: '超时', error: '异常' };
+const IDEA_STATUS_LABEL = { new: '新点子', shortlisted: '候选', spike: '验证中', validated: '已验证', dropped: '已放弃' };
+const VERDICT_LABEL = { supported: '支持', refuted: '证伪', inconclusive: '存疑' };
+
+// 纯 DOM 构造：外部文本一律走 textContent，绝不拼 innerHTML，杜绝存储型 XSS。
+function boardEl(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text != null && text !== '') el.textContent = String(text);
+  if (cls) el.className = cls;
+  return el;
+}
+
+// 任务 params → 对应闭环运行的工作区 taskId（后端 taskIdForKind 的确定性约定）。
+function runTaskIdFor(t) {
+  const p = (t && t.params) || {};
+  const ideaId = String(p.ideaId || '');
+  if (!ideaId) return '';
+  if (p.kind === 'spike') return 'spike_' + ideaId;
+  if (p.kind === 'idea-promoted') return 'impl_' + ideaId;
+  return '';
+}
+
+function isBoardOpen() {
+  const m = document.getElementById('board-modal');
+  return !!m && m.classList.contains('open');
+}
+
+function openBoard(tab) {
+  document.getElementById('board-modal').classList.add('open');
+  switchBoardTab(tab || 'tasks');
+  refreshBoard();
+}
+
+function closeBoard() {
+  document.getElementById('board-modal').classList.remove('open');
+  stopBoardPoll();
+}
+
+function switchBoardTab(tab) {
+  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'runs') ? tab : 'tasks';
+  document.querySelectorAll('#board-modal .board-tab').forEach(b => {
+    b.classList.toggle('on', b.getAttribute('data-tab') === BOARD_TAB);
+  });
+  document.getElementById('board-tasks').style.display = BOARD_TAB === 'tasks' ? '' : 'none';
+  document.getElementById('board-ideas').style.display = BOARD_TAB === 'ideas' ? '' : 'none';
+  const projectPane = document.getElementById('board-project');
+  if (projectPane) projectPane.style.display = BOARD_TAB === 'project' ? '' : 'none';
+  const reviewPane = document.getElementById('board-review');
+  if (reviewPane) reviewPane.style.display = BOARD_TAB === 'review' ? '' : 'none';
+  const runsPane = document.getElementById('board-runs');
+  if (runsPane) runsPane.style.display = BOARD_TAB === 'runs' ? '' : 'none';
+  // 项目记忆是低频只读，只在切到该项目 Tab 时拉一次，不进 refreshBoard、不轮询。
+  if (BOARD_TAB === 'project') renderProjectPane();
+  // 运行记录同理：切到才拉，评审面板切到时不自动发起（等用户粘代码）。
+  if (BOARD_TAB === 'runs') renderRunsPane();
+}
+
+// 有闭环在跑才轮询（2.5s）；抽屉关了或全空闲就停，避免空转。
+function startBoardPoll() {
+  if (BOARD_TIMER) return;
+  BOARD_TIMER = setInterval(() => {
+    if (!isBoardOpen()) { stopBoardPoll(); return; }
+    renderTaskBoard();
+  }, 2500);
+}
+function stopBoardPoll() {
+  if (BOARD_TIMER) { clearInterval(BOARD_TIMER); BOARD_TIMER = null; }
+}
+
+function refreshBoard() {
+  return Promise.all([renderTaskBoard(), renderIdeaBoard()]);
+}
+
+async function renderTaskBoard(loopStatus) {
+  const pane = document.getElementById('board-tasks');
+  if (!pane) return;
+  try {
+    const [tasksRes, status] = await Promise.all([
+      api('/api/coding/tasks'),
+      loopStatus ? Promise.resolve(loopStatus) : api('/api/coding/loop/status')
+    ]);
+    const tasks = (tasksRes && tasksRes.tasks) || [];
+    const ls = status || {};
+    pane.textContent = '';
+    if (!tasks.length) {
+      pane.appendChild(boardEl('div', '任务板还是空的。去点子板发散几条，或把候选加入验证。', 'empty'));
+    } else {
+      const groups = CodingBoard.groupTasksByStatus(tasks);
+      [['doing', '进行中'], ['todo', '待办'], ['done', '已完成']].forEach(([key, label]) => {
+        const items = groups[key] || [];
+        if (!items.length) return;
+        pane.appendChild(boardEl('div', label + '（' + items.length + '）', 'board-sec'));
+        items.forEach(t => pane.appendChild(buildTaskRow(t, ls)));
+      });
+    }
+    if (ls.busy) startBoardPoll(); else stopBoardPoll();
+  } catch (e) {
+    pane.textContent = '';
+    pane.appendChild(boardEl('div', '加载任务失败：' + e.message, 'empty'));
+  }
+}
+
+// 项目记忆（只读）：拉当前工作区的 project.json 投影。不在 refreshBoard 里，不轮询。
+async function renderProjectPane() {
+  const pane = document.getElementById('board-project');
+  if (!pane) return;
+  pane.textContent = '';
+  if (!CURRENT_TASK) {
+    pane.appendChild(boardEl('div', '先在左侧选一个工作区，这里会显示它跨会话记下的目标、进度与教训。', 'empty'));
+    return;
+  }
+  let data;
+  try {
+    data = await api('/api/coding/project?taskId=' + encodeURIComponent(CURRENT_TASK));
+  } catch (e) {
+    // 工作区不存在（404）等：灰字降级，不甩红字
+    pane.appendChild(boardEl('div', '暂时读不到这个工作区的项目记忆（' + CURRENT_TASK + '）。', 'empty'));
+    return;
+  }
+  const vm = CodingBoard.projectView((data && data.project) || {});
+  // 头部：目标 + 时效 + 只读说明
+  pane.appendChild(boardEl('div', vm.goal || '（还没记下目标）', 'board-sec'));
+  const meter = vm.total > 0
+    ? ('记忆截至 ' + (vm.updatedAt || '未知') + ' · 共 ' + vm.total + ' 轮')
+    : '还没有进度记录';
+  pane.appendChild(boardEl('div', meter + ' · 由闭环自动记录，不可在此编辑；要看最新的再跑一轮。', 'board-desc'));
+
+  if (!vm.hasMemory) {
+    pane.appendChild(boardEl('div', vm.status === 'legacy'
+      ? '这个工作区的记忆还是旧版（AGENTS.md）遗留，跑一轮闭环后会自动迁移为项目记忆。'
+      : '还没有项目记忆。等工作区跑过一轮闭环后，这里会自动记下每次的目标、进度与教训。', 'empty'));
+    return;
+  }
+
+  if (vm.progress.length) {
+    pane.appendChild(boardEl('div', '进度（' + (vm.truncated ? '最近 ' + vm.progress.length + ' / 共 ' + vm.total : vm.total) + ' 条）', 'board-sec'));
+    vm.progress.forEach(p => {
+      const row = boardEl('div', null, 'board-row');
+      const main = boardEl('div', null, 'board-main');
+      main.appendChild(boardEl('div', '闭环 ' + (p.runId || '?') + '（' + (p.status || '?') + '）'
+        + (p.iterations !== '' ? ' · 第 ' + p.iterations + ' 轮' : ''), 'board-title'));
+      if (p.result) main.appendChild(boardEl('div', p.result, 'board-desc'));
+      const meta = boardEl('div', null, 'board-meta');
+      meta.appendChild(boardEl('span', p.at || '时间未知', 'board-badge'));
+      main.appendChild(meta);
+      row.appendChild(main);
+      pane.appendChild(row);
+    });
+  }
+
+  if (vm.lessons.length) {
+    pane.appendChild(boardEl('div', '教训（' + vm.lessons.length + '）', 'board-sec'));
+    vm.lessons.forEach(l => {
+      const row = boardEl('div', null, 'board-row');
+      const main = boardEl('div', null, 'board-main');
+      main.appendChild(boardEl('div', l.text || '（空）', 'board-desc'));
+      const meta = boardEl('div', null, 'board-meta');
+      meta.appendChild(boardEl('span', l.at || '时间未知', 'board-badge'));
+      main.appendChild(meta);
+      row.appendChild(main);
+      pane.appendChild(row);
+    });
+  }
+}
+
+// ===== 评审面板（M1）：把材料交给她的编程团队逐个抓点 =====
+let REVIEWING = false;   // single-flight：评审发起 / 立项 期间禁用按钮，防连点
+let REVIEW_DATA = null;  // 归一后的上一次评审结果
+
+// 发一次评审：空文本灰字提示；按钮禁用 + 提示「正在逐个抓点」防假死（多人格串行）。
+async function runReview() {
+  if (REVIEWING) return;
+  const hint = document.getElementById('review-hint');
+  const btn = document.getElementById('btn-review');
+  const resultEl = document.getElementById('review-result');
+  const ta = document.getElementById('review-target');
+  const target = ta ? String(ta.value || '').trim() : '';
+  if (!target) {
+    if (hint) { hint.textContent = '先粘一段要审的代码。'; hint.style.color = 'var(--dim)'; }
+    return;
+  }
+  REVIEWING = true;
+  if (btn) btn.disabled = true;
+  if (hint) { hint.textContent = '她的团队正在逐个抓点…'; hint.style.color = 'var(--dim)'; }
+  if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '正在逐个抓点…', 'empty')); }
+  try {
+    const res = await post('/api/coding/review', { target, kind: 'code' });
+    REVIEW_DATA = CodingBoard.reviewView((res && res.review) || {});
+    renderReviewResult();
+    if (hint) hint.textContent = '评审完成，勾选要立成任务的条目。';
+  } catch (e) {
+    REVIEW_DATA = null;
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '评审失败：' + e.message, 'empty')); }
+    if (hint) { hint.textContent = '评审失败。'; hint.style.color = 'var(--red)'; }
+  } finally {
+    REVIEWING = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// 按人格分组渲染：每条 = 复选框 + 人格名 + output。失败占位禁用勾选（不立失败文案）。
+function renderReviewResult() {
+  const resultEl = document.getElementById('review-result');
+  if (!resultEl) return;
+  resultEl.textContent = '';
+  const vm = REVIEW_DATA;
+  if (!vm || !vm.findings.length) {
+    resultEl.appendChild(boardEl('div', '团队没有给出发现。', 'empty'));
+    return;
+  }
+  resultEl.appendChild(boardEl('div', '按人格分组 · 共 ' + vm.findings.length + ' 条', 'board-sec'));
+  const bar = boardEl('div', null, 'review-actions');
+  const commitBtn = boardEl('button', '↳ 立成任务', 'primary');
+  commitBtn.onclick = commitReview;
+  bar.appendChild(commitBtn);
+  resultEl.appendChild(bar);
+  vm.findings.forEach(f => {
+    const row = boardEl('div', null, 'board-row');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'review-check';
+    cb.setAttribute('data-persona', f.personaId);
+    if (!f.ok) { cb.disabled = true; cb.title = '本轮调用失败，不能立成任务'; }
+    row.appendChild(cb);
+    const main = boardEl('div', null, 'board-main');
+    const title = boardEl('div', null, 'board-title');
+    title.appendChild(boardEl('span', f.persona || f.personaId || '（未知人格）'));
+    if (!f.ok) title.appendChild(boardEl('span', ' 本轮调用失败', 'board-badge bad'));
+    main.appendChild(title);
+    main.appendChild(boardEl('div', f.output || '（空）', 'board-desc'));
+    row.appendChild(main);
+    resultEl.appendChild(row);
+  });
+}
+
+// 一键立项：收集勾选 personaId → 取对应 finding 对象 → 提交（后端只立收到的条目）。
+async function commitReview() {
+  if (REVIEWING) return;
+  const vm = REVIEW_DATA;
+  const resultEl = document.getElementById('review-result');
+  const btn = document.getElementById('btn-review');
+  if (!vm || !resultEl) return;
+  const checked = Array.from(resultEl.querySelectorAll('input.review-check:checked'));
+  if (!checked.length) { toast('先勾选要立成任务的条目', true); return; }
+  const selected = checked
+    .map(cb => vm.findings.find(f => f.personaId === cb.getAttribute('data-persona')))
+    .filter(Boolean);
+  REVIEWING = true;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await post('/api/coding/review/commit', { findings: selected, kind: 'code' });
+    const created = (res && res.created) || [];
+    toast('已立 ' + created.length + ' 条任务');
+    switchBoardTab('tasks');
+    await refreshBoard();
+  } catch (e) {
+    toast('立项失败：' + e.message, true);
+  } finally {
+    REVIEWING = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// 运行 / 巡检告警（M2，只读）：切到 Tab 才拉一次，不轮询；无任何写端点。
+async function renderRunsPane() {
+  const pane = document.getElementById('board-runs');
+  if (!pane) return;
+  pane.textContent = '';
+  pane.appendChild(boardEl('div', '加载中…', 'empty'));
+  let runsRes, alertsRes;
+  try {
+    [runsRes, alertsRes] = await Promise.all([
+      api('/api/coding/runs?limit=20'),
+      api('/api/coding/alerts?limit=10')
+    ]);
+  } catch (e) {
+    pane.textContent = '';
+    pane.appendChild(boardEl('div', '加载运行记录失败：' + e.message, 'empty'));
+    return;
+  }
+  pane.textContent = '';
+  const runs = CodingBoard.runsView((runsRes && runsRes.runs) || [], 20);
+  const alerts = CodingBoard.alertsView((alertsRes && alertsRes.alerts) || [], 10);
+
+  pane.appendChild(boardEl('div', '运行记录（最近 ' + runs.length + ' 条）', 'board-sec'));
+  if (!runs.length) {
+    pane.appendChild(boardEl('div', '还没有跑过。', 'empty'));
+  } else {
+    runs.forEach(r => {
+      const row = boardEl('div', null, 'board-row');
+      const main = boardEl('div', null, 'board-main');
+      main.appendChild(boardEl('div', r.script || '（未知脚本）', 'board-title'));
+      const meta = boardEl('div', null, 'board-meta');
+      meta.appendChild(boardEl('span', r.time || '时间未知', 'board-badge'));
+      meta.appendChild(boardEl('span', 'exit=' + (r.exitCode === '' ? '?' : r.exitCode), 'board-badge ' + (r.success ? 'ok' : 'bad')));
+      main.appendChild(meta);
+      row.appendChild(main);
+      pane.appendChild(row);
+    });
+  }
+
+  pane.appendChild(boardEl('div', '巡检告警（最近 ' + alerts.length + ' 条）', 'board-sec'));
+  if (!alerts.length) {
+    pane.appendChild(boardEl('div', '巡检没有报告异常。', 'empty'));
+  } else {
+    alerts.forEach(a => {
+      const row = boardEl('div', null, 'board-row');
+      const main = boardEl('div', null, 'board-main');
+      main.appendChild(boardEl('div', '发现 ' + a.failedCount + ' 处失败', 'board-title'));
+      const meta = boardEl('div', null, 'board-meta');
+      meta.appendChild(boardEl('span', a.createdAt || '时间未知', 'board-badge'));
+      main.appendChild(meta);
+      a.findings.forEach(f => {
+        main.appendChild(boardEl('div', (f.persona ? '[' + f.persona + '] ' : '') + (f.output || ''), 'board-desc'));
+      });
+      row.appendChild(main);
+      pane.appendChild(row);
+    });
+  }
+}
+
+function buildTaskRow(t, loopStatus) {
+  const row = boardEl('div', null, 'board-row');
+  const main = boardEl('div', null, 'board-main');
+  main.appendChild(boardEl('div', String((t && t.title) || '（无标题）'), 'board-title'));
+  const params = (t && t.params) || {};
+  const desc = (t && t.desc) ? String(t.desc) : (params.goal ? String(params.goal) : '');
+  if (desc) main.appendChild(boardEl('div', desc, 'board-desc'));
+
+  const meta = boardEl('div', null, 'board-meta');
+  const st = (t && t.status) || 'todo';
+  meta.appendChild(boardEl('span', TASK_STATUS_LABEL[st] || st, 'board-badge'));
+  if (params.kind) meta.appendChild(boardEl('span', String(params.kind), 'board-badge kind'));
+
+  const sum = CodingBoard.summarizeRun(loopStatus, runTaskIdFor(t));
+  if (sum.run) {
+    const rs = sum.run.status || '';
+    const iters = (sum.run.iteration != null)
+      ? sum.run.iteration
+      : (Array.isArray(sum.run.iterations) ? sum.run.iterations.length : null);
+    const label = (sum.running ? RUN_STATUS_LABEL.running : (RUN_STATUS_LABEL[rs] || rs || '已结束'))
+      + (iters != null ? ' · 第' + iters + '轮' : '');
+    const cls = sum.running ? 'board-badge run' : (rs === 'passed' ? 'board-badge ok' : 'board-badge bad');
+    meta.appendChild(boardEl('span', label, cls));
+  }
+  main.appendChild(meta);
+
+  const actions = boardEl('div', null, 'board-actions');
+  const btn = boardEl('button', sum.running ? '运行中…' : '▶ 开跑', 'primary');
+  btn.disabled = !!sum.running;
+  btn.onclick = () => startTask(t && t.id, btn);
+  actions.appendChild(btn);
+
+  row.appendChild(main);
+  row.appendChild(actions);
+  return row;
+}
+
+// 一键开跑要读错误码翻人话，故直连 fetch（api() 遇非 200 会 throw、丢掉 code）。
+async function startTask(taskId, btn) {
+  if (!taskId) { toast('任务缺少 id，无法开跑', true); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '开跑中…'; }
+  try {
+    const res = await fetch('/api/coding/tasks/' + encodeURIComponent(taskId) + '/start', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, sessionHeader()),
+      body: JSON.stringify({})
+    });
+    if (res.status === 401) { location.href = '/login.html'; return; }
+    let data = {};
+    try { data = await res.json(); } catch (e) { data = {}; }
+    if (!res.ok || data.success === false) {
+      toast(CodingBoard.startErrorText(data.code, data.error || data.message || ('HTTP ' + res.status)), true);
+      return;
+    }
+    toast('已开跑：' + (data.taskId || taskId));
+    renderTaskBoard();
+    startBoardPoll();
+  } catch (e) {
+    toast('开跑失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '▶ 开跑'; }
+  }
+}
+
+async function renderIdeaBoard() {
+  const box = document.getElementById('ideas-list');
+  if (!box) return;
+  try {
+    const data = await api('/api/coding/ideas?sort=votes');
+    const ideas = (data && data.ideas) || [];
+    box.textContent = '';
+    if (!ideas.length) {
+      box.appendChild(boardEl('div', '还没有点子。在上面输入议题，点「✨ 发散」让灵感小组出几条。', 'empty'));
+      return;
+    }
+    ideas.forEach(it => box.appendChild(buildIdeaRow(it)));
+  } catch (e) {
+    box.textContent = '';
+    box.appendChild(boardEl('div', '加载点子失败：' + e.message, 'empty'));
+  }
+}
+
+function buildIdeaRow(it) {
+  const row = boardEl('div', null, 'board-row');
+  const main = boardEl('div', null, 'board-main');
+  main.appendChild(boardEl('div', String((it && it.title) || '（无标题）'), 'board-title'));
+  if (it && it.oneLiner) main.appendChild(boardEl('div', String(it.oneLiner), 'board-desc'));
+
+  const meta = boardEl('div', null, 'board-meta');
+  const st = String((it && it.status) || 'new');
+  meta.appendChild(boardEl('span', IDEA_STATUS_LABEL[st] || st, 'board-badge'));
+  const votes = (it && Array.isArray(it.votes)) ? it.votes : [];
+  meta.appendChild(boardEl('span', votes.length + ' 票', 'board-badge'));
+  if (it && it.verdict) {
+    const cls = it.verdict === 'supported' ? 'board-badge ok' : (it.verdict === 'refuted' ? 'board-badge bad' : 'board-badge');
+    meta.appendChild(boardEl('span', '结论：' + (VERDICT_LABEL[it.verdict] || it.verdict), cls));
+  }
+  main.appendChild(meta);
+
+  const actions = boardEl('div', null, 'board-actions');
+  if (st === 'shortlisted') {
+    const b = boardEl('button', '加入验证', 'ok');
+    b.onclick = () => shortlistIdea(it.id, b);
+    actions.appendChild(b);
+  } else if (st === 'spike') {
+    const b = boardEl('button', '判定', 'primary');
+    b.onclick = () => judgeIdea(it.id, b);
+    actions.appendChild(b);
+  }
+  row.appendChild(main);
+  row.appendChild(actions);
+  return row;
+}
+
+async function shortlistIdea(ideaId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await post('/api/coding/ideas/shortlist', { ideaIds: [ideaId] });
+    if (r && r.success === false) { toast(r.error || '立项失败', true); return; }
+    const created = (r && r.created) || [];
+    toast(created.length ? '已立项为 spike 候选，去任务板一键开跑' : '已是候选（或已立项），无需重复');
+    await refreshBoard();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+}
+
+async function judgeIdea(ideaId, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '判定中…'; }
+  try {
+    const r = await post('/api/coding/spike/verdict', { ideaId });
+    if (r && r.success === false) { toast(r.error || '判定失败', true); return; }
+    toast('判定：' + (VERDICT_LABEL[r.verdict] || r.verdict || '?') + '（状态 ' + (IDEA_STATUS_LABEL[r.status] || r.status || '?') + '）');
+    await refreshBoard();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '判定'; }
+  }
+}
+
+async function divergeIdeas() {
+  const input = document.getElementById('diverge-topic');
+  const topic = (input.value || '').trim();
+  if (!topic) { toast('先填一个发散议题', true); return; }
+  const btn = document.querySelector('#board-modal .board-diverge button');
+  if (btn) { btn.disabled = true; btn.textContent = '发散中…'; }
+  try {
+    const r = await post('/api/coding/diverge', { topic });
+    if (r && r.success === false) { toast(r.error || '发散失败', true); return; }
+    const selected = (r && r.result && r.result.selected) || [];
+    toast('发散完成，收敛出 ' + selected.length + ' 条候选');
+    input.value = '';
+    await renderIdeaBoard();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✨ 发散'; }
+  }
+}
+
+// 工作区治理：只读提示，不自动删任何东西。
+function renderWorkspaceHint() {
+  const box = document.getElementById('ws-hint');
+  if (!box) return;
+  const hint = CodingBoard.governanceHint(TASKS);
+  if (!hint.over) { box.textContent = ''; box.style.display = 'none'; return; }
+  box.textContent = '';
+  box.appendChild(boardEl('div', '工作区较多（' + hint.total + ' 个，阈值 ' + hint.threshold + '）：建议清理已结束的 spike 产物，避免列表越长越糊。', 'ws-hint-title'));
+  if (hint.candidates.length) {
+    box.appendChild(boardEl('div', '可优先归档的 spike 产物：' + hint.candidates.join('、'), 'ws-hint-sub'));
+  }
+  box.style.display = 'block';
+}
+
+window.addEventListener('beforeunload', stopBoardPoll);
 
 boot();
 </script>
