@@ -60,28 +60,6 @@ test('任务板：addTask 支持 parent（悬空父子被拒）/order，updateTa
   assert.equal(bad.task.parent, root.task.id);
 });
 
-test('任务板：migrateTasks 幂等落盘新结构', () => {
-  const center = new CodingCenter(tmpRoot('tasks3'));
-  fs.writeFileSync(center.tasksFile, JSON.stringify({
-    seq: 2,
-    tasks: [
-      { id: 'c_1', title: 'A' },
-      { id: 'c_2', title: 'B' }
-    ]
-  }), 'utf8');
-
-  const first = center.migrateTasks();
-  assert.equal(first.success, true);
-  assert.equal(first.migrated, 2);
-  const raw = JSON.parse(fs.readFileSync(center.tasksFile, 'utf8'));
-  assert.ok(raw.tasks.every(t => typeof t.parent === 'string' && Number.isFinite(t.order)));
-
-  // 幂等：重复迁移不增加任务、不改 seq
-  const second = center.migrateTasks();
-  assert.equal(second.migrated, 2);
-  assert.equal(second.seq, first.seq);
-});
-
 // ---- 动作 5：project.json 独立状态 + 旧 AGENTS.md 迁移可读 ----
 
 test('项目状态：只有旧 AGENTS.md 时，迁移态可读（不丢历史）', () => {

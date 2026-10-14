@@ -495,8 +495,9 @@ async function api(url, options) {
   if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status));
   return data;
 }
-function post(url, body) {
-  return api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+function post(url, body, options) {
+  const opts = Object.assign({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }, options || {});
+  return api(url, opts);
 }
 function esc(s) {
   return String(s == null ? '' : s)
@@ -1319,6 +1320,13 @@ async function renderProjectPane() {
   }
 }
 
+// 长任务（多人格串行 LLM 链）客户端超时兜底（深化九 §5.3 动作 2）：服务端卡住时不无限等待占位。
+// 仅兜底上限——正常耗时远低于此；触发即显示可懂错误，做到「失败必达终态」。
+const LONG_TASK_TIMEOUT_MS = 10 * 60 * 1000;
+function longTaskTimeoutText() {
+  return '等待超过 ' + Math.round(LONG_TASK_TIMEOUT_MS / 60000) + ' 分钟仍未返回（可能在排队或服务异常），可稍后重试。';
+}
+
 // ===== 评审面板（M1）：把材料交给她的编程团队逐个抓点 =====
 let REVIEWING = false;   // single-flight：评审发起 / 立项 期间禁用按钮，防连点
 let REVIEW_DATA = null;  // 归一后的上一次评审结果
@@ -1338,17 +1346,30 @@ async function runReview() {
   REVIEWING = true;
   if (btn) btn.disabled = true;
   if (hint) { hint.textContent = '她的团队正在逐个抓点…'; hint.style.color = 'var(--dim)'; }
-  if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '正在逐个抓点…', 'empty')); }
+  // 等待可见性（深化九 M1）：本地 elapsed 计时 + 客户端超时兜底；只报真实流逝时间，不编进度。
+  const startedAt = Date.now();
+  const paintWait = () => {
+    if (!resultEl) return;
+    resultEl.textContent = '';
+    resultEl.appendChild(boardEl('div', '正在逐个抓点…· 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
+  };
+  paintWait();
+  const timer = setInterval(paintWait, 1000);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
   try {
-    const res = await post('/api/coding/review', { target, kind: 'code' });
+    const res = await post('/api/coding/review', { target, kind: 'code' }, { signal: controller.signal });
     REVIEW_DATA = CodingBoard.reviewView((res && res.review) || {});
     renderReviewResult();
     if (hint) hint.textContent = '评审完成，勾选要立成任务的条目。';
   } catch (e) {
     REVIEW_DATA = null;
-    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '评审失败：' + e.message, 'empty')); }
+    const msg = (e && e.name === 'AbortError') ? longTaskTimeoutText() : e.message;
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '评审失败：' + msg, 'empty')); }
     if (hint) { hint.textContent = '评审失败。'; hint.style.color = 'var(--red)'; }
   } finally {
+    clearInterval(timer);
+    clearTimeout(timeoutId);
     REVIEWING = false;
     if (btn) btn.disabled = false;
   }
@@ -1438,17 +1459,30 @@ async function runDiscuss() {
   DISCUSSING = true;
   if (btn) btn.disabled = true;
   if (hint) { hint.textContent = '她的团队正在开会：发言 → 反驳 → 表决 → 归纳…'; hint.style.color = 'var(--dim)'; }
-  if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '正在开会…（多人格多轮，可能要一会儿）', 'empty')); }
+  // 等待可见性（深化九 M1）：本地 elapsed 计时 + 客户端超时兜底；只报真实流逝时间，不编进度。
+  const startedAt = Date.now();
+  const paintWait = () => {
+    if (!resultEl) return;
+    resultEl.textContent = '';
+    resultEl.appendChild(boardEl('div', '正在开会…（多人格多轮，可能要一会儿）· 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
+  };
+  paintWait();
+  const timer = setInterval(paintWait, 1000);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
   try {
-    const res = await post('/api/coding/discuss', { topic, context });
+    const res = await post('/api/coding/discuss', { topic, context }, { signal: controller.signal });
     DISCUSS_DATA = CodingBoard.discussView((res && res.discussion) || {});
     renderDiscussResult();
     if (hint) hint.textContent = '会议结束。可把主控归纳的动作一键立成任务。';
   } catch (e) {
     DISCUSS_DATA = null;
-    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '开会失败：' + e.message, 'empty')); }
+    const msg = (e && e.name === 'AbortError') ? longTaskTimeoutText() : e.message;
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '开会失败：' + msg, 'empty')); }
     if (hint) { hint.textContent = '开会失败。'; hint.style.color = 'var(--red)'; }
   } finally {
+    clearInterval(timer);
+    clearTimeout(timeoutId);
     DISCUSSING = false;
     if (btn) btn.disabled = false;
   }

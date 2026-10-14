@@ -61,3 +61,20 @@ test('startErrorText：后端错误码翻成人话，未知码回落原文，全
   assert.equal(CodingBoard.startErrorText('', ''), '开跑失败');             // 全空兜底
   assert.equal(CodingBoard.startErrorText(null, '   '), '开跑失败');
 });
+
+test('formatElapsed：毫秒→mm:ss，负数/非法/空回落 00:00（深化九 M1）', () => {
+  assert.equal(CodingBoard.formatElapsed(0), '00:00');
+  assert.equal(CodingBoard.formatElapsed(999), '00:00');     // 不足 1s 向下取整
+  assert.equal(CodingBoard.formatElapsed(1000), '00:01');
+  assert.equal(CodingBoard.formatElapsed(59000), '00:59');
+  assert.equal(CodingBoard.formatElapsed(60000), '01:00');
+  assert.equal(CodingBoard.formatElapsed(125000), '02:05');
+  assert.equal(CodingBoard.formatElapsed(3600000), '60:00'); // 不封顶到小时，只到分钟
+  // 非法/负值一律回落，绝不产生误导性计时
+  assert.equal(CodingBoard.formatElapsed(-1), '00:00');
+  assert.equal(CodingBoard.formatElapsed(NaN), '00:00');
+  assert.equal(CodingBoard.formatElapsed(Infinity), '00:00');
+  assert.equal(CodingBoard.formatElapsed('x'), '00:00');
+  assert.equal(CodingBoard.formatElapsed(null), '00:00');
+  assert.equal(CodingBoard.formatElapsed(undefined), '00:00');
+});

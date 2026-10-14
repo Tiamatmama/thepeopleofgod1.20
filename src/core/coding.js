@@ -58,7 +58,7 @@ class CodingCenter {
 
   // 任务结构升级（破坏性）：新增 parent（父任务 id，空串=顶层）与 order（同级排序号）。
   // 旧扁构任务没有这两个字段，读入时非破坏性补齐（parent=''、order 缺省沿用数组下标），
-  // 因此旧数据无需先迁移即可读；要显式落盘成新结构再调 migrateTasks()。
+  // 因此旧数据无需先迁移即可读。
   normalizeTask(task, index) {
     const t = (task && typeof task === 'object') ? task : {};
     return {
@@ -89,14 +89,6 @@ class CodingCenter {
 
   saveTasks(store) {
     writeJsonAtomicSync(this.tasksFile, store);
-  }
-
-  // 迁移脚本：把旧扁构任务板一次性改写为带 parent/order 的新结构。
-  // loadTasks 已能兼容读旧数据，这里只负责显式落盘（幂等，可重复执行）。
-  migrateTasks() {
-    const store = this.loadTasks();
-    this.saveTasks(store);
-    return { success: true, migrated: store.tasks.length, seq: store.seq };
   }
 
   listTasks(status) {

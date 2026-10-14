@@ -257,5 +257,16 @@
     return { state: 'ok', vm: discussView(res.discussion) };
   }
 
-  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView, isDiscussRecordId, sourceBadgeLabel, discussDetailView };
+  // 长任务等待计时（深化九 M1）：把毫秒格式化成 mm:ss。
+  // 只报「真实流逝时间」，负数/非法一律回落 00:00——绝不编造进度/百分比。
+  function formatElapsed(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return '00:00';
+    const total = Math.floor(n / 1000);
+    const m = String(Math.floor(total / 60)).padStart(2, '0');
+    const s = String(total % 60).padStart(2, '0');
+    return m + ':' + s;
+  }
+
+  return { groupTasksByStatus, summarizeRun, governanceHint, startErrorText, safeLinkHref, projectView, reviewView, runsView, alertsView, discussView, isDiscussRecordId, sourceBadgeLabel, discussDetailView, formatElapsed };
 });
