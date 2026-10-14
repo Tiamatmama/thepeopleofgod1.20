@@ -192,38 +192,6 @@
         .emotion-fill-inner.dependent { background: linear-gradient(90deg, #ff9a9e 0%, #fecfef 100%); }
         .emotion-fill-inner.calm { background: linear-gradient(90deg, #667eea 0%, #764ba2 100%); }
 
-        .relationship-ring {
-            width: 120px;
-            height: 120px;
-            border-radius: 50%;
-            background: conic-gradient(
-                #667eea 0deg,
-                #764ba2 var(--relationship-deg, 180deg),
-                rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-            );
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto 1rem;
-            position: relative;
-        }
-
-        .relationship-ring::before {
-            content: '';
-            position: absolute;
-            width: 90px;
-            height: 90px;
-            border-radius: 50%;
-            background: #1a1a2e;
-        }
-
-        .relationship-value {
-            position: relative;
-            font-size: 1.5rem;
-            font-weight: 700;
-            color: #ffffff;
-        }
-
         .relationship-stage {
             text-align: center;
             font-size: 0.9rem;
@@ -231,75 +199,6 @@
             margin-bottom: 0.5rem;
         }
         
-        /* 好感度变化动画 */
-        .affection-change-popup {
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            padding: 1.5rem 2.5rem;
-            background: rgba(0, 0, 0, 0.85);
-            border-radius: 12px;
-            z-index: 1000;
-            animation: popupAnim 2s ease-in-out forwards;
-            border: 2px solid;
-        }
-        
-        .affection-change-popup.positive {
-            border-color: #48bb78;
-        }
-        
-        .affection-change-popup.negative {
-            border-color: #fc8181;
-        }
-        
-        .affection-change-popup.neutral {
-            border-color: #a0aec0;
-        }
-        
-        .affection-change-value {
-            font-size: 2.5rem;
-            font-weight: 700;
-            text-align: center;
-            margin-bottom: 0.5rem;
-        }
-        
-        .affection-change-value.positive {
-            color: #48bb78;
-        }
-        
-        .affection-change-value.negative {
-            color: #fc8181;
-        }
-        
-        .affection-change-value.neutral {
-            color: #a0aec0;
-        }
-        
-        .affection-change-reason {
-            font-size: 0.9rem;
-            color: #e2e8f0;
-            text-align: center;
-        }
-        
-        @keyframes popupAnim {
-            0% {
-                opacity: 0;
-                transform: translate(-50%, -50%) scale(0.5);
-            }
-            20% {
-                opacity: 1;
-                transform: translate(-50%, -50%) scale(1);
-            }
-            80% {
-                opacity: 1;
-                transform: translate(-50%, -50%) scale(1);
-            }
-            100% {
-                opacity: 0;
-                transform: translate(-50%, -70%) scale(0.8);
-            }
-        }
         
         /* 开发者设置开关 */
         .toggle-switch {
@@ -754,13 +653,8 @@
         </div>
 
         <div class="panel">
-            <div class="panel-title">好感度</div>
-            <div class="relationship-ring" id="relationship-ring"></div>
+            <div class="panel-title">关系</div>
             <div class="relationship-stage" id="relationship-stage">陌生人</div>
-            <div style="text-align: center;">
-                <span class="relationship-value" id="relationship-value">0</span>
-                <span style="color: #a0aec0; font-size: 0.9rem;"> / 100</span>
-            </div>
         </div>
 
         <div class="panel">
@@ -1313,13 +1207,8 @@
         </div>
 
         <div class="panel">
-            <div class="panel-title">好感度</div>
-            <div class="relationship-ring" id="chat-relationship-ring"></div>
+            <div class="panel-title">关系</div>
             <div class="relationship-stage" id="chat-relationship-stage">陌生人</div>
-            <div style="text-align: center;">
-                <span class="relationship-value" id="chat-relationship-value">0</span>
-                <span style="color: #a0aec0; font-size: 0.9rem;"> / 100</span>
-            </div>
         </div>
 
         <div class="panel" style="grid-column: span 2;">
@@ -2034,7 +1923,7 @@
             document.getElementById('semantic-emotion').textContent = data.emotion.type;
             document.getElementById('semantic-intensity').textContent = data.emotion.intensity;
             document.getElementById('semantic-value').textContent = data.value;
-            document.getElementById('semantic-relation').textContent = data.relation.stage + ' (' + data.relation.score + ')';
+            document.getElementById('semantic-relation').textContent = data.relation.stage;
             document.getElementById('semantic-scene').textContent = data.scene || '(空)';
             document.getElementById('semantic-reply').textContent = data.reply.text;
             document.getElementById('semantic-reply-source').textContent = semanticSourceLabel(data.reply.source);
@@ -2198,8 +2087,6 @@
                     if (data.emotion) {
                         updateUserChatEmotions(data.emotion);
                     }
-                } else if (data.type === 'affection-update') {
-                    showAffectionChange(data.affectionChange);
                 } else if (data.type === 'tool-confirm-request') {
                     // 审批分流：主界面只弹主对话（chat）来源的审批。编码闭环（coding）与研究平台（research）
                     // 的审批各有归属页面处理，绝不窜到主界面；来源缺省按 chat 处理，保证主对话审批不丢。
@@ -2340,10 +2227,8 @@
         function updateRelationship(relationship) {
             if (!relationship) return;
             
-            const value = relationship.score || 0;
             const stage = relationship.stage || 'STRANGER';
             
-            document.getElementById('relationship-value').textContent = Math.round(value);
             document.getElementById('relationship-stage').textContent = {
                 STRANGER: '陌生人',
                 ACQUAINTANCE: '熟人',
@@ -2353,60 +2238,6 @@
                 DISLIKE: '反感',
                 HATE: '厌恶'
             }[stage];
-            
-            // 计算圆环角度（支持负数）
-            // 负数部分占一半，正数占一半
-            let deg;
-            if (value >= 0) {
-                deg = 180 + (value / 100) * 180;
-            } else {
-                deg = 180 + (value / 100) * 180; // 负数也按比例计算
-            }
-            document.getElementById('relationship-ring').style.setProperty('--relationship-deg', deg + 'deg');
-            
-            // 负数时改变颜色
-            const ring = document.getElementById('relationship-ring');
-            if (value < 0) {
-                ring.style.background = `conic-gradient(
-                    #fc8181 0deg,
-                    #e53e3e var(--relationship-deg, 180deg),
-                    rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-                )`;
-            } else {
-                ring.style.background = `conic-gradient(
-                    #667eea 0deg,
-                    #764ba2 var(--relationship-deg, 180deg),
-                    rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-                )`;
-            }
-        }
-        
-        // 显示好感度变化动画
-        function showAffectionChange(affectionChange) {
-            if (!affectionChange) return;
-            
-            const change = affectionChange.change || 0;
-            const reason = affectionChange.reason || '';
-            
-            // 创建弹出元素
-            const popup = document.createElement('div');
-            const type = change > 0 ? 'positive' : (change < 0 ? 'negative' : 'neutral');
-            popup.className = `affection-change-popup ${type}`;
-            
-            const changeText = change > 0 ? `+${change}` : `${change}`;
-            popup.innerHTML = `
-                <div class="affection-change-value ${type}">${changeText}</div>
-                <div class="affection-change-reason">${reason}</div>
-            `;
-            
-            document.body.appendChild(popup);
-            
-            // 2秒后移除
-            setTimeout(() => {
-                if (popup.parentNode) {
-                    popup.parentNode.removeChild(popup);
-                }
-            }, 2000);
         }
 
         let swearEnabled = false;
@@ -4425,14 +4256,10 @@
         function updateUserChatRelationship(relationship) {
             if (!relationship) return;
             
-            const value = relationship.score || 0;
             const stage = relationship.stage || 'STRANGER';
             
-            const valueEl = document.getElementById('chat-relationship-value');
             const stageEl = document.getElementById('chat-relationship-stage');
-            const ringEl = document.getElementById('chat-relationship-ring');
             
-            if (valueEl) valueEl.textContent = Math.round(value);
             if (stageEl) {
                 stageEl.textContent = {
                     STRANGER: '陌生人',
@@ -4441,10 +4268,6 @@
                     CLOSE_FRIEND: '好友',
                     LOVER: '恋人'
                 }[stage];
-            }
-            if (ringEl) {
-                const deg = (value / 100) * 360;
-                ringEl.style.setProperty('--relationship-deg', deg + 'deg');
             }
         }
 

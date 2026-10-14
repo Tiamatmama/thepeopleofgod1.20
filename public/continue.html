@@ -210,7 +210,7 @@
           });
           
           elements.emotionStatus.textContent = `${dominantEmotion} (${Math.round(maxIntensity * 100)}%)`;
-          elements.relationshipStatus.textContent = `${status.relationship.stageName} (好感度: ${Math.round(status.relationship.score)})`;
+          elements.relationshipStatus.textContent = status.relationship.stageName;
           elements.memoryCount.textContent = status.memoryCount;
           
           elements.systemStatus.className = 'px-3 py-1 rounded-full bg-green-500 text-xs';

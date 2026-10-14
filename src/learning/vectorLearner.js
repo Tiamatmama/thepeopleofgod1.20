@@ -1,11 +1,14 @@
 const fs = require('fs');
-const path = require('path');
 
 class VectorLearner {
     constructor(storagePath = null) {
+        // 必须显式指定落盘路径，避免"忘传参"时静默写到默认文件（历史上默认值与实际使用文件不一致）
+        if (!storagePath) {
+            throw new Error('VectorLearner 需要显式指定 storagePath');
+        }
         this.trainingData = [];
         this.vectorCache = new Map();
-        this.storagePath = storagePath || path.join(__dirname, '../../data/vector_training_data.json');
+        this.storagePath = storagePath;
         this.loadTrainingData();
     }
 
@@ -36,8 +39,7 @@ class VectorLearner {
             output: outputText,
             emotion: emotion,
             relationship: relationship,
-            timestamp: Date.now(),
-            usageCount: 0
+            timestamp: Date.now()
         };
         this.trainingData.push(pair);
         this.vectorCache.clear();
@@ -215,19 +217,6 @@ class VectorLearner {
         }
 
         return stats;
-    }
-
-    getMostUsedPairs(count = 10) {
-        return [...this.trainingData]
-            .sort((a, b) => b.usageCount - a.usageCount)
-            .slice(0, count);
-    }
-
-    incrementUsage(index) {
-        if (this.trainingData[index]) {
-            this.trainingData[index].usageCount++;
-            this.saveTrainingData();
-        }
     }
 }
 

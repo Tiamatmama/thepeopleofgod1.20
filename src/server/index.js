@@ -916,7 +916,7 @@ app.post('/api/input', async (req, res) => {
     }
 });
 
-app.post('/api/local-semantic/analyze', async (req, res) => {
+app.post('/api/local-semantic/analyze', requireLogin, async (req, res) => {
     try {
         const text = (req.body && typeof req.body.text === 'string') ? req.body.text.trim() : '';
         if (!text) {
@@ -976,7 +976,7 @@ app.post('/api/local-semantic/analyze', async (req, res) => {
     }
 });
 
-app.post('/api/local-semantic/learn', (req, res) => {
+app.post('/api/local-semantic/learn', requireLogin, (req, res) => {
     try {
         const text = (req.body && typeof req.body.text === 'string') ? req.body.text.trim() : '';
         const replyText = (req.body && typeof req.body.reply === 'string') ? req.body.reply.trim() : '';
@@ -994,7 +994,7 @@ app.post('/api/local-semantic/learn', (req, res) => {
     }
 });
 
-app.get('/api/local-semantic/train-stats', (req, res) => {
+app.get('/api/local-semantic/train-stats', requireLogin, (req, res) => {
     try {
         res.json({ ok: true, data: semanticLearner.getTrainingStats() });
     } catch (error) {
