@@ -150,6 +150,15 @@ ${listed}
 开口前先扫一眼，别把上面的句式、开场或收尾再抄一遍。`;
 }
 
+// 🧠 自我认知租约开关（定稿 §4.5）：off（默认）/ shadow / live。
+// 归一化非法输入到 off——遵循「自主能力默认关」，缺省即完全旧行为
+function normalizeSelfTraitLifecycle(raw) {
+  const value = String(raw == null ? '' : raw).toLowerCase();
+  if (value === 'live') return 'live';
+  if (value === 'shadow') return 'shadow';
+  return 'off';
+}
+
 class OutputModule {
   constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null) {
     this.memoryModule = memoryModule;
@@ -166,6 +175,12 @@ class OutputModule {
     this.appointmentBook = appointmentBook;
     // 🧠 情绪模块：自我模型提炼时要读慢层心境轨迹（没传就只用语义记忆，不阻断）
     this.emotionModule = emotionModule;
+    // 🧠 自我认知租约（定稿 §4.5）：off（默认）/ shadow / live。默认关时行为与现状逐字段一致
+    this.selfTraitLifecycle = normalizeSelfTraitLifecycle(process.env.SELF_TRAIT_LIFECYCLE);
+    // 回源重算的成本护栏（定稿 §4.4 / §3.5）：仅 live 用得上——有效条目跌破阈值且过了冷却才重算
+    this.selfModelRefreshThreshold = 2;
+    this.selfModelRefreshCooldownMs = 6 * 60 * 60 * 1000;  // 6h
+    this._lastSelfModelRefreshAt = new Map();              // baseKey → 上次回源时间戳
   }
 
   async generateOutputAsync(emotionState, relationshipStatus, inputData, history = [], sessionId = null, userId = null, userApiConfig = null, personaScope = 'role') {
@@ -933,6 +948,8 @@ class OutputModule {
     const identity = this.buildIdentityPrompt(scope);
     // 注入长期记忆：把过往互动中记住的信息拼进提示词，让模型真正“记得”用户
     const memoryPrompt = this.buildMemoryPrompt(memoryUserId, query, preloadedMemories, scope);
+    // 🧠 回源重算（定稿 §4.4）：注入后若「有效自我认知」已跌破阈值，异步触发一次重算（仅 live，带冷却）
+    this.maybeRefreshSelfModel({ userId: memoryUserId, sessionId });
 
     // AI 态：角色卡 / 关系姿态 / 情绪 / 说话风格这些「扮演层」段落照旧注入（语气还是角色本人），
     // 只把身份层换成 AI 版，让她的记忆按 role / ai 两区分别标注（见 buildMemoryPrompt）
@@ -1191,14 +1208,43 @@ ${lines}`;
       return '';
     }
     try {
-      const list = this.memoryModule.getSelfTraits(memoryUserId, limit);
+      const list = this.memoryModule.getSelfTraits(memoryUserId, limit, { lifecycle: this.selfTraitLifecycle });
       if (!list || list.length === 0) return '';
+      // 读即用：这几条真的进了注入列表才算一次「使用」（live 续租 / shadow 只取证）
+      this.recordSelfTraitsUsed(memoryUserId, list);
       const lines = list.map((text) => `- ${text}`).join('\n');
       return `\n\n【你对自己的一些认识】这些是你在这段相处里慢慢看清的、关于你自己的稳定感受，它会影响你此刻的态度和语气，自然地流露即可，不要直接说出口：
 ${lines}`;
     } catch (error) {
       console.error('[OutputModule] 注入自我认知失败:', error.message);
       return '';
+    }
+  }
+
+  // 读即用回写（定稿 §4.3）：live → markSelfTraitsUsed 续租；shadow → 只记 maturity/lease 日志；
+  // off → 完全不碰（逐字段同旧行为）。异常静默，绝不阻断主链
+  recordSelfTraitsUsed(memoryUserId, list) {
+    const mode = this.selfTraitLifecycle;
+    if (mode === 'off') return;
+    try {
+      if (mode === 'live' && typeof this.memoryModule.markSelfTraitsUsed === 'function') {
+        this.memoryModule.markSelfTraitsUsed(memoryUserId, list);
+      } else if (mode === 'shadow' && typeof this.memoryModule.loadSelfModel === 'function') {
+        const now = Date.now();
+        const model = this.memoryModule.loadSelfModel(memoryUserId);
+        const traits = model && Array.isArray(model.traits) ? model.traits : [];
+        const detail = traits
+          .filter(trait => list.includes(trait.text))
+          .map(trait => {
+            const maturity = selfModelModule.computeTraitMaturity(trait, now);
+            const alive = selfModelModule.isTraitLeaseAlive(trait, now);
+            return `${maturity.toFixed(2)}${alive ? '' : '†'}`;
+          })
+          .join(', ');
+        console.log(`[OutputModule] 自我认知租约（shadow）：本轮注入 ${list.length} 条，成熟度[${detail}]（†=租约过期，均未回写）`);
+      }
+    } catch (error) {
+      console.error('[OutputModule] 自我认知读即用处理失败:', error.message);
     }
   }
 
@@ -1309,6 +1355,39 @@ ${lines}`;
     const skipped = planned - applied;
     console.log(`[OutputModule] 巩固期去重：${memoryUserId} 计划 ${planned} 组 / 合并 ${applied} 组 / 跳过 ${skipped} 组（扫描 ${scanMs}ms，落盘 ${applyMs}ms）`);
     return { planned, applied, skipped, scanMs, applyMs, partition: memoryUserId };
+  }
+
+  // 🧠 回源重算（定稿 §4.4）：「有效自我认知」用到不够用时，重新长出来。
+  // 仅 live 触发（off/shadow 不花 token）；有效条目 < 阈值且过了冷却才跑一次既有的 refreshSelfModel。
+  // 统计口径 = 未过期（leaseAlive）且成熟度达标（≥ minMaturity）的条目。异步、异常静默
+  maybeRefreshSelfModel({ userId = null, sessionId = null } = {}) {
+    if (this.selfTraitLifecycle !== 'live' || !this.memoryModule || !userId) return null;
+    const baseKey = typeof this.memoryModule.baseUserKey === 'function'
+      ? this.memoryModule.baseUserKey(userId)
+      : userId;
+    const now = Date.now();
+    const last = Number(this._lastSelfModelRefreshAt.get(baseKey)) || 0;
+    if (now - last < this.selfModelRefreshCooldownMs) return null;
+    if (typeof this.memoryModule.loadSelfModel !== 'function') return null;
+
+    let alive = 0;
+    try {
+      const model = this.memoryModule.loadSelfModel(baseKey);
+      const traits = model && Array.isArray(model.traits) ? model.traits : [];
+      alive = traits.filter(trait =>
+        selfModelModule.isTraitLeaseAlive(trait, now) &&
+        selfModelModule.computeTraitMaturity(trait, now) >= selfModelModule.DEFAULTS.minMaturity
+      ).length;
+    } catch (error) {
+      console.error('[OutputModule] 自我认知回源判定失败:', error.message);
+      return null;
+    }
+    if (alive >= this.selfModelRefreshThreshold) return null;
+
+    // 先落冷却再触发，避免同一轮并发重入
+    this._lastSelfModelRefreshAt.set(baseKey, now);
+    console.log(`[OutputModule] 自我认知回源重算触发：${baseKey} 有效 ${alive} < ${this.selfModelRefreshThreshold}（冷却 ${Math.round(this.selfModelRefreshCooldownMs / 60000)} 分钟）`);
+    return this.refreshSelfModel({ userId, sessionId });
   }
 
   // 🧠 自我模型（反思落地，见方案 §4.6）：从高显著语义记忆 + 慢层心境轨迹里提炼

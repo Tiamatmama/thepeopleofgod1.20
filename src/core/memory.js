@@ -103,6 +103,11 @@ class MemoryModule {
     // 记忆落盘失败累计（可读观测字段）：多个调用点忽略 saveUserMemories 返回值，
     // 统一在 saveUserMemories 的 catch 里集中计数，不再逐点加 if
     this.saveFailures = 0;
+
+    // 🧠 自我认知「读即用」同样会产生写入（注入主链路上）——沿用同一套「脏键 + 节流落盘」思路，
+    // 但 self_model 走独立的 saveSelfModel 通道，故单列一份脏键与定时器
+    this._selfModelDirty = new Set();
+    this._selfModelFlushTimer = null;
   }
   
   ensureStorageDir() {
@@ -865,10 +870,64 @@ class MemoryModule {
     return { merged, traits, saved: true };
   }
 
-  // 供提示词注入：取前 limit 条高置信自我认知纯文本（§七「严格限条」）
-  getSelfTraits(userId = 'default', limit = 3) {
+  // 供提示词注入：取前 limit 条高置信自我认知纯文本（§七「严格限条」）。
+  // opts.lifecycle==='live' 时排序/过滤改按「成熟度 + 租约」（用进废退），其余情况同旧行为
+  getSelfTraits(userId = 'default', limit = 3, opts = {}) {
     const model = this.loadSelfModel(userId);
-    return selfModelModule.selectForInjection(model.traits, limit);
+    return selfModelModule.selectForInjection(model.traits, limit, opts);
+  }
+
+  // 🧠 自我认知「读即用」：把本轮**真正注入**的条目记一次使用（useCount+1 / 刷新 lastUsedAt），
+  // 走节流落盘。返回命中条数；未知文本（未在档里找到）不计数，避免凭空长出条目
+  markSelfTraitsUsed(userId = 'default', texts = []) {
+    const wanted = new Set(
+      (Array.isArray(texts) ? texts : [])
+        .map(text => String(text == null ? '' : text).trim())
+        .filter(Boolean)
+    );
+    if (wanted.size === 0) return 0;
+    const key = this.baseUserKey(userId);
+    const model = this.loadSelfModel(key);
+    if (!Array.isArray(model.traits)) return 0;
+    let touched = 0;
+    model.traits = model.traits.map(trait => {
+      if (!trait || !wanted.has(String(trait.text || '').trim())) return trait;
+      touched++;
+      return selfModelModule.touchTrait(trait) || trait;
+    });
+    if (touched > 0) this._markSelfModelDirty(key);
+    return touched;
+  }
+
+  // 标记自我模型脏键并安排一次节流落盘（与 markDirty 同思路，定时器 unref 不阻塞进程退出）
+  _markSelfModelDirty(key) {
+    this._selfModelDirty.add(key);
+    if (this._selfModelFlushTimer) return;
+    this._selfModelFlushTimer = setTimeout(() => {
+      this._selfModelFlushTimer = null;
+      this.flushSelfModelDirty();
+    }, this._flushDelayMs);
+    if (this._selfModelFlushTimer && typeof this._selfModelFlushTimer.unref === 'function') {
+      this._selfModelFlushTimer.unref();
+    }
+  }
+
+  // 批量落盘自我模型脏键：单键失败不中断其余键，失败的键保留脏标记等下次重试
+  flushSelfModelDirty() {
+    if (!this._selfModelDirty || this._selfModelDirty.size === 0) return 0;
+    const keys = Array.from(this._selfModelDirty);
+    let saved = 0;
+    for (const key of keys) {
+      try {
+        if (this.saveSelfModel(key)) {
+          this._selfModelDirty.delete(key);
+          saved++;
+        }
+      } catch (error) {
+        console.error('[Memory] 自我认知批量落盘失败，键保留待下次重试:', error);
+      }
+    }
+    return saved;
   }
 
   shouldGenerateSummary(userId = 'default') {
@@ -1613,6 +1672,11 @@ class MemoryModule {
       this._flushTimer = null;
     }
     this.flushDirty();
+    if (this._selfModelFlushTimer) {
+      clearTimeout(this._selfModelFlushTimer);
+      this._selfModelFlushTimer = null;
+    }
+    this.flushSelfModelDirty();
   }
 }
 

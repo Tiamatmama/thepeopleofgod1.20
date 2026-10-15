@@ -115,3 +115,68 @@ test('A6：force=true 绕过节流，立刻扫描', () => {
   const forced = mem.maintainStore('u1', { force: true });
   assert.ok(forced.sweep, 'force 应无视节流窗口直接扫描');
 });
+
+// ---- 自我认知「读即用」：markSelfTraitsUsed / flushSelfModelDirty ----
+
+// 裸实例：loadSelfModel 桩成固定假档，_markSelfModelDirty 记录调用（不真起定时器）
+function makeSelfTraitMemory(traits) {
+  const mem = Object.create(MemoryModule.prototype);
+  const model = { version: 1, updatedAt: 0, traits };
+  mem.loadSelfModel = () => model;
+  mem._markedKeys = [];
+  mem._markSelfModelDirty = (key) => mem._markedKeys.push(key);
+  return { mem, model };
+}
+
+test('B1：注入命中的条目 useCount+1、lastUsedAt 刷新，并标脏一次', () => {
+  const { mem, model } = makeSelfTraitMemory([
+    { text: '我最近很在意他有没有回消息', confidence: 0.6, useCount: 2, lastUsedAt: 0, updatedAt: 1 }
+  ]);
+
+  const touched = mem.markSelfTraitsUsed('u1__role', ['我最近很在意他有没有回消息']);
+
+  assert.equal(touched, 1);
+  assert.equal(model.traits[0].useCount, 3);          // 原 2 → 3
+  assert.ok(model.traits[0].lastUsedAt > 0);          // 刷新为当前时间
+  assert.deepEqual(mem._markedKeys, ['u1']);          // baseUserKey 剥掉 __role 后缀
+});
+
+test('B2：未知文本不计数、不标脏', () => {
+  const { mem, model } = makeSelfTraitMemory([
+    { text: '我最近很在意他有没有回消息', confidence: 0.6, useCount: 0, lastUsedAt: 0, updatedAt: 1 }
+  ]);
+
+  const touched = mem.markSelfTraitsUsed('u1', ['一条档里根本没有的认知']);
+
+  assert.equal(touched, 0);
+  assert.equal(model.traits[0].useCount, 0);
+  assert.deepEqual(mem._markedKeys, []);
+});
+
+test('B3：空列表 / 非数组入参直接返回 0，不触碰档', () => {
+  const { mem } = makeSelfTraitMemory([{ text: '在意他回不回消息', confidence: 0.6 }]);
+
+  assert.equal(mem.markSelfTraitsUsed('u1', []), 0);
+  assert.equal(mem.markSelfTraitsUsed('u1', null), 0);
+  assert.deepEqual(mem._markedKeys, []);
+});
+
+test('B4：自我模型批量落盘——失败键保留、成功键清除', () => {
+  const mem = Object.create(MemoryModule.prototype);
+  mem._selfModelDirty = new Set(['u1', 'u2']);
+  mem.saveSelfModel = (key) => key === 'u1'; // u2 写失败
+
+  const n = silence(() => mem.flushSelfModelDirty());
+
+  assert.equal(n, 1);
+  assert.equal(mem._selfModelDirty.has('u1'), false);
+  assert.equal(mem._selfModelDirty.has('u2'), true);
+});
+
+test('B5：无脏键时自我模型落盘返回 0，不触碰 saveSelfModel', () => {
+  const mem = Object.create(MemoryModule.prototype);
+  mem._selfModelDirty = new Set();
+  mem.saveSelfModel = () => { throw new Error('不该被调用'); };
+
+  assert.equal(mem.flushSelfModelDirty(), 0);
+});

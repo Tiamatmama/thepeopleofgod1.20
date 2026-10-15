@@ -11,10 +11,15 @@ const {
     diceSimilarity,
     normalizeTrait,
     mergeTrait,
+    computeTraitMaturity,
+    isTraitLeaseAlive,
+    touchTrait,
     selectForInjection,
     parseSelfTraitOutput,
     normalizeModel
 } = require('../src/core/selfModel');
+
+const DAY = 24 * 60 * 60 * 1000;
 
 // 造一条自我认知条目
 function trait(text, extra = {}) {
@@ -180,4 +185,131 @@ test('DEFAULTS：暴露可标定参数且取值合理', () => {
     assert.ok(DEFAULTS.injectLimit >= 1 && DEFAULTS.injectLimit <= DEFAULTS.maxTraits);
     assert.ok(DEFAULTS.dedupeSimilarity > 0 && DEFAULTS.dedupeSimilarity < 1);
     assert.ok(DEFAULTS.minConfidence > 0 && DEFAULTS.minConfidence < DEFAULTS.defaultConfidence);
+});
+
+// ——— 自我认知租约（用进废退）：新增纯逻辑 ———
+
+test('normalizeTrait：默认 useCount=0 / lastUsedAt=0，保留合法值并夹取负值', () => {
+    const plain = normalizeTrait({ text: '我不喜欢被叫全名' });
+    assert.equal(plain.useCount, 0);
+    assert.equal(plain.lastUsedAt, 0);
+
+    const used = normalizeTrait({ text: '我不喜欢被叫全名', useCount: 3.9, lastUsedAt: 12345 });
+    assert.equal(used.useCount, 3);
+    assert.equal(used.lastUsedAt, 12345);
+
+    assert.equal(normalizeTrait({ text: '我不喜欢被叫全名', useCount: -5 }).useCount, 0);
+    assert.equal(normalizeTrait({ text: '我不喜欢被叫全名', useCount: 'x' }).useCount, 0);
+});
+
+test('normalizeModel：白名单重建时保留 useCount / lastUsedAt（读一次不丢）', () => {
+    const model = normalizeModel({ traits: [{ text: '我不喜欢被叫全名', useCount: 7, lastUsedAt: 999 }] });
+    assert.equal(model.traits[0].useCount, 7);
+    assert.equal(model.traits[0].lastUsedAt, 999);
+});
+
+test('computeTraitMaturity：用进废退——新条目=floor×conf，用满逼近 conf，闲置半衰，超 cap 不增', () => {
+    const now = 1000 * DAY;
+    const fresh = { text: '我不喜欢被叫全名', confidence: 0.8, updatedAt: now, useCount: 0, lastUsedAt: 0 };
+    assert.ok(Math.abs(computeTraitMaturity(fresh, now) - 0.8 * DEFAULTS.maturityFloor) < 1e-9);
+
+    const maxed = { ...fresh, useCount: DEFAULTS.useCap, lastUsedAt: now };
+    assert.ok(Math.abs(computeTraitMaturity(maxed, now) - 0.8) < 1e-9);
+
+    const over = { ...maxed, useCount: DEFAULTS.useCap * 100 };
+    assert.ok(Math.abs(computeTraitMaturity(over, now) - 0.8) < 1e-9);        // 对数有界
+
+    const idle = { ...maxed, lastUsedAt: now - DEFAULTS.halfLifeDays * DAY };
+    assert.ok(Math.abs(computeTraitMaturity(idle, now) - 0.4) < 1e-9);       // 半衰期后恰好减半
+
+    assert.ok(computeTraitMaturity({ ...maxed, lastUsedAt: now - 10000 * DAY }, now) < 1e-6);
+});
+
+test('computeTraitMaturity：非法输入返回 0，正常输入落在 (0,1]', () => {
+    assert.equal(computeTraitMaturity(null, 0), 0);
+    assert.equal(computeTraitMaturity('x', 0), 0);
+    const now = Date.now();
+    const m = computeTraitMaturity(trait('我不喜欢被叫全名', { confidence: 1, lastUsedAt: now }), now);
+    assert.ok(m > 0 && m <= 1);
+});
+
+test('isTraitLeaseAlive：偏好 lastUsedAt、缺失回落 updatedAt，TTL 边界与时钟回拨', () => {
+    const now = 100 * DAY;
+    // 无 lastUsedAt → 回落 updatedAt
+    assert.equal(isTraitLeaseAlive(trait('我不喜欢被叫全名', { updatedAt: now - DAY, lastUsedAt: 0 }), now), true);
+    // 超过 TTL → 过期
+    assert.equal(isTraitLeaseAlive(trait('我不喜欢被叫全名', { updatedAt: now - 40 * DAY, lastUsedAt: now - 40 * DAY }), now), false);
+    // 恰好等于 TTL → 严格小于才算活，故判死
+    assert.equal(isTraitLeaseAlive(trait('我不喜欢被叫全名', { updatedAt: now, lastUsedAt: now - DEFAULTS.leaseTtlMs }), now), false);
+    // 时钟回拨（now < touchAt）→ 保守判活
+    assert.equal(isTraitLeaseAlive(trait('我不喜欢被叫全名', { updatedAt: now + DAY, lastUsedAt: now + DAY }), now), true);
+    assert.equal(isTraitLeaseAlive(null, now), false);
+});
+
+test('touchTrait：不可变、useCount+1、刷新 lastUsedAt；非法返回 null', () => {
+    const now = 5 * DAY;
+    const base = normalizeTrait(trait('我不喜欢被叫全名', { useCount: 2, lastUsedAt: DAY }));
+    const touched = touchTrait(base, now);
+    assert.notEqual(touched, base);
+    assert.equal(base.useCount, 2);                 // 原对象未被改动
+    assert.equal(base.lastUsedAt, DAY);
+    assert.equal(touched.useCount, 3);
+    assert.equal(touched.lastUsedAt, now);
+    assert.equal(touchTrait(null, now), null);
+    assert.equal(touchTrait('x', now), null);
+});
+
+test('mergeTrait：同一条合并时累积使用痕迹（较大 useCount、较新 lastUsedAt）', () => {
+    const old = normalizeTrait(trait('我不喜欢被叫全名', { useCount: 5, lastUsedAt: 1000, confidence: 0.6 }));
+    const first = mergeTrait([old], old);
+    assert.equal(first.traits[0].useCount, 5);
+
+    const incoming = normalizeTrait(trait('我不喜欢被叫全名', { useCount: 2, lastUsedAt: 9000, confidence: 0.9 }));
+    const merged = mergeTrait(first.traits, incoming);
+    assert.equal(merged.merged, true);
+    assert.equal(merged.traits[0].useCount, 5);       // 取较大
+    assert.equal(merged.traits[0].lastUsedAt, 9000);  // 取较新
+    assert.equal(merged.traits[0].confidence, 0.9);   // 正文/来源取新
+});
+
+test('selectForInjection：缺省（lifecycle 非 live）与显式 off 结果一致（回归保护）', () => {
+    const now = Date.now();
+    const list = [
+        trait('我不喜欢被叫全名', { confidence: 0.9, updatedAt: now }),
+        trait('我更愿意安静地陪着他', { confidence: 0.7, updatedAt: now }),
+        trait('我最近越来越在意他有没有回我消息', { confidence: 0.5, updatedAt: now })
+    ];
+    assert.deepEqual(selectForInjection(list, 3), selectForInjection(list, 3, { lifecycle: 'off' }));
+});
+
+test('selectForInjection：live 时租约过期的条目被过滤（即便置信度更高）', () => {
+    const now = 10 * DAY;
+    const fresh = trait('我更愿意安静地陪着他', { confidence: 0.6, updatedAt: now, lastUsedAt: now });
+    const stale = trait('我不喜欢被叫全名', { confidence: 0.95, updatedAt: now - 40 * DAY, lastUsedAt: now - 40 * DAY });
+    assert.deepEqual(selectForInjection([stale, fresh], 3, { lifecycle: 'live', now }), ['我更愿意安静地陪着他']);
+});
+
+test('selectForInjection：live 时「越用越像自己」——成熟条目排在生条目前', () => {
+    const now = 10 * DAY;
+    const newborn = trait('我更愿意安静地陪着他', { confidence: 0.6, updatedAt: now, lastUsedAt: now });
+    const matured = trait('我不喜欢被叫全名', { confidence: 0.6, updatedAt: now, lastUsedAt: now, useCount: DEFAULTS.useCap });
+    assert.deepEqual(selectForInjection([newborn, matured], 3, { lifecycle: 'live', now }),
+        ['我不喜欢被叫全名', '我更愿意安静地陪着他']);
+});
+
+test('selectForInjection：live 时萎缩到 minMaturity 以下的条目不再注入（租约却仍在有效期）', () => {
+    const now = 10 * DAY;
+    // useCount=0,conf=0.6 → base=0.3；闲置 2 个半衰期 → recency=0.25 → 0.075 < minMaturity；但 < TTL 仍「活」
+    const wilted = trait('我不喜欢被叫全名', { confidence: 0.6, updatedAt: now - 28 * DAY, lastUsedAt: now - 28 * DAY });
+    assert.equal(isTraitLeaseAlive(wilted, now, {}), true);
+    assert.ok(computeTraitMaturity(wilted, now, {}) < DEFAULTS.minMaturity);
+    assert.deepEqual(selectForInjection([wilted], 3, { lifecycle: 'live', now }), []);
+});
+
+test('DEFAULTS：暴露租约/成熟度可标定参数且取值合理', () => {
+    assert.ok(DEFAULTS.useCap >= 1);
+    assert.ok(DEFAULTS.halfLifeDays > 0);
+    assert.ok(DEFAULTS.maturityFloor > 0 && DEFAULTS.maturityFloor < 1);
+    assert.ok(DEFAULTS.leaseTtlMs > 0);
+    assert.ok(DEFAULTS.minMaturity >= 0 && DEFAULTS.minMaturity < DEFAULTS.maturityFloor);
 });

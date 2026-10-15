@@ -7,13 +7,20 @@
 // 真正的 LLM 调用与周期编排在 output.js（复用 archiveDigestChain 同用户串行），
 // 灰度落地在 emotionLedger.js，落库在 memory.js（data/self_model/{key}.json）。
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 const DEFAULTS = {
   maxTraits: 12,            // 单用户最多保留多少条自我认知（防无限膨胀）
   injectLimit: 3,           // 注入提示词时最多几条（与 §七「严格限条」一致）
   dedupeSimilarity: 0.6,    // bigram Dice ≥ 此值视为同一条，合并取新
   minConfidence: 0.35,      // 低于此置信度不注入（但保留在库里）
   defaultConfidence: 0.6,   // 无置信度时的默认值
-  maxTraitLen: 60           // 单条正文长度上限（超出截断，防夹带解释膨胀提示词）
+  maxTraitLen: 60,          // 单条正文长度上限（超出截断，防夹带解释膨胀提示词）
+  useCap: 20,               // 使用计数上限（maturity 的对数拐点，防单条线性碾压）
+  halfLifeDays: 14,         // 成熟度半衰期（天）：闲置多久成熟度衰减到一半
+  maturityFloor: 0.5,       // 新条目底子：未分化也留一半成熟度，保证至少被注入一次
+  leaseTtlMs: 30 * DAY_MS,  // 租约有效期：超过则「过期」，不再注入（最迟回源重算）
+  minMaturity: 0.2          // 成熟度下限：萎到「出厂设置」后不再注入
 };
 
 function clamp01(value) {
@@ -68,7 +75,9 @@ function normalizeTrait(input) {
     text,
     confidence: clamp01(source.confidence != null ? Number(source.confidence) : DEFAULTS.defaultConfidence),
     source: source.source != null ? String(source.source) : null,
-    updatedAt: Number(source.updatedAt) || Date.now()
+    updatedAt: Number(source.updatedAt) || Date.now(),
+    useCount: Math.max(0, Math.floor(Number(source.useCount)) || 0),   // 被注入过多少次
+    lastUsedAt: Number(source.lastUsedAt) || 0                        // 最近一次被注入的时间
   };
 }
 
@@ -84,7 +93,13 @@ function mergeTrait(traits, trait, opts = {}) {
   const index = list.findIndex(item => diceSimilarity(grams, bigrams(item.text)) >= cfg.dedupeSimilarity);
   const merged = index >= 0;
   if (merged) {
-    list[index] = { ...trait };
+    // 同一条：正文/来源取新，但「使用痕迹」累积——继承较大 useCount、取较新 lastUsedAt
+    const prev = list[index] || {};
+    list[index] = {
+      ...trait,
+      useCount: Math.max(Number(trait.useCount) || 0, Number(prev.useCount) || 0),
+      lastUsedAt: Math.max(Number(trait.lastUsedAt) || 0, Number(prev.lastUsedAt) || 0)
+    };
   } else {
     list.push({ ...trait });
   }
@@ -96,21 +111,85 @@ function mergeTrait(traits, trait, opts = {}) {
   return { traits: list.slice(0, Math.max(1, cfg.maxTraits)), merged };
 }
 
-// 注入挑选：过滤低置信 → 按置信度/时间降序 → 取前 limit 条纯文本
+// 取条目最近一次「被碰到」的时间：优先 lastUsedAt，缺失回落 updatedAt
+function traitTouchAt(trait) {
+  const t = trait && typeof trait === 'object' ? trait : {};
+  return Number(t.lastUsedAt) || Number(t.updatedAt) || 0;
+}
+
+// 成熟度（派生量，不落盘）：用进废退
+//   用得多 → useNorm↑ → 长开；闲置久 → recency↓ → 萎缩
+//   base = confidence × (floor + (1-floor)×useNorm)  ∈ [floor×conf, conf]
+function computeTraitMaturity(trait, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const t = normalizeTrait(trait);
+  if (!t) return 0;
+  const cap = Math.max(1, Number(cfg.useCap) || 1);
+  const useNorm = Math.log1p(Math.min(t.useCount, cap)) / Math.log1p(cap);   // ∈ [0,1]
+  const floor = clamp01(cfg.maturityFloor);
+  const base = t.confidence * (floor + (1 - floor) * useNorm);
+  const idleMs = Math.max(0, Number(now) - traitTouchAt(t));
+  const halfLifeMs = Math.max(1, Number(cfg.halfLifeDays) || 1) * DAY_MS;
+  const recency = Math.pow(0.5, idleMs / halfLifeMs);   // 真·半衰：闲置一个半衰期恰好衰减一半
+  return clamp01(base * recency);
+}
+
+// 租约是否仍在有效期内（时钟回拨 / 无时间信息时保守判「活」）
+function isTraitLeaseAlive(trait, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const t = normalizeTrait(trait);
+  if (!t) return false;
+  const touchAt = traitTouchAt(t);
+  if (!touchAt) return true;
+  return (Number(now) - touchAt) < Math.max(0, Number(cfg.leaseTtlMs) || 0);
+}
+
+// 记一次「使用」：useCount+1、刷新 lastUsedAt（续租）。不可变风格，方便单测
+function touchTrait(trait, now = Date.now()) {
+  const t = normalizeTrait(trait);
+  if (!t) return null;
+  return {
+    ...t,
+    useCount: Math.max(0, Math.floor(Number(t.useCount)) || 0) + 1,
+    lastUsedAt: Number(now) || Date.now()
+  };
+}
+
+// 注入挑选：过滤低置信 → 排序 → 取前 limit 条纯文本
+//   lifecycle==='live' 时：先按租约/成熟度过筛，再按 成熟度→置信度→时间 降序（用进废退）
+//   否则：保持既有 置信度→时间 降序（逐字节与旧行为一致）
 function selectForInjection(traits, limit = DEFAULTS.injectLimit, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
   const max = Number.isFinite(limit) ? limit : cfg.injectLimit;
-  return (Array.isArray(traits) ? traits : [])
+  const items = (Array.isArray(traits) ? traits : [])
     .map(normalizeTrait)
     .filter(Boolean)
-    .filter(item => item.confidence >= cfg.minConfidence)
-    .sort((a, b) => {
+    .filter(item => item.confidence >= cfg.minConfidence);
+
+  let ranked;
+  if (cfg.lifecycle === 'live') {
+    const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+    ranked = items
+      .filter(item => isTraitLeaseAlive(item, now, cfg))
+      .map(item => ({ item, maturity: computeTraitMaturity(item, now, cfg) }))
+      .filter(entry => entry.maturity >= cfg.minMaturity)
+      .sort((a, b) => {
+        const diff = b.maturity - a.maturity;
+        if (diff !== 0) return diff;
+        const conf = b.item.confidence - a.item.confidence;
+        if (conf !== 0) return conf;
+        return (Number(b.item.updatedAt) || 0) - (Number(a.item.updatedAt) || 0);
+      })
+      .map(entry => entry.item);
+  } else {
+    ranked = items.sort((a, b) => {
       const diff = b.confidence - a.confidence;
       if (diff !== 0) return diff;
       return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
-    })
-    .slice(0, Math.max(0, max))
-    .map(item => item.text);
+    });
+  }
+
+  return ranked.slice(0, Math.max(0, max)).map(item => item.text);
 }
 
 // 解析模型返回的自我认知：允许多行，一行一条；去围栏/引号/列表前缀，拒绝 JSON 与过短
@@ -147,6 +226,9 @@ module.exports = {
   diceSimilarity,
   normalizeTrait,
   mergeTrait,
+  computeTraitMaturity,
+  isTraitLeaseAlive,
+  touchTrait,
   selectForInjection,
   parseSelfTraitOutput,
   normalizeModel
