@@ -169,12 +169,19 @@ class OutputModule {
   }
 
   async generateOutputAsync(emotionState, relationshipStatus, inputData, history = [], sessionId = null, userId = null, userApiConfig = null, personaScope = 'role') {
+    // 🫀 内感受快照：正式回复开口前，先向共享器官 CIDE 读一次「机体此刻状态」（情绪/关系/记忆/作息）。
+    // 这是本模块唯一的快照消费点：读得到就用快照，读不到（未装配/无 sessionId）就回退到入参，行为不变。
+    const interoception = (sessionId && this.cide && typeof this.cide.readInteroception === 'function')
+      ? this.cide.readInteroception(sessionId, userId || 'default')
+      : null;
+    const emotionSource = interoception?.emotion || emotionState;
+    const relationSource = interoception?.relation || relationshipStatus;
     // calculateEmotion 返回的是 { type, intensity }，老代码只读 primaryEmotion 导致情绪恒为 calm，这里两者都认
-    const emotion = this.normalizeEmotion(emotionState?.primaryEmotion || emotionState?.type);
-    const emotionIntensity = typeof emotionState?.intensity === 'number' ? emotionState.intensity : null;
+    const emotion = this.normalizeEmotion(emotionSource?.primaryEmotion || emotionSource?.type);
+    const emotionIntensity = typeof emotionSource?.intensity === 'number' ? emotionSource.intensity : null;
     // 慢层心境：让「最近这段时间的整体底色」也进入语气（快层管这一轮，慢层管长期态度）
-    const slowMood = emotionState?.slow || null;
-    const relationStage = relationshipStatus?.stage || 'STRANGER';
+    const slowMood = emotionSource?.slow || null;
+    const relationStage = relationSource?.stage || 'STRANGER';
     const userInput = inputData?.data || '';
     // 长期记忆按“用户标识”归档（与 storeMemory 使用同一套 key），此处解析出召回用的标识。
     // 绝不回退到 sessionId：同一会话里的多个用户会因此共用一份记忆

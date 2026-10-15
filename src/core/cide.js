@@ -764,6 +764,9 @@ class CIDEEngine {
     this.drives = new Map();
     // 每个会话一份「觉醒状态」：精神头决定这一轮能想几轮、注意力罩多宽
     this.arousals = new Map();
+    // 内感受读源：由装配处注入的一组只读 getter（情绪/关系/记忆/作息）。
+    // 中枢只做「汇总成一份快照」，不持有这些模块，也不回写——保持单向只读。
+    this.interoceptionSources = null;
 
     const env = process.env;
     this.config = {
@@ -877,6 +880,50 @@ class CIDEEngine {
       this.arousals.set(key, new ArousalSystem(this.arousalConfig));
     }
     return this.arousals.get(key);
+  }
+
+  // 注入内感受读源（只读 getter：emotion/relation/memory/daypart）。传空即撤销注入。
+  setInteroceptionSources(sources = null) {
+    this.interoceptionSources = sources && typeof sources === 'object' ? sources : null;
+  }
+
+  // 内感受快照：把各器官此刻的状态汇总成一份「机体体征」，供上层只读消费。
+  // 纯派生、不落盘、不回写：任一读源抛错只记该源为 null，绝不因一个器官异常拖垮整体。
+  readInteroception(sessionId, userId) {
+    const src = this.interoceptionSources || {};
+    const at = Date.now();
+    const read = (fn) => {
+      if (typeof fn !== 'function') return null;
+      try {
+        return fn(sessionId, userId) || null;
+      } catch (error) {
+        console.warn('[CIDE] 内感受快照读源失败:', error.message);
+        return null;
+      }
+    };
+    // 驱动力（自主发言）是引擎自带器官，直接取；不存在则新建一份初值快照
+    let drive;
+    try {
+      const d = this.getDrive(sessionId);
+      drive = {
+        ignoredStreak: d.ignoredStreak,
+        expression: d.expression,
+        social: d.social,
+        pendingFeedback: d.pendingFeedback
+      };
+    } catch {
+      drive = null;
+    }
+    return {
+      at,
+      sessionId: sessionId || null,
+      userId: userId || null,
+      emotion: read(src.emotion),
+      relation: read(src.relation),
+      memory: read(src.memory),
+      daypart: read(src.daypart),
+      drive
+    };
   }
 
   // 用户发来消息：给驱动力回血（自主发言调度在登记活跃时间时调用）

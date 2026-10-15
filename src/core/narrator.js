@@ -22,6 +22,10 @@ const DECLINE_SILENCE_MS = 5 * 60 * 1000;
 // 模型自评开口意愿低于这个值就不开口（人类的沉默是常态）
 const MIN_URGE_TO_SPEAK = 0.6;
 
+// 📊 闸门观测账本（只统计、不改行为）：把每轮 score/threshold/urge 与「本该被拦下」的次数记下来。
+// 「沉默是常态」这几条硬闸门目前都软化成日志了，先出数据看清还剩几颗牙，判据动不改等看过数据再说
+const GATE_SAMPLE_LIMIT = 200;
+
 // 调度轮询间隔，以及会话状态保留时长（超过该时长没有再说话就不再跟踪）
 const TICK_INTERVAL_MS = 30 * 1000;
 const TRACK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -98,6 +102,8 @@ class SystemNarrator {
     this.knowledgeRetriever = options.knowledgeRetriever || null;
     // 📅 事件簿：聊天里记下的约定/日程，到点前叮嘱、过点后追问（没传就不启用这条通道）
     this.appointmentBook = options.appointmentBook || null;
+    // 🫀 情绪模块：供内部信号回流（自主发言被冷落 / 被回应 → 情绪涟漪）。未注入则整条回流静默
+    this.emotionModule = options.emotionModule || null;
 
     this.enabled = process.env.PROACTIVE_SPEECH_ENABLED !== 'false';
     // 角色自己排的时间表（默认关闭），到点由角色主动开口，和上面的频率分档互不影响
@@ -110,6 +116,19 @@ class SystemNarrator {
     this.lastFoodMentionAt = new Map();
     // 🗣️ 自主发言主题指纹（sessionId -> [{ grams, count, at }]），用于「饱和即停」防复读
     this.speechThemes = new Map();
+    // 📊 闸门观测账本（只出数据、不改是否发言的行为）：
+    // ticks 走过闸门判定的会话轮次；passed 放行次数；lowScoreBlocked 被 0.3 低限挡下；
+    // wouldBlockByThreshold 若按 CIDE 硬阈值本该拦下的次数（现只 warn 不拦）；
+    // wouldBlockByUrge 若按 MIN_URGE_TO_SPEAK 本该拦下的次数（现只 warn 不拦）
+    this.gateStats = {
+      ticks: 0,
+      passed: 0,
+      lowScoreBlocked: 0,
+      wouldBlockByThreshold: 0,
+      wouldBlockByUrge: 0,
+      samples: [],
+      urgeSamples: []
+    };
   }
 
   start() {
@@ -192,8 +211,33 @@ class SystemNarrator {
     state.speechTimestamps = state.speechTimestamps.filter((t) => Date.now() - t < 60 * 60 * 1000);
     // 用户搭理了：驱动力回血，「被冷落」的账一笔勾销
     if (this.cide) {
+      // 先看一眼「她上句话是不是还在等回应 / 是否攒了冷落」——回应的是自己人，这本身就该有点情绪涟漪
+      const wasWaiting = (() => {
+        try {
+          const drive = this.cide.getDrive(sessionId);
+          return !!drive && (drive.pendingFeedback === true || drive.ignoredStreak > 0);
+        } catch {
+          return false;
+        }
+      })();
       this.cide.noteUserMessage(sessionId);
+      if (wasWaiting) {
+        // 被冷落后终于有人接：回暖
+        this.emitInternalEmotion(sessionId, state, { type: 'happy', intensity: 0.25 }, 'narrator.answered');
+      }
     }
+  }
+
+  // 🫀 内部信号回流：把「她自己发起的行为被如何对待」折成一条情绪涟漪交给情绪模块。
+  // 默认关（由 emotionModule.isInternalSignalEnabled 把关）；未注入情绪模块或未开启时静默跳过。
+  emitInternalEmotion(sessionId, state, signal, source) {
+    if (!this.emotionModule || typeof this.emotionModule.applyInternalSignal !== 'function') return;
+    if (typeof this.emotionModule.isInternalSignalEnabled === 'function' && !this.emotionModule.isInternalSignalEnabled()) return;
+    this.emotionModule.applyInternalSignal(signal, {
+      sessionId,
+      userId: this.resolveUserId(sessionId, state),
+      source
+    });
   }
 
   // 取该会话的实际归属用户：优先用登记过的 userId，没有则退回会话创建者。
@@ -283,6 +327,38 @@ class SystemNarrator {
     return state.speechTimestamps.length;
   }
 
+  // 📊 记一条闸门样本（环形截断，长期运行也不会无限膨胀）
+  recordGateSample(sample) {
+    const list = this.gateStats.samples;
+    list.push(sample);
+    if (list.length > GATE_SAMPLE_LIMIT) {
+      list.splice(0, list.length - GATE_SAMPLE_LIMIT);
+    }
+  }
+
+  // 📊 记一条模型自评开口意愿样本
+  recordUrgeSample(sessionId, urge) {
+    const list = this.gateStats.urgeSamples;
+    list.push({ sessionId, urge: Math.round(urge * 100) / 100, at: Date.now() });
+    if (list.length > GATE_SAMPLE_LIMIT) {
+      list.splice(0, list.length - GATE_SAMPLE_LIMIT);
+    }
+  }
+
+  // 📊 闸门观测快照：给 getStatus() / /api/narrator/status 读
+  getGateStats() {
+    const s = this.gateStats;
+    return {
+      ticks: s.ticks,
+      passed: s.passed,
+      lowScoreBlocked: s.lowScoreBlocked,
+      wouldBlockByThreshold: s.wouldBlockByThreshold,
+      wouldBlockByUrge: s.wouldBlockByUrge,
+      recentGates: s.samples.slice(-10),
+      recentUrges: s.urgeSamples.slice(-10)
+    };
+  }
+
   async tick() {
     if (this.isTicking) return;
     // 没有任何页面在看着时不必燃烧 API 额度
@@ -347,12 +423,25 @@ class SystemNarrator {
           emotion: context.emotion || 'calm',
           continuing: !!state.continuing
         });
+        this.gateStats.ticks += 1;
         if (!gate.shouldSpeak) {
           // score < 0.3，驱动力极低——真的没什么想说的，尊重它继续等
+          this.gateStats.lowScoreBlocked += 1;
           console.log(
             `[SystemNarrator] ${sessionId} 暂不开口（意愿 ${gate.score.toFixed(2)} 极低，未过 0.3 低限）`
           );
           continue;
+        }
+        // 📊 只观测不改行为：按 CIDE 硬阈值本该被拦下、这里却放行了——记一笔，看闸门还剩几颗牙
+        this.gateStats.passed += 1;
+        this.recordGateSample({
+          sessionId,
+          score: Math.round(gate.score * 100) / 100,
+          threshold: gate.threshold,
+          at: Date.now()
+        });
+        if (typeof gate.threshold === 'number' && gate.score < gate.threshold) {
+          this.gateStats.wouldBlockByThreshold += 1;
         }
         // CIDE 有软提醒就打出来让用户/开发者知道，但不挡门
         if (gate.warnings && gate.warnings.length > 0) {
@@ -496,6 +585,16 @@ class SystemNarrator {
     if (this.cide) {
       const sentences = (result.text.match(/[。！？!?…]/g) || []).length || 1;
       this.cide.noteProactiveSpeech(sessionId, { sentences });
+      // 上句话还挂着没人接（ignoredStreak>0）：连续被冷落，心情往下沉一点
+      let ignored;
+      try {
+        ignored = this.cide.getDrive(sessionId).ignoredStreak;
+      } catch {
+        ignored = 0;
+      }
+      if (ignored > 0) {
+        this.emitInternalEmotion(sessionId, state, { type: 'sad', intensity: Math.min(0.35, 0.12 * ignored) }, 'narrator.ignored');
+      }
     }
 
     if (this.onSpeech) {
@@ -708,10 +807,15 @@ class SystemNarrator {
 
     // —— 弱限制：模型 urge 低只做提示，不硬挡 —— 🌀
     // 让它仍然走 generateSpeech，说不定想一会儿就有由头了
-    if (deliberation && typeof deliberation.urge === 'number' && deliberation.urge < MIN_URGE_TO_SPEAK) {
-      console.warn(
-        `[SystemNarrator] 模型自评此刻开口意愿仅 ${deliberation.urge.toFixed(2)}（低于 ${MIN_URGE_TO_SPEAK}），仍按 narrator 节奏尝试开口`
-      );
+    if (deliberation && typeof deliberation.urge === 'number') {
+      this.recordUrgeSample(sessionId, deliberation.urge);
+      if (deliberation.urge < MIN_URGE_TO_SPEAK) {
+        // 📊 只观测不改行为：按「沉默是常态」本该拦下，这里仍按 narrator 节奏放行——记一笔
+        this.gateStats.wouldBlockByUrge += 1;
+        console.warn(
+          `[SystemNarrator] 模型自评此刻开口意愿仅 ${deliberation.urge.toFixed(2)}（低于 ${MIN_URGE_TO_SPEAK}），仍按 narrator 节奏尝试开口`
+        );
+      }
     }
 
     const identity = buildIdentityLayer(
@@ -815,6 +919,16 @@ class SystemNarrator {
       ? this.outputModule.buildAddressPrompt(historyUserId)
       : '';
 
+    // 表达层纪律：和主对话链共用同一份「说话方式」约束 + 「你最近说过的话」回显。
+    // 自主发言此前只给情境分档、不接表达层，历史又是平铺的——模型看不见自己在重复，
+    // 「别重复」这条规则因此永远执行不了，才会滑向金句体/自我旁白 🌀
+    const stylePrompt = this.outputModule && typeof this.outputModule.buildStylePrompt === 'function'
+      ? this.outputModule.buildStylePrompt()
+      : '';
+    const recentSelfPrompt = this.outputModule && typeof this.outputModule.buildRecentSelfPromptFromHistory === 'function'
+      ? this.outputModule.buildRecentSelfPromptFromHistory(sessionId, historyUserId)
+      : '';
+
     // 开口前的自问清单：按「人类主动发言的思维」再过一遍，任何一问不过就别硬说
     const mindsetReminder = this.cide && this.useCide && typeof this.cide.buildProactiveMindsetReminder === 'function'
       ? this.cide.buildProactiveMindsetReminder()
@@ -825,7 +939,7 @@ class SystemNarrator {
       ? this.cide.buildEvidenceInstruction(evidenceCards)
       : '';
 
-    const systemPrompt = `${identity}${characterPrompt}${relationPrompt}${addressPrompt}${cideInstruction}
+    const systemPrompt = `${identity}${characterPrompt}${relationPrompt}${stylePrompt}${recentSelfPrompt}${addressPrompt}${cideInstruction}
 ${situation}${daypartPrompt}${mindsetReminder}${evidenceInstruction}
 
 在正文最后另起一行，附加一个 JSON：{"continue": true} 或 {"continue": false}
@@ -1021,7 +1135,9 @@ ${lines}`;
           ignoredStreak: gate ? gate.breakdown.ignoredStreak : null,
           warnings: gate ? gate.warnings : []
         };
-      })
+      }),
+      // 📊 闸门观测（只出数据不改行为）：用来判断「沉默是常态」是否还真的挡得住
+      gates: this.getGateStats()
     };
   }
 

@@ -230,6 +230,8 @@ const systemNarrator = new SystemNarrator(memoryModule, {
     schedule: scheduleStore,
     knowledgeRetriever,
     appointmentBook,
+    // 🫀 情绪模块：自主发言被冷落 / 被回应时，把这条「自己的遭遇」回流成情绪涟漪（默认关）
+    emotionModule,
     // 供 CIDE 内部思考读取当前情绪与关系阶段（自主发言没有外部输入，需要环境上下文）
     getContext: (sessionId, userId) => {
         // calculateEmotion() 返回的是主导情绪 type（如 happy/calm），需与 primaryEmotion 兼容
@@ -240,6 +242,22 @@ const systemNarrator = new SystemNarrator(memoryModule, {
             relationStage: relationshipStatus?.stage || 'STRANGER',
             // 关系说法直接取自关系账本，供自主发言按真实亲疏演，不另立一份映射
             relationStageName: relationshipStatus?.stageName || ''
+        };
+    }
+});
+// 🫀 内感受中枢：把情绪/关系/记忆/作息四个器官的「此刻状态」以只读 getter 注入 CIDE，
+// 由 cide.readInteroception() 汇总成一份机体快照供 output 消费。纯读，不回写、不落盘。
+cideEngine.setInteroceptionSources({
+    emotion: (sessionId, userId) => emotionModule.calculateEmotion(sessionId, userId),
+    relation: (sessionId, userId) => galgameModule.getCurrentRelationship(sessionId, userId),
+    memory: (sessionId, userId) => memoryModule.getMemoryLifecycleStats(userId),
+    daypart: () => {
+        const daypart = systemNarrator.describeDaypart();
+        return {
+            hour: daypart.hour,
+            part: daypart.part,
+            isNight: daypart.isNight,
+            meal: daypart.meal ? daypart.meal.name : null
         };
     }
 });

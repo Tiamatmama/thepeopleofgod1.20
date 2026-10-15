@@ -163,3 +163,60 @@ test('CIDEEngine.workspaceValue：整合度更高的内容价值更高', () => {
 
   assert.ok(engine.workspaceValue('a') > engine.workspaceValue('b'));
 });
+
+// —— 内感受快照（只读汇总，不落盘、不回写）——
+
+test('CIDEEngine.readInteroception：未注入读源时返回基础快照，drive 仍可用', () => {
+  const engine = new CIDEEngine({ unifiedAPI: fakeAPI(['{}']) });
+  const snap = engine.readInteroception('s1', 'u1');
+
+  assert.equal(snap.sessionId, 's1');
+  assert.equal(snap.userId, 'u1');
+  assert.equal(typeof snap.at, 'number');
+  assert.equal(snap.emotion, null);
+  assert.equal(snap.relation, null);
+  assert.equal(snap.memory, null);
+  assert.equal(snap.daypart, null);
+  // 驱动力是引擎自带器官，即使没人给它注读源也应有初值
+  assert.ok(snap.drive && typeof snap.drive.expression === 'number');
+  assert.equal(snap.drive.ignoredStreak, 0);
+});
+
+test('CIDEEngine.readInteroception：注入读源后按会话/用户汇总各器官状态', () => {
+  const engine = new CIDEEngine({ unifiedAPI: fakeAPI(['{}']) });
+  engine.setInteroceptionSources({
+    emotion: (sessionId, userId) => ({ type: 'happy', intensity: 0.7, key: `${sessionId}|${userId}` }),
+    relation: () => ({ stage: 'FRIEND', score: 42 }),
+    memory: () => ({ total: 3 }),
+    daypart: () => ({ hour: 9, part: '早晨' })
+  });
+
+  const snap = engine.readInteroception('s1', 'u1');
+  assert.equal(snap.emotion.type, 'happy');
+  assert.equal(snap.emotion.key, 's1|u1');
+  assert.equal(snap.relation.stage, 'FRIEND');
+  assert.equal(snap.memory.total, 3);
+  assert.equal(snap.daypart.part, '早晨');
+});
+
+test('CIDEEngine.readInteroception：单个读源抛错只置空该源，其余不受影响', () => {
+  const engine = new CIDEEngine({ unifiedAPI: fakeAPI(['{}']) });
+  engine.setInteroceptionSources({
+    emotion: () => { throw new Error('情绪读源炸了'); },
+    relation: () => ({ stage: 'FRIEND' })
+  });
+
+  const snap = engine.readInteroception('s1', 'u1');
+  assert.equal(snap.emotion, null);
+  assert.equal(snap.relation.stage, 'FRIEND');
+});
+
+test('CIDEEngine.setInteroceptionSources：传非对象即撤销注入', () => {
+  const engine = new CIDEEngine({ unifiedAPI: fakeAPI(['{}']) });
+  engine.setInteroceptionSources({ emotion: () => ({ type: 'happy' }) });
+  assert.equal(engine.readInteroception('s1', 'u1').emotion.type, 'happy');
+
+  engine.setInteroceptionSources(null);
+  assert.equal(engine.readInteroception('s1', 'u1').emotion, null);
+});
+
