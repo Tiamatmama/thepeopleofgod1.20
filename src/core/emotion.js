@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
+const evolutionParams = require('./evolutionParams').instance;
 
 // 情绪状态层：把「她此刻什么心情」放在对话上下文之外，持久化保存，让心情能跨轮、跨重启延续。
 // 设计要点（对应「情感连续性」方案）：
@@ -32,8 +33,8 @@ const STORAGE_PATH = path.join(__dirname, '../../data/emotion_state.json');
 // 内部信号（回流环）：角色自身行为（如自主发言被冷落 / 被回应）反过来给情绪带来的涟漪。
 // 默认关，须显式开启（INTERNAL_SIGNAL_ENABLED=true）；单次强度有上限、同一来源有冷却，
 // 且只动快层、不回写慢层——内部信号只是这一轮的心情涟漪，不许把长期底色带跑。
-const INTERNAL_FILTER_GAIN = 0.08;      // 内部信号的一阶滤波步长：比外部事件（0.4）轻得多
-const INTERNAL_INTENSITY_CAP = 0.35;    // 单次内部信号强度上限
+// 「滤波步长 / 强度上限」两个参数已外置到进化参数层（evolutionParams），代码默认值仍是
+// 0.08 / 0.35，运行时先查 data/evolution/params.json 的覆盖值——于是参数过闸即可生效，无需改源码。
 const INTERNAL_COOLDOWN_MS = 60 * 1000; // 同一来源两次内部信号的最小间隔
 const INTERNAL_LAST_AT_CAP = 1000;      // 冷却账本条目上限：超过才清扫，平时零开销
 
@@ -309,7 +310,7 @@ class EmotionModule {
       return { applied: false, reason: 'cooldown' };
     }
     const raw = Number(signal.intensity);
-    const intensity = Math.min(INTERNAL_INTENSITY_CAP, Number.isFinite(raw) ? Math.max(0, raw) : 0);
+    const intensity = Math.min(evolutionParams.get('internalIntensityCap'), Number.isFinite(raw) ? Math.max(0, raw) : 0);
     if (!(intensity > 0)) {
       return { applied: false, reason: 'zero-intensity' };
     }
@@ -318,9 +319,10 @@ class EmotionModule {
     this.advanceState(state);
 
     const target = this.targetFromSignal([{ type, intensity }], state.baseline);
+    const gain = evolutionParams.get('internalFilterGain');
     EMOTIONS.forEach((emotion) => {
       if (target[emotion] === state.baseline[emotion]) return;
-      const next = state.fast[emotion] + INTERNAL_FILTER_GAIN * (target[emotion] - state.fast[emotion]);
+      const next = state.fast[emotion] + gain * (target[emotion] - state.fast[emotion]);
       const noise = (Math.random() * 2 - 1) * NOISE_SIGMA;
       state.fast[emotion] = clamp01(next + noise);
     });

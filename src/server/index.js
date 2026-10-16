@@ -164,6 +164,8 @@ const ResearchAgent = require('../core/researchAgent');
 const CodingTeam = require('../core/codingTeam');
 const CodingLoop = require('../core/codingLoop');
 const WorkerPool = require('../core/codingWorkers');
+const { EvolutionGate } = require('../core/evolutionGate');
+const evolutionParams = require('../core/evolutionParams').instance;
 const { createProgressTracker } = require('../core/progressTracker');
 const CameraModule = require('../core/camera');
 const ScreenModule = require('../core/screen');
@@ -212,6 +214,12 @@ const codingLoop = new CodingLoop({
 const codingWorkers = new WorkerPool({
     coding: toolRegistry.coding,
     codingLoop
+});
+// 沙箱进化闸：只有白名单模块 + 已钉基线才允许自动进化；参数档过闸自动生效，
+// 工具档过闸只落待审等人拍板。默认关（data/evolution/gate.json 的 enabled）。
+const evolutionGate = new EvolutionGate({
+    root: path.join(__dirname, '..', '..'),
+    params: evolutionParams
 });
 // 对话超出 200 条后，溢出的旧对话会被剪进独立归档空间；这里再把它们蒸馏成摘要写进长期记忆，
 // 随后触发一次语义巩固（情景 → 语义）、巩固期去重（方向一②，默认关）与自我模型提炼（反思落地），
@@ -934,6 +942,9 @@ require('./routes/research')(app, { requireHost, serverError, toolRegistry, rese
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
 require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, authModule });
+
+// 沙箱进化闸（参数外置层 + 进化闸门，管理端专属；已抽到 ./routes/evolution，依赖经 ctx 注入）
+require('./routes/evolution')(app, { requireAdmin, serverError, evolutionGate, evolutionParams });
 
 // 开发者日志 / 好感度规则 / 旁白 / 时间表 / 备份（已抽到 ./routes/ops，依赖经 ctx 注入）
 require('./routes/ops')(app, { requireAdmin, requireHost, serverError, galgameModule, systemNarrator, scheduleStore, backupManager });
