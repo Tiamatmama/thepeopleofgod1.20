@@ -40,7 +40,7 @@ test('generateSessionId：返回不重复的 UUID，且能通过 sessionId 格�
     assert.equal(sec.validateSessionId(a), true);
 });
 
-test('createDefaultAdmin：口令取自 DEFAULT_ADMIN_PASSWORD，未配置时回落旧默认值（D3c）', () => {
+test('createDefaultAdmin：口令取自 DEFAULT_ADMIN_PASSWORD，未配置时回落默认值 123456（D3c）', () => {
     const original = process.env.DEFAULT_ADMIN_PASSWORD;
     try {
         process.env.DEFAULT_ADMIN_PASSWORD = 'env-only-pass';
@@ -52,7 +52,7 @@ test('createDefaultAdmin：口令取自 DEFAULT_ADMIN_PASSWORD，未配置时回
         delete process.env.DEFAULT_ADMIN_PASSWORD;
         const noEnv = makeAuth();
         noEnv.createDefaultAdmin();
-        assert.equal(bcrypt.compareSync("People's Republic of China", noEnv.users['管理员'].password), true);
+        assert.equal(bcrypt.compareSync('123456', noEnv.users['管理员'].password), true);
     } finally {
         if (original === undefined) delete process.env.DEFAULT_ADMIN_PASSWORD;
         else process.env.DEFAULT_ADMIN_PASSWORD = original;

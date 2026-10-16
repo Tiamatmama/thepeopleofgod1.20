@@ -163,6 +163,7 @@ const { ToolRegistry } = require('../core/toolRegistry');
 const ResearchAgent = require('../core/researchAgent');
 const CodingTeam = require('../core/codingTeam');
 const CodingLoop = require('../core/codingLoop');
+const WorkerPool = require('../core/codingWorkers');
 const { createProgressTracker } = require('../core/progressTracker');
 const CameraModule = require('../core/camera');
 const ScreenModule = require('../core/screen');
@@ -205,6 +206,12 @@ const codingLoop = new CodingLoop({
     outputModule,
     toolRegistry,
     sessionManager
+});
+// 工人池（代理式车间）：按名额从任务板自动领「声明了目标」的任务，复用上面的编码闭环并发执行，
+// 跑完把结果回写任务板。默认不自动（auto=false），要显式开开关才会自动领单，避免静默烧 API。
+const codingWorkers = new WorkerPool({
+    coding: toolRegistry.coding,
+    codingLoop
 });
 // 对话超出 200 条后，溢出的旧对话会被剪进独立归档空间；这里再把它们蒸馏成摘要写进长期记忆，
 // 随后触发一次语义巩固（情景 → 语义）、巩固期去重（方向一②，默认关）与自我模型提炼（反思落地），
@@ -926,7 +933,7 @@ require('./routes/aiConfig')(app, { requireHost, serverError, inputModule, outpu
 require('./routes/research')(app, { requireHost, serverError, toolRegistry, researchAgent });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
-require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, authModule });
+require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, authModule });
 
 // 开发者日志 / 好感度规则 / 旁白 / 时间表 / 备份（已抽到 ./routes/ops，依赖经 ctx 注入）
 require('./routes/ops')(app, { requireAdmin, requireHost, serverError, galgameModule, systemNarrator, scheduleStore, backupManager });

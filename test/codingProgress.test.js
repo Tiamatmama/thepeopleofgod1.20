@@ -10,6 +10,10 @@ const CodingCenter = require('../src/core/coding');
 const CodingTeam = require('../src/core/codingTeam');
 const CodingBoard = require('../public/coding-board');
 
+// 哲学协议 L0 观测默认开启（shadow），会给 discuss 追加「每条发言一次标注调用」。
+// 本文件专注 discuss 主链相位/调用数，显式关掉观测，保证断言只针对讨论链本身。
+process.env.CODING_PHILOSOPHY_LIFECYCLE = 'off';
+
 // 深化十：discuss/review 步进可见性。覆盖域层 onProgress 相位序列 / 回调违约不拖垮主链 /
 // 缺省行为不变 / 故障注入仍跑完；服务端两条 status 路由门禁；前端纯函数与禁 innerHTML。
 

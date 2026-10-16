@@ -156,6 +156,24 @@ function registerAuthRoutes(app, ctx) {
             serverError(res, error);
         }
     });
+
+    // 重置/找回密码：忘记密码时的兜底。不做会话与旧密码校验，
+    // 安全性完全靠「只认跑服务这台机器」（isHostRequest）——本机主人才能重置。
+    app.post('/api/auth/reset-password', async (req, res) => {
+        try {
+            if (!isHostRequest(req)) {
+                return res.status(403).json({ success: false, message: '重置密码仅限服务所在机器操作' });
+            }
+
+            const username = (req.body.username || '管理员').trim();
+            const newPassword = (req.body.newPassword || '123456').trim();
+
+            const result = await authModule.resetPassword(username, newPassword);
+            res.json(result);
+        } catch (error) {
+            serverError(res, error);
+        }
+    });
 }
 
 module.exports = registerAuthRoutes;

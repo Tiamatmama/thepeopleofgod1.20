@@ -3,6 +3,8 @@ const { UnifiedAPI } = require('./api');
 const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer } = require('./toolRegistry');
 const ScheduleStore = require('./schedule');
+// 内部思考块剥离器与主对话链（output.parseAffectionChange）共用同一份，两条正文化链口径一致
+const { stripInternalBlocks } = require('./output');
 
 // 自主发言频率分档（按“距上次用户消息”的时长动态调节，每个会话独立计时）
 // 这里只是兜底的“每小时最多几句话”硬上限；真正决定「这会儿到底该不该开口」的是
@@ -1086,6 +1088,9 @@ ${lines}`;
     }
 
     let dialogue = verdictBlock ? text.replace(verdictBlock, ' ') : text;
+    // 先剥内部思考块：这条链原先没有任何标签剥离，模型漏出的 <commentary>…</commentary>
+    // 会原样进正文、再被 recordContext 回灌成历史，越滚越脏
+    dialogue = stripInternalBlocks(dialogue);
     dialogue = dialogue
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/\{[\s\S]*\}/g, ' ')

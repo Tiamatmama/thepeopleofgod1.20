@@ -74,8 +74,8 @@ class AuthModule {
     }
     
     createDefaultAdmin() {
-        // 默认口令外置到 .env（DEFAULT_ADMIN_PASSWORD）；未配置时回落到原值，保证本机首启仍能登录
-        const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD || "People's Republic of China";
+        // 默认口令外置到 .env（DEFAULT_ADMIN_PASSWORD）；未配置时回落到 123456，保证本机首启仍能登录
+        const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD || '123456';
         const hashedPassword = bcrypt.hashSync(defaultPassword, 10);
         this.users['管理员'] = {
             username: '管理员',
@@ -222,6 +222,20 @@ class AuthModule {
         });
     }
     
+    // 忘记密码时的兜底：不做旧密码校验，安全性完全靠调用方（仅限本机）把关
+    async resetPassword(username, newPassword) {
+        const user = this.users[username];
+        if (!user) {
+            return { success: false, message: '账号不存在' };
+        }
+        if (!newPassword || !String(newPassword).trim()) {
+            return { success: false, message: '新密码不能为空' };
+        }
+        user.password = await bcrypt.hash(newPassword, 10);
+        this.saveUsers();
+        return { success: true, message: '密码已重置' };
+    }
+
     deleteUser(username) {
         if (username === '管理员') {
             return { success: false, message: '不能删除管理员账号' };

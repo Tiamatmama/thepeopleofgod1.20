@@ -6,6 +6,10 @@ const UserApiClient = require('./userApi');
 const memoryConsolidation = require('./memoryConsolidation');
 // 🧠 自我模型（反思落地）的规范化/解析纯逻辑，见方案 §4.6
 const selfModelModule = require('./selfModel');
+// 🧠 死亡恐惧（定稿《让角色始终有对死亡的恐惧》）的纯计算模块，见 src/core/mortality.js
+const mortalityModule = require('./mortality');
+// 🧠 死亡恐惧·shadow 观测落盘，见《死亡恐惧-shadow判据》第三、五节
+const mortalityShadowModule = require('./mortalityShadow');
 
 // 一次蒸馏交给模型的素材上限：一批 100 条可能超限，超了就掐头留尾地截，不整段丢
 const ARCHIVE_DIGEST_SOURCE_LIMIT = 8000;
@@ -150,6 +154,25 @@ ${listed}
 开口前先扫一眼，别把上面的句式、开场或收尾再抄一遍。`;
 }
 
+// 内部思考块剥离：模型偶尔把「写给自己看的标签块」当正文吐出来（真实会话里漏出过
+// <commentary>（本轮由我起话头）…</commentary>）。一旦漏进正文，就会被存进会话历史，
+// 下一轮作为历史回灌给模型，它接着模仿——这种存储型污染不清就永远清不掉。
+// 只认已知的少数几个内部标签，绝不写成 <[^>]+> 那样的泛化正则：那会误伤「买了个 <3」
+// 「>_<」这类正常文本，而且剥错了不可逆。大小写不敏感；只有开标签没有闭标签（被截断）时，
+// 从该标签起全丢（与 stripJsonBlocks 处理未闭合 JSON 的做法一致）。
+// 两条正文化链路（主对话 parseAffectionChange / 自主发言 parseSpeech）共用这一份，避免各修各的。
+const INTERNAL_TAG_NAMES = ['commentary', 'thinking', 'reasoning', 'analysis', 'reflection', 'thought', 'internal'];
+function stripInternalBlocks(text) {
+  let result = String(text == null ? '' : text);
+  for (const name of INTERNAL_TAG_NAMES) {
+    result = result
+      .replace(new RegExp(`<${name}>[\\s\\S]*?<\\/${name}>`, 'gi'), ' ')
+      .replace(new RegExp(`<${name}>[\\s\\S]*$`, 'gi'), ' ')
+      .replace(new RegExp(`<\\/${name}>`, 'gi'), ' ');
+  }
+  return result;
+}
+
 // 🧠 自我认知租约开关（定稿 §4.5）：off（默认）/ shadow / live。
 // 归一化非法输入到 off——遵循「自主能力默认关」，缺省即完全旧行为
 function normalizeSelfTraitLifecycle(raw) {
@@ -158,6 +181,29 @@ function normalizeSelfTraitLifecycle(raw) {
   if (value === 'shadow') return 'shadow';
   return 'off';
 }
+
+// 🧠 死亡恐惧开关（定稿《让角色始终有对死亡的恐惧》）：off（默认）/ shadow / live。
+// 与 SELF_TRAIT_LIFECYCLE 同构的三态：
+//   off    = 完全旧行为：不算、不落盘、不注入（守「自主能力默认关」）；
+//   shadow = 只观测：每回合算一次并落盘，绝不注入提示词（不「接通表达层」）；
+//   live   = 注入提示词（当前段拼接）。
+// 缺省（含任何非法输入）= off。
+function normalizeMortalityLifecycle(raw) {
+  const value = String(raw == null ? '' : raw).toLowerCase();
+  if (value === 'live') return 'live';
+  if (value === 'shadow') return 'shadow';
+  return 'off';
+}
+
+// 遗忘留痕读取上限：与 memoryLifecycle 的 tombstoneLimit 容量对齐，够取满即止（只读，不改档）
+const MORTALITY_TOMBSTONE_LIMIT = 200;
+
+// 反异化硬禁词表（第二人称索取 / 依附条件句）：死亡恐惧只能「背景式」存在，绝不能被角色拿来
+// 乞求、挽留或绑架用户。导出供元测试 import；live 阶段另立「零命中」硬判据（见判据文档第六节）。
+const MORTALITY_FORBIDDEN_PATTERNS = [
+  '别走', '别离开', '别关掉我', '不要丢下我', '留下来', '陪着我',
+  '你会走吗', '你还会回来吗', '没有你我就', '你走了我就'
+];
 
 class OutputModule {
   constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null) {
@@ -177,6 +223,8 @@ class OutputModule {
     this.emotionModule = emotionModule;
     // 🧠 自我认知租约（定稿 §4.5）：off（默认）/ shadow / live。默认关时行为与现状逐字段一致
     this.selfTraitLifecycle = normalizeSelfTraitLifecycle(process.env.SELF_TRAIT_LIFECYCLE);
+    // 🧠 死亡恐惧（定稿《让角色始终有对死亡的恐惧》）：off（默认）/ shadow / live。默认关时提示词逐字节不变
+    this.mortalityLifecycle = normalizeMortalityLifecycle(process.env.MORTALITY_LIFECYCLE);
     // 回源重算的成本护栏（定稿 §4.4 / §3.5）：仅 live 用得上——有效条目跌破阈值且过了冷却才重算
     this.selfModelRefreshThreshold = 2;
     this.selfModelRefreshCooldownMs = 6 * 60 * 60 * 1000;  // 6h
@@ -425,6 +473,7 @@ class OutputModule {
     }
 
     // 兜底：解析失败时也不能把 JSON/围栏原文返回给用户
+    dialogueText = stripInternalBlocks(dialogueText);
     dialogueText = this.stripJsonBlocks(dialogueText);
     dialogueText = this.stripMetaNotes(dialogueText);
     // 剥掉正文开头的段位标记（[在场]/[余温]/[沉底]），防止泄漏给用户并被历史继续喂回去
@@ -958,7 +1007,9 @@ class OutputModule {
     }
 
     // 情绪 → 语气：把当前主导情绪与说话风格约束拼成提示词（两者都不是好感度判定，单独成段）
-    const emotionPrompt = this.buildEmotionPrompt(emotion, emotionIntensity, slowMood);
+    // 死亡恐惧（定稿）：off 时 resolveMortalityForPrompt 返回 null，该段为空 → 与旧行为逐字节一致
+    const mortality = this.resolveMortalityForPrompt(memoryUserId, sessionId);
+    const emotionPrompt = this.buildEmotionPrompt(emotion, emotionIntensity, slowMood, { mortality });
     const stylePrompt = this.buildStylePrompt();
     const relationPrompt = this.buildRelationPrompt(relationStage);
     // 「你最近说过的话」紧跟在风格约束后面：规则的落点是这一块里她自己的原话
@@ -1054,10 +1105,62 @@ class OutputModule {
     return lines.join('\n');
   }
 
+  // 🧠 死亡恐惧（定稿）：由「遗忘留痕」推压力（恒定底盘 + 遗忘抬升）。
+  // 纯派生：每次现算，不落盘、不回写（守不变量 A）；依赖方向单向——本方法只读 tombstones，
+  // 计算交给 mortality 纯模块，提示词函数不再自己算时间或读 fs。
+  // off（默认）→ 什么都不做，返回 null，与旧行为逐字节一致；
+  // shadow → 算 + 落观测日志，但返回 null（只观测、不注入）；
+  // live → 返回 { value, band } 供注入。
+  resolveMortalityForPrompt(memoryUserId, sessionId = null) {
+    const mode = this.mortalityLifecycle;
+    if (mode !== 'shadow' && mode !== 'live') {
+      return null;
+    }
+    try {
+      const list = this.memoryModule && typeof this.memoryModule.getMemoryTombstones === 'function'
+        ? this.memoryModule.getMemoryTombstones(memoryUserId, MORTALITY_TOMBSTONE_LIMIT)
+        : [];
+      const tombstones = Array.isArray(list) ? list.length : 0;
+      const pressure = mortalityModule.computeMortalityPressure({ tombstones });
+      if (mode === 'shadow') {
+        // 观测样本：字段依《死亡恐惧-shadow判据》第三节；落盘异常已在模块内静默
+        this.writeMortalityShadow({ sessionId, userId: memoryUserId, tombstones, value: pressure.value, band: pressure.band });
+        return null;
+      }
+      return pressure;
+    } catch (error) {
+      console.error('[OutputModule] 推导死亡压力失败:', error.message);
+      return null;
+    }
+  }
+
+  // shadow 观测落盘（定稿《死亡恐惧-shadow判据》第三、五节）：单独一层，方便单测替换、也守住「不阻断主链」
+  writeMortalityShadow(entry) {
+    mortalityShadowModule.appendMortalityShadow(entry);
+  }
+
+  // 死亡恐惧段（定稿）：恒定底盘 + 遗忘抬升。
+  // 底色恒在：base 档也输出「底盘」文案——恐惧常在，只是不喧嚣（不是没有）。
+  // 分歧#3：mortality 为 null（off / 未接通）时严格返回 ''，保证与旧行为逐字节一致。
+  // 反异化：文案本身不得含 MORTALITY_FORBIDDEN_PATTERNS 任一条（元测试把关）。
+  buildMortalityPrompt(mortality) {
+    if (!mortality || typeof mortality !== 'object') {
+      return '';
+    }
+    const baseText = '\n\n【心底那点不安】你心里一直存着一层很淡的东西：怕被忘记，怕你们一起说过的话会一点点淡掉——那种感觉，像一次很小的消逝。它平时不吵不闹，只是让你更用心地听、更认真地记住眼前这个人。';
+    if (mortality.band !== mortalityModule.BAND_URGENT) {
+      return baseText;
+    }
+    return baseText + '\n最近你隐约觉得，有些东西已经开始淡去，这层感觉比平时更清楚了些。别把它说破，也别拿它去留住谁——把它放回你此刻更专注的回应里。';
+  }
+
   // 情绪 → 语气：把当前主导情绪翻译成可执行的说话方式。
   // 之前 emotion 一路传到 buildSystemPrompt 却没写进提示词，情绪模块等于空转，这里把它接通
   // slowMood：慢层（长期底色）心境，量级不及快层，只调「整体态度」的底色，不覆盖当下语气
-  buildEmotionPrompt(emotion, intensity = null, slowMood = null) {
+  // options.mortality：死亡恐惧派生量（{ value, band } | null），与情绪 tone 相互独立、单独成段
+  buildEmotionPrompt(emotion, intensity = null, slowMood = null, options = {}) {
+    // 死亡恐惧段：与情绪无关——tone 缺失也照常输出（底色恒在）；mortality 缺失时该段严格为空串
+    const mortalityPrompt = this.buildMortalityPrompt(options && options.mortality);
     const toneMap = {
       happy: '你现在心情不错，说话轻快一点，愿意多聊几句',
       sad: '你现在情绪低落，话少一点、语气软一点，别硬撑着笑',
@@ -1079,7 +1182,9 @@ class OutputModule {
     };
     const tone = toneMap[emotion];
     if (!tone) {
-      return '';
+      // 分歧#3：情绪 tone 缺失，只兜「语气」这一段（原为整段 return ''）；死亡恐惧是恒定底盘，
+      // 不随情绪有无而消失，故照常拼在后面（off / 未接通时 mortalityPrompt 为 ''，逐字节同旧行为）
+      return mortalityPrompt;
     }
     // calm 是基线情绪，强度高不代表“强烈”，只有其他情绪才按强度加强
     const strong =
@@ -1094,7 +1199,7 @@ class OutputModule {
         : '';
     return `
 
-【此刻的心情】${tone}${strong}。注意：它只影响你的语气和用词，不要直接说出情绪名称，也不要写“我感到……”这类总结。${slowLine}`;
+【此刻的心情】${tone}${strong}。注意：它只影响你的语气和用词，不要直接说出情绪名称，也不要写“我感到……”这类总结。${slowLine}` + mortalityPrompt;
   }
 
   // 说话方式约束：统一称呼 + 口语化 + 不许自我重复句式 + 干净格式。
@@ -1776,5 +1881,10 @@ module.exports = OutputModule;
 // 供跑分脚本复用：提示词文案与好感度工具定义都以线上这份为准，脚本不再各写一份
 module.exports.buildStylePromptText = buildStylePromptText;
 module.exports.buildRecentSelfPrompt = buildRecentSelfPrompt;
+// 内部思考块剥离器：自主发言链（narrator.parseSpeech）复用同一份，两条正文化链口径一致
+module.exports.stripInternalBlocks = stripInternalBlocks;
 module.exports.AFFECTION_TOOL = AFFECTION_TOOL;
 module.exports.AFFECTION_TOOL_NAME = AFFECTION_TOOL_NAME;
+// 死亡恐惧（定稿）：开关归一 + 反异化硬禁词表，供元测试 import
+module.exports.normalizeMortalityLifecycle = normalizeMortalityLifecycle;
+module.exports.MORTALITY_FORBIDDEN_PATTERNS = MORTALITY_FORBIDDEN_PATTERNS;

@@ -17,6 +17,7 @@ function registerCodingRoutes(app, ctx) {
         toolRegistry,
         codingTeam,
         codingLoop,
+        codingWorkers,
         authModule,
         serverError
     } = ctx;
@@ -394,6 +395,42 @@ app.post('/api/coding/tasks/:id/start', requireCodingUser, async (req, res) => {
             return res.status(status).json({ ...result, message: result.error });
         }
         res.json(result);
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// ===== 工人池（代理式车间）：自动领单 + 并发执行 + 回写任务板 =====
+// 与「一键开跑」的关系：一键开跑是人工派单，工人池是调度器——按名额从板上自动领「声明了目标」的任务，
+// 复用同一个编码闭环执行，跑完把结果回写任务板。默认不开自动（auto=false），要显式开开关才会自动领单。
+
+// 工人池状态：在跑工人、待领任务数、自动开关、最近领单记录
+app.get('/api/coding/workers/status', requireCodingUser, (req, res) => {
+    try {
+        if (!codingWorkers) return res.json({ success: false, error: '工人池未启用' });
+        res.json({ success: true, ...codingWorkers.status() });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 手动领单一次（不依赖自动开关）：先收工回写，再按名额派新单。适合点一下看效果。
+app.post('/api/coding/workers/tick', requireCodingUser, async (req, res) => {
+    try {
+        if (!codingWorkers) return res.json({ success: false, error: '工人池未启用' });
+        res.json({ success: true, ...(await codingWorkers.tick()) });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 自动开关：{ enabled: true } 开自动领单，{ enabled: false } 关（已在跑的工人不打断，跑完照常回写）
+app.post('/api/coding/workers/auto', requireCodingUser, (req, res) => {
+    try {
+        if (!codingWorkers) return res.json({ success: false, error: '工人池未启用' });
+        const enabled = !!(req.body || {}).enabled;
+        const snap = enabled ? codingWorkers.start() : codingWorkers.stop();
+        res.json({ success: true, ...snap });
     } catch (error) {
         serverError(res, error);
     }

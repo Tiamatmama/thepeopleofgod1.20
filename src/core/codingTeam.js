@@ -1,6 +1,8 @@
 const path = require('path');
 const crypto = require('crypto');
 const { sanitizeForPrompt, boundText } = require('./toolRegistry');
+const codingPhilosophy = require('./codingPhilosophy');
+const { appendPhilosophySample } = require('./codingPhilosophyShadow');
 
 // 编程团队（多人格方案讨论 + 各自抓点监控）😀
 // 主控是「她」（沿用角色的名字与语气），下挂一组「专业知识人格」：每个都带一份固定抓点清单，
@@ -187,6 +189,9 @@ class CodingTeam {
     this._skillCache = {};
     this.patrolTimer = null;
     this.patrolCursor = 0; // 已巡检到的最新运行时间戳，避免重复报警
+    // 哲学协议三态（定稿 §6）：off|shadow|live，缺省/非法一律 shadow（本协议特例，非 off）。
+    // 当前只实现 L0 观测：shadow/live 都只观测落盘、不改 discuss 行为；off 则完全不动。
+    this.philosophyLifecycle = codingPhilosophy.normalizeCodingPhilosophyLifecycle(process.env.CODING_PHILOSOPHY_LIFECYCLE);
   }
 
   listPersonas() {
@@ -464,7 +469,44 @@ class CodingTeam {
       createdAt: new Date(now).toISOString()
     };
     this.coding.saveDiscussion(id, payload);
+
+    // 哲学协议 L0 观测（定稿 §3 / §6）：默认 shadow 只观测落盘，不改 payload 与相位。
+    // 放在 saveDiscussion 之后、return 之前——先保证讨论本身落库，再做观测。
+    if (this.philosophyLifecycle !== 'off') {
+      await this.observePhilosophySamples({ taskId: id, topic: title, transcript, sessionId });
+    }
+
     return payload;
+  }
+
+  // L0 观测（定稿 §3）：把本场讨论的每条发言打成一条样本落盘（一行 = 一条发言）。
+  // 纪律：纯观测——不改 transcript / votes / payload；单条失败只跳过，绝不打断主链。
+  // domainRaw 走「独立标注小调用」（拍板）：每条发言一次轻量 LLM 调用 → {domain, stance, hasEvidence}。
+  async observePhilosophySamples({ taskId, topic, transcript, sessionId = '' } = {}) {
+    const rows = Array.isArray(transcript) ? transcript : [];
+    for (const t of rows) {
+      const text = String((t && t.text) || '').trim();
+      if (!text) continue;
+      let label;
+      try {
+        label = codingPhilosophy.parseLabeling(await this.call(codingPhilosophy.buildLabelingMessages(text), 0.1));
+      } catch {
+        label = null; // 标注失败只丢这一条，不影响其余样本与 discuss 主链
+      }
+      if (!label) continue;
+      appendPhilosophySample({
+        taskId: String(taskId || ''),
+        topic: String(topic || ''),
+        round: Number.isFinite(t.round) ? t.round : null,
+        personaId: String((t && t.personaId) || ''),
+        kind: String((t && t.kind) || ''),
+        sessionId: String(sessionId || ''),
+        domainRaw: label.domain,
+        stance: label.stance,
+        hasEvidence: label.hasEvidence,
+        fingerprints: codingPhilosophy.extractFingerprints(text)
+      });
+    }
   }
 
   // 发散（方向三）：灵感小组各出 N 个点子（狂想）→ product+architect 收敛 Top-N。

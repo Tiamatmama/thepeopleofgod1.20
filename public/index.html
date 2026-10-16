@@ -457,6 +457,37 @@
             margin-bottom: 0.25rem;
         }
 
+        .character-bg-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            margin-bottom: 0.25rem;
+        }
+
+        .character-bg-toggle {
+            background: transparent;
+            border: 1px solid #667eea;
+            color: #a3b3f5;
+            border-radius: 4px;
+            padding: 0 0.5rem;
+            font-size: 0.75rem;
+            line-height: 1.6;
+            cursor: pointer;
+        }
+
+        .character-background {
+            white-space: pre-wrap;
+            color: #cbd5e0;
+        }
+
+        .character-background.collapsed {
+            max-height: 4.5rem;
+            overflow: hidden;
+            -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+            mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+        }
+
         .memory-item {
             background: rgba(255, 255, 255, 0.05);
             border-radius: 6px;
@@ -608,6 +639,7 @@
             <button class="nav-tab" onclick="showTab('user-chat')" id="user-chat-tab" style="display: none;">用户对话</button>
             <button class="nav-tab" onclick="showTab('semantic')" id="semantic-tab">语义分析</button>
             <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
+            <button class="nav-tab" onclick="showTab('settings')" id="settings-tab-btn">⚙️ 设置</button>
             <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">🔬 研究平台</button>
             <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">💻 编程沙箱</button>
         </div>
@@ -980,6 +1012,13 @@
             </div>
         </div>
 
+            </div>
+        </div>
+    </div>
+
+    <!-- 设置：把「自定义API / 全局服务 / QQ 对接 / 账号安全」集中到一个独立入口，免得埋在伪开发者面板里翻半天 -->
+    <div id="settings-tab" class="main-content hidden">
+        <div style="display: flex; flex-direction: column; gap: 1.5rem;">
         <div class="panel">
             <div class="panel-title">自定义API配置</div>
             <div id="custom-api-config" style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
@@ -1130,7 +1169,7 @@
             <div id="global-config-result" style="margin-top: 1rem; padding: 0.75rem; border-radius: 8px; display: none;"></div>
         </div>
 
-        <div class="panel">
+        <div class="panel" id="qq-settings-panel">
             <div class="panel-title">QQ 只读对接（OneBot v11）</div>
             <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
                 本系统通过 OneBot v11 协议对接 QQ 协议端，支持 <b>NapCat</b> 与 <b>SnowLuma</b>。
@@ -1192,7 +1231,51 @@
             </div>
         </div>
 
+        <div class="panel" id="account-security-panel">
+            <div class="panel-title">账号安全</div>
+            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
+                当前登录账号：<span id="security-username" style="color: #667eea;">--</span>
             </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1rem;">
+                <div class="form-group">
+                    <label class="form-label">旧密码</label>
+                    <input type="password" class="form-input" id="pwd-old" autocomplete="current-password">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">新密码</label>
+                    <input type="password" class="form-input" id="pwd-new" autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">确认新密码</label>
+                    <input type="password" class="form-input" id="pwd-confirm" autocomplete="new-password">
+                </div>
+            </div>
+            <div class="btn-group" style="margin-top: 1rem; align-items: center;">
+                <button class="btn btn-primary" onclick="submitChangePassword()">修改密码</button>
+                <span id="pwd-change-hint" style="font-size: 0.85rem;"></span>
+            </div>
+
+            <hr style="border: none; border-top: 1px solid rgba(255,255,255,0.1); margin: 1.5rem 0;">
+
+            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
+                忘记密码也能救：重置<b>不需要</b>旧密码，但<b>只认跑服务这台机器</b>。新密码留空就恢复成默认 <b>123456</b>。
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                <div class="form-group">
+                    <label class="form-label">要重置的账号</label>
+                    <input type="text" class="form-input" id="pwd-reset-username" placeholder="管理员">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">重置成（留空 = 123456）</label>
+                    <input type="text" class="form-input" id="pwd-reset-new" placeholder="123456">
+                </div>
+            </div>
+            <div class="btn-group" style="margin-top: 1rem; align-items: center;">
+                <button class="btn btn-danger" onclick="submitResetPassword()">重置密码</button>
+                <span id="pwd-reset-hint" style="font-size: 0.85rem;"></span>
+            </div>
+        </div>
+
         </div>
     </div>
 
@@ -1407,6 +1490,7 @@
             document.getElementById('user-chat-tab-content').classList.toggle('hidden', tab !== 'user-chat');
             document.getElementById('semantic-tab-content').classList.toggle('hidden', tab !== 'semantic');
             document.getElementById('canvas-tab-content').classList.toggle('hidden', tab !== 'canvas');
+            document.getElementById('settings-tab').classList.toggle('hidden', tab !== 'settings');
             
             if (tab === 'pseudo-dev') {
                 loadRecentMemories();
@@ -1424,6 +1508,12 @@
             } else if (tab === 'canvas') {
                 initCanvas();
                 loadCanvasList();
+            } else if (tab === 'settings') {
+                loadCustomApiConfig();
+                loadGlobalConfig();
+                const secUser = document.getElementById('security-username');
+                if (secUser) secUser.textContent = localStorage.getItem('username') || '--';
+                if (currentUserRole === 'admin') loadOneBotConfig();
             } else if (tab === 'developer') {
                 loadSchedule();
                 loadBackups();
@@ -3919,6 +4009,8 @@
                 return;
             }
             
+            const background = character.background || '';
+            const collapsible = background.length > 80;
             document.getElementById('current-character').innerHTML = `
                 <div class="character-card">
                     <div class="character-name">${character.name}</div>
@@ -3927,9 +4019,22 @@
                     <div class="character-info">目标关系: ${
                         { STRANGER: '陌生人', ACQUAINTANCE: '熟人', FRIEND: '朋友', CLOSE_FRIEND: '好友', LOVER: '恋人' }[character.targetRelationship]
                     }</div>
-                    <div class="character-info" style="margin-top: 0.5rem;">背景: ${character.background}</div>
+                    <div class="character-info" style="margin-top: 0.5rem;">
+                        <div class="character-bg-head">
+                            <span>背景</span>
+                            ${collapsible ? '<button type="button" class="character-bg-toggle" onclick="toggleCharacterBackground(this)">展开</button>' : ''}
+                        </div>
+                        <div class="character-background${collapsible ? ' collapsed' : ''}">${background}</div>
+                    </div>
                 </div>
             `;
+        }
+
+        function toggleCharacterBackground(btn) {
+            const box = btn.closest('.character-info').querySelector('.character-background');
+            if (!box) return;
+            const collapsed = box.classList.toggle('collapsed');
+            btn.textContent = collapsed ? '展开' : '收起';
         }
 
         // 记忆面板都要按「当前这个用户」查：不带 userId 时服务端只会读 default 档，面板会显示成空
@@ -4811,6 +4916,70 @@
             window.location.href = '/login.html';
         }
 
+        async function submitChangePassword() {
+            const oldPassword = document.getElementById('pwd-old').value;
+            const newPassword = document.getElementById('pwd-new').value;
+            const confirmPwd = document.getElementById('pwd-confirm').value;
+            const hint = document.getElementById('pwd-change-hint');
+
+            if (!oldPassword || !newPassword) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '旧密码和新密码都要填';
+                return;
+            }
+            if (newPassword !== confirmPwd) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '两次输入的新密码不一致';
+                return;
+            }
+
+            hint.style.color = '#a0aec0';
+            hint.textContent = '提交中...';
+            try {
+                const response = await secureFetch('/api/auth/change-password', {
+                    method: 'POST',
+                    body: JSON.stringify({ sessionId: currentSessionId, oldPassword, newPassword })
+                });
+                const result = await response.json();
+                hint.style.color = result.success ? '#68d391' : '#fc8181';
+                hint.textContent = result.message || (result.success ? '密码修改成功' : '修改失败');
+                if (result.success) {
+                    document.getElementById('pwd-old').value = '';
+                    document.getElementById('pwd-new').value = '';
+                    document.getElementById('pwd-confirm').value = '';
+                }
+            } catch (error) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '修改失败：' + error.message;
+            }
+        }
+
+        async function submitResetPassword() {
+            const username = (document.getElementById('pwd-reset-username').value || '管理员').trim();
+            const newPassword = document.getElementById('pwd-reset-new').value.trim();
+            const hint = document.getElementById('pwd-reset-hint');
+
+            if (!window.confirm(`确定把账号「${username}」的密码重置为「${newPassword || '123456'}」吗？`)) return;
+
+            hint.style.color = '#a0aec0';
+            hint.textContent = '提交中...';
+            try {
+                const response = await secureFetch('/api/auth/reset-password', {
+                    method: 'POST',
+                    body: JSON.stringify({ username, newPassword })
+                });
+                const result = await response.json();
+                hint.style.color = result.success ? '#68d391' : '#fc8181';
+                hint.textContent = result.message || (result.success ? '密码已重置' : '重置失败');
+                if (result.success) {
+                    document.getElementById('pwd-reset-new').value = '';
+                }
+            } catch (error) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '重置失败：' + error.message;
+            }
+        }
+
         function updateNavigationForRole() {
             const navTabs = document.getElementById('nav-tabs');
             const developerTab = document.querySelector('.nav-tab[onclick="showTab(\'developer\')"]');
@@ -4818,6 +4987,8 @@
             const userChatTab = document.getElementById('user-chat-tab');
             const semanticTab = document.getElementById('semantic-tab');
             const canvasTab = document.getElementById('canvas-tab');
+            const settingsTabBtn = document.getElementById('settings-tab-btn');
+            const qqSettingsPanel = document.getElementById('qq-settings-panel');
 
             if (currentUserRole === 'admin') {
                 developerTab.style.display = 'block';
@@ -4825,12 +4996,17 @@
                 userChatTab.style.display = 'block';
                 semanticTab.style.display = 'block';
                 canvasTab.style.display = 'block';
+                if (settingsTabBtn) settingsTabBtn.style.display = 'block';
+                if (qqSettingsPanel) qqSettingsPanel.style.display = '';
             } else if (currentUserRole === 'normal') {
                 developerTab.style.display = 'none';
                 pseudoDevTab.style.display = 'block';
                 userChatTab.style.display = 'block';
                 semanticTab.style.display = 'block';
                 canvasTab.style.display = 'block';
+                if (settingsTabBtn) settingsTabBtn.style.display = 'block';
+                // QQ 对接是管理员专属，普通用户看不到这块
+                if (qqSettingsPanel) qqSettingsPanel.style.display = 'none';
                 showTab('pseudo-dev');
             }
         }

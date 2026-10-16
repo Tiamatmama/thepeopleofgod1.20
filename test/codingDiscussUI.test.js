@@ -10,6 +10,10 @@ const CodingCenter = require('../src/core/coding');
 const CodingTeam = require('../src/core/codingTeam');
 const CodingBoard = require('../public/coding-board');
 
+// 哲学协议 L0 观测默认开启（shadow），会给 discuss 追加「每条发言一次标注调用」。
+// 本文件专注 discuss 的 fence/脱敏与调用数，显式关掉观测，保持断言只针对讨论链。
+process.env.CODING_PHILOSOPHY_LIFECYCLE = 'off';
+
 // 深化六：M1 讨论进编码页 + E32 加固（discuss 的 context/topic 未脱敏）。
 // 覆盖定稿 §3.4：E32 栅栏+脱敏+入口只 fence 一次全覆盖、discussView 纯函数、立项契约。
 

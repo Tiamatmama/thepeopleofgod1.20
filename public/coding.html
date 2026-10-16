@@ -1232,13 +1232,17 @@ async function renderTaskBoard(loopStatus) {
   const pane = document.getElementById('board-tasks');
   if (!pane) return;
   try {
-    const [tasksRes, status] = await Promise.all([
+    const [tasksRes, status, wsRes] = await Promise.all([
       api('/api/coding/tasks'),
-      loopStatus ? Promise.resolve(loopStatus) : api('/api/coding/loop/status')
+      loopStatus ? Promise.resolve(loopStatus) : api('/api/coding/loop/status'),
+      api('/api/coding/workers/status').catch(() => null)
     ]);
     const tasks = (tasksRes && tasksRes.tasks) || [];
     const ls = status || {};
+    const ws = (wsRes && wsRes.success !== false) ? wsRes : null;
     pane.textContent = '';
+    const bar = buildWorkerBar(ws);
+    if (bar) pane.appendChild(bar);
     if (!tasks.length) {
       pane.appendChild(boardEl('div', '任务板还是空的。去点子板发散几条，或把候选加入验证。', 'empty'));
     } else {
@@ -1250,10 +1254,65 @@ async function renderTaskBoard(loopStatus) {
         items.forEach(t => pane.appendChild(buildTaskRow(t, ls)));
       });
     }
-    if (ls.busy) startBoardPoll(); else stopBoardPoll();
+    // 有位工人在跑、或池开了自动，就轮询（自动领单会持续改状态）
+    if (ls.busy || (ws && (ws.auto || ws.running > 0))) startBoardPoll(); else stopBoardPoll();
   } catch (e) {
     pane.textContent = '';
     pane.appendChild(boardEl('div', '加载任务失败：' + e.message, 'empty'));
+  }
+}
+
+// 工人池条：自动开关 + 手动领单一次 + 在跑/待领计数（调度器视角，与任务卡片互补）
+function buildWorkerBar(ws) {
+  if (!ws) return null;
+  const bar = boardEl('div', null, 'review-row');
+  const auto = !!ws.auto;
+  bar.appendChild(boardEl('span',
+    (auto ? '🛠 工人池：自动领单中' : '🛠 工人池：手动')
+    + ' · 在跑 ' + (ws.running || 0) + '/' + (ws.concurrency || 0)
+    + ' · 待领 ' + (ws.pending || 0)
+    + '（只自动领「声明了目标」的任务）', 'hint'));
+
+  const tickBtn = boardEl('button', '⏱ 领单一次');
+  tickBtn.type = 'button';
+  tickBtn.onclick = () => tickWorkers(tickBtn);
+  bar.appendChild(tickBtn);
+
+  const autoBtn = boardEl('button', auto ? '⏸ 关自动' : '▶ 开自动', auto ? '' : 'primary');
+  autoBtn.type = 'button';
+  autoBtn.onclick = () => toggleWorkers(!auto, autoBtn);
+  bar.appendChild(autoBtn);
+  return bar;
+}
+
+async function tickWorkers(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '领单中…'; }
+  try {
+    const out = await post('/api/coding/workers/tick', {});
+    const n = (out && out.dispatched && out.dispatched.length) || 0;
+    toast(n ? ('已派单 ' + n + ' 条') : '这一轮没有可领的任务');
+    renderTaskBoard();
+    startBoardPoll();
+  } catch (e) {
+    toast('领单失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '⏱ 领单一次'; }
+  }
+}
+
+async function toggleWorkers(enabled, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '切换中…'; }
+  try {
+    const out = await post('/api/coding/workers/auto', { enabled });
+    toast(enabled
+      ? ('工人池已开自动（并发 ' + (out.concurrency || 0) + '）')
+      : '工人池已关自动（在跑的不打断）');
+    renderTaskBoard();
+    if (enabled) startBoardPoll();
+  } catch (e) {
+    toast('切换失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = enabled ? '⏸ 关自动' : '▶ 开自动'; }
   }
 }
 

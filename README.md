@@ -462,7 +462,7 @@ node src/server/index.js
 
 | 用户名 | 密码 |
 | --- | --- |
-| `管理员` | `People's Republic of China` |
+| `管理员` | `123456` |
 
 > ⚠️ 该默认账号与密码**硬编码**在 [src/core/auth.js](src/core/auth.js)，仅用于本机首次登录。
 > 若部署到公网或分享给他人，请**首次登录后立即修改密码**（界面修改，或 `POST /api/auth/change-password`），

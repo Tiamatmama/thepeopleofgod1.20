@@ -11,6 +11,7 @@
 //   PERSONAS=architect,security,product   只叫这几个人格（默认全员）
 //   ROUNDS=1|2|3          讨论轮数（默认 1）
 //   READ=0                关闭只读工具（退化为纯文本讨论，与改造前一致）
+//   SANDBOX_ROOT=路径      只读工具的根目录（默认=当前项目根）；评审外部项目时指向该项目根
 
 const fs = require('fs');
 const path = require('path');
@@ -35,11 +36,12 @@ const personaIds = String(process.env.PERSONAS || '')
     .split(',').map(s => s.trim()).filter(Boolean);
 const rounds = Math.max(1, Math.min(parseInt(process.env.ROUNDS || '1', 10) || 1, 3));
 
-// ---- 只读工具：限定在项目根目录内，供人格发言时读取真实代码（只读，绝不写）----
-const ROOT = path.resolve(__dirname, '..');
+// ---- 只读工具：限定在只读根目录内，供人格发言时读取真实代码（只读，绝不写）----
+// 默认根 = 当前项目；评审外部项目时用 SANDBOX_ROOT 指向该项目根（仍钉在根内，防越界）
+const ROOT = path.resolve(process.env.SANDBOX_ROOT || path.join(__dirname, '..'));
 // 遍历/搜索时跳过的重目录与大文件类型，避免把 node_modules 之类读爆
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage']);
-const TEXT_EXTS = new Set(['.js', '.json', '.md', '.ts', '.mjs', '.cjs', '.txt', '.yml', '.yaml']);
+const TEXT_EXTS = new Set(['.js', '.json', '.md', '.ts', '.mjs', '.cjs', '.txt', '.yml', '.yaml', '.py']);
 const MAX_FILE_BYTES = 400 * 1024;
 
 // 把用户/模型给的路径钉在项目根目录内，越界（.. 逃逸或绝对路径跑到外面）直接拒绝
