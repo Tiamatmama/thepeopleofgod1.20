@@ -19,6 +19,8 @@ const GLOBAL_CREATE_LIMIT = 3;              // §8.8 / §8.9 全局 30 天创建
 const REJECTED_COOLDOWN_DAYS = 7;           // §8.9 rejected 冷却
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOG_LIMIT = 1000;                     // 留痕只保留最近 1000 条，对齐 affection_logs.json
+const SIGNAL_LIMIT = 1000;                  // 履历信号上限：R 窗口只有 30 天、台阶最高 5，留最近 1000 条足够且防长跑无界膨胀
+const CLUSTER_LIMIT = 200;                  // 簇上限：按最近出现时间保留，淘汰长期不再被触达的陈旧簇
 
 // §8.7 R 台阶表：命中第一个 n ≥ min 的档
 const R_LADDER = [
@@ -168,9 +170,24 @@ class EmotionLedger {
   save() {
     try {
       this.ensureStorageDir();
+      this.trimLedger();
       writeJsonAtomicSync(this.storagePath, this.data);
     } catch (error) {
       console.error('[情感工具] 情感履历落盘失败:', error.message);
+    }
+  }
+
+  // 落盘前收口数组规模：signals 按追加顺序（时间递增）留最近 SIGNAL_LIMIT 条；
+  // clusters 按 lastSeenAt 保留最近的 CLUSTER_LIMIT 个（旧的只是不再被拿来比较，不影响已落盘的自建工具记录）。
+  trimLedger() {
+    if (this.data.signals.length > SIGNAL_LIMIT) {
+      this.data.signals = this.data.signals.slice(-SIGNAL_LIMIT);
+    }
+    if (this.data.clusters.length > CLUSTER_LIMIT) {
+      this.data.clusters = this.data.clusters
+        .slice()
+        .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0))
+        .slice(0, CLUSTER_LIMIT);
     }
   }
 

@@ -136,6 +136,11 @@ class OneBotClient {
         return this.call('get_group_member_list', { group_id: Number(groupId) });
     }
 
+    // 群资料：群名、人数。用来让角色分得清「现在在哪个群」
+    getGroupInfo(groupId) {
+        return this.call('get_group_info', { group_id: Number(groupId) });
+    }
+
     // 按 message_id 取单条消息，用于解析被引用（reply）消息的作者与正文
     getMsg(messageId) {
         return this.call('get_msg', { message_id: Number(messageId) });

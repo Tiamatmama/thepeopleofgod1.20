@@ -1,5 +1,6 @@
 const axios = require('axios');
 const globalConfig = require('../core/globalConfig');
+const { httpsAgent } = require('./qdrantAgent');
 
 require('../core/config');
 
@@ -137,7 +138,8 @@ class KnowledgeRetriever {
                 },
                 {
                     timeout: TIMEOUT_MS,
-                    headers: { 'api-key': conn.qdrantApiKey, 'Content-Type': 'application/json' }
+                    headers: { 'api-key': conn.qdrantApiKey, 'Content-Type': 'application/json' },
+                    httpsAgent
                 }
             );
             const hits = res.data && res.data.result;

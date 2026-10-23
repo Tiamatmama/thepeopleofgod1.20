@@ -2,10 +2,22 @@ const https = require('https');
 const http = require('http');
 const globalConfig = require('./globalConfig');
 const { buildThinkingPayload } = require('./thinkingMap');
+const { summarizeUsage, formatHitRate } = require('./usageStats');
 
 // 让 data/globalConfig.json（网页「全局服务配置」里保存的默认API密钥）对所有调用方生效
 if (!global.API_CONFIG) {
     globalConfig.applyToRuntime();
+}
+
+// 手动停止：用同一个 name 标记，方便上层识别「是自己停的」而不是网络错误
+function abortError() {
+    const error = new Error('已手动停止');
+    error.name = 'AbortError';
+    return error;
+}
+
+function isAborted(signal, error) {
+    return Boolean((signal && signal.aborted) || (error && error.name === 'AbortError'));
 }
 
 // Qwen 走 DashScope 的 OpenAI 兼容端点。makeRequest 用的是 url.pathname 作为完整请求路径，
@@ -16,6 +28,15 @@ function normalizeQwenEndpoint(url) {
     if (!value) return fallback;
     if (/\/chat\/completions\/?$/.test(value)) return value;
     return `${value.replace(/\/+$/, '')}/chat/completions`;
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+// 公网 API 一律要求 https：配置里写错一个字符就会把 key 和对话内容发成明文
+function assertSecureEndpoint(url) {
+    if (url.protocol === 'https:') return;
+    if (LOCAL_HOSTS.has(url.hostname)) return;
+    throw new Error(`拒绝明文请求：${url.protocol}//${url.hostname}（公网 API 必须使用 https）`);
 }
 
 class APIManager {
@@ -123,6 +144,9 @@ class UnifiedAPI {
             : this.apiManager.getCurrentAPI();
         const config = customConfig || this.apiManager.config[currentAPI];
 
+        // 手动停止信号：编码闭环点「停止」时中断在飞的请求，避免整轮模型调用跑完才停
+        const signal = options.signal || null;
+
         // qwen（DashScope compatible-mode）在大上下文 + 思考模式下非流式会长时间不返回任何字节，
         // 因此该通道强制走流式（options.stream=true 也可显式开启）；其他通道维持原有非流式行为
         const useStream = options.stream === true || currentAPI === 'qwen';
@@ -141,6 +165,10 @@ class UnifiedAPI {
             temperature: Number.isFinite(options.temperature) ? options.temperature : 0.7,
             stream: useStream
         };
+        // 流式默认不回传 usage；显式要一次，否则缓存命中统计在 qwen 这类强制流式的通道上永远是空的
+        if (useStream) {
+            payload.stream_options = { include_usage: true };
+        }
 
         // function calling：把系统框架能力清单透传给模型，允许模型主动发起工具调用
         const tools = Array.isArray(options.tools) ? options.tools : null;
@@ -163,14 +191,22 @@ class UnifiedAPI {
         console.log(`[API调用] 请求体大小: ${Buffer.byteLength(postData)}字节`);
 
         for (let retry = 0; retry <= this.maxRetries; retry++) {
+            if (signal && signal.aborted) throw abortError();
             try {
                 const result = useStream
-                    ? await this.makeStreamRequest(config, postData, currentAPI)
-                    : await this.makeRequest(config, postData, currentAPI);
+                    ? await this.makeStreamRequest(config, postData, currentAPI, signal)
+                    : await this.makeRequest(config, postData, currentAPI, signal);
                 console.log(`[API成功] ${currentAPI} 调用成功（第${retry + 1}次尝试）`);
+                // 缓存命中只做观测：字段缺失时打「—」，不按 0 处理
+                const cache = summarizeUsage(result && result.usage);
+                if (cache && (cache.hit !== null || cache.miss !== null)) {
+                    console.log(`[API缓存] ${currentAPI} 命中 ${cache.hit ?? '—'} / 未命中 ${cache.miss ?? '—'}（命中率 ${formatHitRate(cache.hitRate)}）`);
+                }
                 return result;
             } catch (error) {
                 console.error(`[API错误] ${currentAPI} 第${retry + 1}次尝试失败: ${error.message}`);
+                // 手动停止不是故障：立刻上抛，别重试、别继续等
+                if (isAborted(signal, error)) throw abortError();
                 if (retry < this.maxRetries) {
                     const delay = Math.pow(2, retry) * 1000;
                     console.log(`[API重试] 等待${delay}ms后重试...`);
@@ -183,9 +219,11 @@ class UnifiedAPI {
         }
     }
 
-    makeRequest(config, postData, currentAPI) {
+    makeRequest(config, postData, currentAPI, signal = null) {
         return new Promise((resolve, reject) => {
+            if (signal && signal.aborted) { reject(abortError()); return; }
             const url = new URL(config.apiUrl);
+            try { assertSecureEndpoint(url); } catch (error) { reject(error); return; }
             const isHttps = url.protocol === 'https:';
             const protocol = isHttps ? https : http;
 
@@ -206,7 +244,10 @@ class UnifiedAPI {
                     'Authorization': `Bearer ${config.bearerToken}`
                 },
                 timeout: this.timeout,
-                rejectUnauthorized: false,
+                // 证书必须校验：关闭它等于把 API key 明文交给链路上的任何人
+                rejectUnauthorized: true,
+                // 跨境 TLS：Node 24 + OpenSSL 3.5 默认的 X25519MLKEM768 会被中间设备 RST
+                ...(isHttps ? { ecdhCurve: 'X25519:P-256:P-384' } : {}),
                 keepAlive: true,
                 keepAliveMsecs: 30000
             };
@@ -274,6 +315,13 @@ class UnifiedAPI {
                 reject(new Error('API调用超时'));
             });
 
+            // 手动停止：直接掐断连接，让 await 立即返回（错误名 AbortError）
+            if (signal) {
+                const onAbort = () => { req.destroy(abortError()); };
+                signal.addEventListener('abort', onAbort, { once: true });
+                req.on('close', () => signal.removeEventListener('abort', onAbort));
+            }
+
             req.write(postData);
             req.end();
         });
@@ -282,9 +330,11 @@ class UnifiedAPI {
     // 流式（SSE）请求：把 data: 增量聚合成与非流式一致的 choices[0].message 结构，
     // 这样上层的工具循环（output.js callWithTools）无需感知传输方式即可照常读取
     // content / reasoning_content / tool_calls
-    makeStreamRequest(config, postData, currentAPI) {
+    makeStreamRequest(config, postData, currentAPI, signal = null) {
         return new Promise((resolve, reject) => {
+            if (signal && signal.aborted) { reject(abortError()); return; }
             const url = new URL(config.apiUrl);
+            try { assertSecureEndpoint(url); } catch (error) { reject(error); return; }
             const isHttps = url.protocol === 'https:';
             const protocol = isHttps ? https : http;
 
@@ -366,7 +416,10 @@ class UnifiedAPI {
                     'Authorization': `Bearer ${config.bearerToken}`,
                     'Accept': 'text/event-stream'
                 },
-                rejectUnauthorized: false,
+                // 证书必须校验：关闭它等于把 API key 明文交给链路上的任何人
+                rejectUnauthorized: true,
+                // 跨境 TLS：Node 24 + OpenSSL 3.5 默认的 X25519MLKEM768 会被中间设备 RST
+                ...(isHttps ? { ecdhCurve: 'X25519:P-256:P-384' } : {}),
                 keepAlive: true,
                 keepAliveMsecs: 30000
             }, (res) => {
@@ -428,6 +481,13 @@ class UnifiedAPI {
                 console.error(`[API错误] ${currentAPI} 请求错误: ${e.message}`);
                 reject(e);
             });
+
+            // 手动停止：流式连接也一并掐断，不再继续消费增量
+            if (signal) {
+                const onAbort = () => { req.destroy(abortError()); };
+                signal.addEventListener('abort', onAbort, { once: true });
+                req.on('close', () => signal.removeEventListener('abort', onAbort));
+            }
 
             req.on('timeout', () => {
                 if (settled) return;

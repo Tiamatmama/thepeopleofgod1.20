@@ -152,9 +152,9 @@ class ResearchCenter {
     const q = String(query || '').trim();
     if (!q) return { success: false, error: '搜索词不能为空' };
     const limit = Math.min(Math.max(parseInt(max, 10) || 8, 1), 20);
-    // arXiv 两套端点：export 主用，主站兜底
+    // arXiv 两套端点：export 主用，主站兜底。必须 https——走明文等于把检索词广播给链路上所有人
     const endpoints = [
-      `http://export.arxiv.org/api/query`,
+      `https://export.arxiv.org/api/query`,
       `https://arxiv.org/api/query`
     ];
     const params = `search_query=all:${encodeURIComponent(q)}&start=0&max_results=${limit}&sortBy=relevance`;

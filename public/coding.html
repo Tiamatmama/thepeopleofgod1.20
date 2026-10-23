@@ -56,6 +56,19 @@
   .topbar .who { font-size: 12px; color: var(--dim); }
   .topbar .spacer { flex: 1; }
 
+  /* 顶栏「更多」下拉：把低频入口收起来，顶栏只留信任档 / 看看方案 / 任务板 */
+  .menu-wrap { position: relative; }
+  .menu-pop {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 130;
+    display: none; flex-direction: column; min-width: 168px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 5px;
+    box-shadow: 0 12px 28px rgba(2, 6, 23, .55);
+  }
+  .menu-pop.open { display: flex; }
+  .menu-pop button { border: none; background: transparent; text-align: left; padding: 7px 10px; font-size: 12.5px; border-radius: 6px; }
+  .menu-pop button:hover { background: var(--panel-2); }
+  .menu-pop .sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
   /* 信任三档：只读 / 询问 / 放手 */
   .trust { display: flex; align-items: center; gap: 6px; }
   .trust .lbl { font-size: 12px; color: var(--dim); }
@@ -88,12 +101,16 @@
   .ws-item.active { border-color: var(--cyan); background: #0e3a52; }
   .ws-item .w-name { font-family: Consolas, monospace; }
   .ws-item .w-meta { color: var(--dim); font-size: 11px; margin-top: 3px; }
+  .ws-item .w-path { color: var(--dim); font-size: 10.5px; margin-top: 2px; opacity: .75; word-break: break-all; }
   .new-ws { display: flex; gap: 6px; margin-bottom: 10px; }
   .new-ws input { flex: 1; min-width: 0; font-size: 12px; padding: 6px 8px; }
   .new-ws button { padding: 6px 10px; }
 
   /* 中栏：对话流 */
   .chat { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 11px; }
+  /* 滚动容器里的 flex 子项默认会被压扁：工具卡/思考卡带 overflow:hidden，最小高度算 0，
+     消息一多就全被压成 2px 的边框线。钉住不收缩，超出交给 .chat 自己滚动。 */
+  .chat > * { flex: 0 0 auto; }
   .msg { max-width: 88%; font-size: 13.5px; line-height: 1.78; white-space: pre-wrap; word-break: break-word; }
   .msg.user { align-self: flex-end; background: #0e3a52; border: 1px solid #0e7490; border-radius: 12px 12px 2px 12px; padding: 9px 13px; }
   .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 12px 12px 12px 2px; padding: 9px 13px; }
@@ -156,6 +173,27 @@
   .approval-card.resolved { border-color: var(--line); background: var(--panel); }
   .approval-card.resolved h4 { color: var(--dim); }
 
+  /* 开跑前提问卡 */
+  .ask-card { align-self: stretch; background: #0f2433; border: 1px solid var(--cyan); border-radius: 10px; padding: 10px 13px; }
+  .ask-card h4 { color: var(--cyan); font-size: 13px; margin-bottom: 7px; }
+  .ask-q { margin-bottom: 10px; }
+  .ask-q .qtext { font-size: 12.5px; color: var(--text); margin-bottom: 6px; line-height: 1.6; }
+  .ask-opts { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  .ask-opts button {
+    background: #0b1120; border: 1px solid var(--line); color: var(--dim);
+    border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+  }
+  .ask-opts button:hover { border-color: var(--cyan); color: var(--text); }
+  .ask-opts button.on { border-color: var(--cyan); color: var(--cyan); background: #0b2033; }
+  .ask-q input {
+    width: 100%; background: #0b1120; border: 1px solid var(--line); border-radius: 6px;
+    color: var(--text); padding: 5px 8px; font-size: 12.5px; outline: none;
+  }
+  .ask-q input:focus { border-color: var(--cyan); }
+  .ask-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+  .ask-card.resolved { border-color: var(--line); background: var(--panel); }
+  .ask-card.resolved h4 { color: var(--dim); }
+
   /* 底部输入区 */
   .composer { flex: 0 0 auto; border-top: 1px solid var(--line); padding: 11px 14px; background: var(--panel); }
   .composer .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
@@ -184,7 +222,7 @@
   .toast {
     position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
     background: #064e3b; color: var(--green); border: 1px solid var(--green);
-    padding: 8px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 99;
+    padding: 8px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 200; /* 必须高于 .modal-mask(120)，否则抽屉内的提示被遮住 */
   }
   .toast.err { background: #450a0a; color: var(--red); border-color: var(--red); }
 
@@ -237,6 +275,33 @@
   .review-row .hint { flex: 1; color: var(--dim); font-size: 11.5px; }
   .review-actions { margin: 4px 0 10px; }
   .review-check { flex: 0 0 auto; margin-top: 3px; }
+  /* 「看看方案」：方向入口 + 方案卡 */
+  .plan-dirs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+  .plan-dir { text-align: left; padding: 6px 11px; font-size: 12.5px; }
+  .plan-dir .pd-sub { display: block; color: var(--dim); font-size: 10.5px; margin-top: 2px; }
+  .plan-dir.on { border-color: var(--cyan); background: #0e3a52; color: var(--cyan); }
+  .plan-dir.on .pd-sub { color: var(--cyan); opacity: .75; }
+  .plan-card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; margin-bottom: 8px; }
+  .plan-card:hover { border-color: var(--cyan); }
+  .plan-card .pc-title { font-size: 13px; line-height: 1.55; }
+  .plan-card .pc-desc { color: var(--dim); font-size: 11.5px; line-height: 1.6; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+  .plan-card .pc-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .plan-card .pc-foot .hint { flex: 1; color: var(--dim); font-size: 11px; }
+  .plan-card .pc-foot button { padding: 4px 10px; font-size: 12px; }
+  /* 长任务进行中的实时状态卡：阶段步骤 + 本地 1s 连续计时（不依赖轮询节奏） */
+  .status-card { border: 1px solid var(--line); background: var(--panel-2); border-radius: 8px; padding: 9px 11px; }
+  .status-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--cyan); animation: statusPulse 1.1s ease-in-out infinite; }
+  .status-dot.ok { animation: none; background: var(--green); }
+  .status-dot.bad { animation: none; background: var(--red); }
+  @keyframes statusPulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+  .status-elapsed { margin-left: auto; font-family: Consolas, monospace; color: var(--dim); font-size: 11.5px; }
+  .status-steps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .status-step { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px; }
+  .status-step.on { color: var(--cyan); border-color: #0e7490; background: #0b2f3d; }
+  .status-note { color: var(--dim); font-size: 11px; margin-top: 7px; line-height: 1.5; word-break: break-word; }
+  .status-note.agent-tail { white-space: pre-wrap; max-height: 96px; overflow: auto; font-family: Consolas, monospace; }
+  input.field-error, textarea.field-error { border-color: var(--red) !important; box-shadow: 0 0 0 2px rgba(248, 113, 113, .18); }
   .ws-hint { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--amber); background: #2a1a0a; border-radius: 8px; font-size: 11.5px; line-height: 1.55; }
   .ws-hint-title { color: var(--amber); }
   .ws-hint-sub { color: var(--dim); margin-top: 4px; word-break: break-all; }
@@ -256,14 +321,21 @@
       <button data-lv="auto" onclick="setTrust('auto')" title="放手：不再逐次确认，直接执行">放手</button>
     </div>
   </div>
-  <button onclick="revealDir()" title="在文件管理器中打开当前工作区目录">📂 打开目录</button>
-  <button onclick="openVscode()">🛠 VS Code</button>
+  <button class="primary" onclick="openPlans()" title="按方向让团队给方案：选一条后再交给 5 人格下派任务">👀 看看方案</button>
   <button onclick="openBoard()" title="任务板：点子 → 验证 → 实现，一键开跑">📋 任务板</button>
-  <button onclick="openBoard('project')" title="项目记忆：闭环跨会话记下的目标、进度与教训（只读）">🧠 项目记忆</button>
-  <button onclick="openBoard('review')" title="让她的编程团队逐个抓点评审你粘的代码">🔎 让团队看看</button>
-  <button onclick="openBoard('discuss')" title="让她的编程团队就一个议题开会：提方案、找分歧、给收敛结论">🗣 让团队开会</button>
-  <button onclick="location.href='/research.html'">🔬 研究平台</button>
-  <button onclick="location.href='/'">← 返回主界面</button>
+  <div class="menu-wrap">
+    <button onclick="toggleMoreMenu(event)" title="更多入口">⋯</button>
+    <div class="menu-pop" id="more-menu">
+      <button onclick="revealDir()">📂 打开目录</button>
+      <button onclick="openVscode()">🛠 VS Code</button>
+      <button onclick="openBoard('project')">🧠 项目记忆</button>
+      <button onclick="openBoard('review')">🔎 团队评审</button>
+      <button onclick="openBoard('discuss')">🗣 团队开会</button>
+      <div class="sep"></div>
+      <button onclick="location.href='/research.html'">🔬 研究平台</button>
+      <button onclick="location.href='/'">← 返回主界面</button>
+    </div>
+  </div>
 </div>
 
 <div class="main">
@@ -293,6 +365,12 @@
           <select id="c-model"></select>
         </label>
         <button onclick="toggleCustomApi()" title="填写并启用自定义API（OpenAI 兼容），底模选 custom 时生效">⚙ 自定义API</button>
+        <label title="DeepSeek 只有开/关两档，没有低/中/高；qwen 是常开 CoT，关不掉">思考
+          <select id="c-thinking">
+            <option value="enabled">开</option>
+            <option value="disabled">关</option>
+          </select>
+        </label>
         <label>最大轮数
           <input type="text" id="c-iters" value="5" style="width:52px;padding:5px 7px;font-size:12px;">
         </label>
@@ -392,6 +470,24 @@
   </div>
 </div>
 
+<!-- 「看看方案」：先选方向 → 团队出方案 → 点一条交给 5 人格下派任务 -->
+<div class="modal-mask" id="plans-modal">
+  <div class="modal board-modal">
+    <div class="board-head">
+      <h3>👀 看看方案</h3>
+      <div class="spacer"></div>
+      <button onclick="closePlans()">关闭</button>
+    </div>
+    <div class="plan-dirs" id="plan-dirs"></div>
+    <div class="board-diverge">
+      <input type="text" id="plan-topic" placeholder="要解决什么？例如：给记忆检索加一层缓存">
+      <button class="primary" id="btn-plan-run" onclick="runPlans()">让团队给方案</button>
+    </div>
+    <div class="hint" id="plan-hint" style="color:var(--dim);font-size:11.5px;margin-bottom:9px;">选一个方向，写下要解决的问题。</div>
+    <div class="board-pane" id="plan-result"><div class="empty">还没出方案。</div></div>
+  </div>
+</div>
+
 <div class="modal-mask" id="board-modal">
   <div class="modal board-modal">
     <div class="board-head">
@@ -427,12 +523,13 @@
     </div>
     <div class="board-pane" id="board-discuss" style="display:none;">
       <div class="board-diverge">
-        <input type="text" id="discuss-topic" placeholder="讨论议题：想让团队就什么开会？">
+        <input type="text" id="discuss-topic" placeholder="讨论议题：想让团队就什么开会？（必填）" oninput="clearDiscussTopicError()">
       </div>
       <textarea id="discuss-context" class="review-target" placeholder="可选：贴相关材料（代码 / 方案片段）。会脱敏后交给团队，不会读你的工作区文件"></textarea>
       <div class="review-row">
         <span class="hint" id="discuss-hint">填一个议题，让她的团队开会：发言 → 定向反驳 → 立场表决 → 主控归纳。</span>
         <button class="primary" id="btn-discuss" onclick="runDiscuss()">🗣 让团队开会</button>
+        <button class="primary" id="btn-discuss-agent" onclick="runDiscussToAgent()" title="团队先开会得出共识与动作，再把结论交给本机 Claude Code 在当前工作区里落地">🚀 开会并执行</button>
       </div>
       <div id="discuss-result"><div class="empty">还没开会。</div></div>
     </div>
@@ -466,8 +563,10 @@ let ACTIVE_FILE = '';                           // 当前激活文件（同格�
 let WS = null;
 let MODELS = [];
 let RUNNING = false;
+let STOPPING = false;                           // 已点停止、等 run_end：期间到货的事件不再渲染
 let SAVE_TIMER = null;
-let pendingToolCard = null;                     // 正在跑的工具卡，等 tool_result 回来填
+let pendingToolCard = null;                     // 正在跑的工具卡（无 id 的兜底配对）
+let toolCards = new Map();                      // tool_call_id → 工具卡：同一条响应里的并发调用各配各的
 let seenApprovals = {};                         // 已渲染过的审批 requestId
 let CA_API_HAS_KEY = false;                     // 自定义API：服务端已存有真实密钥（表单留空即沿用）
 
@@ -701,13 +800,21 @@ async function loadWorkspaces() {
   } catch (e) { toast(e.message, true); }
 }
 
+// 当前工作区的真实目录：名字（ChessMaidBot）与路径（C:\Users\...\ChessMaidBot）必须能对上，
+// 讨论/执行都以这个目录为准。
+function currentWorkspaceDir() {
+  const w = TASKS.find(x => x.taskId === CURRENT_TASK);
+  return (w && w.dir) ? String(w.dir) : '';
+}
+
 function renderWorkspaces() {
   const box = document.getElementById('ws-list');
   document.getElementById('ws-count').textContent = TASKS.length ? TASKS.length + ' 个' : '';
   if (!TASKS.length) { box.innerHTML = '<div class="empty">还没有工作区</div>'; renderWorkspaceHint(); return; }
-  box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${esc(w.taskId)}')">
+  box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${esc(w.taskId)}')" title="${esc(w.dir || '')}">
     <div class="w-name">${esc(w.taskId)}</div>
     <div class="w-meta">${w.gitReady ? 'git 就绪' : '未初始化'} · ${esc((w.mtime || '').replace('T', ' ').slice(5, 16))}</div>
+    <div class="w-path">${esc(w.dir || '')}</div>
   </div>`).join('');
   renderWorkspaceHint();
 }
@@ -728,9 +835,12 @@ async function createWorkspace() {
 
 async function selectTask(taskId) {
   CURRENT_TASK = taskId || '';
-  document.getElementById('c-task').textContent = CURRENT_TASK || '（未选）';
+  const cTask = document.getElementById('c-task');
+  cTask.textContent = CURRENT_TASK || '（未选）';
+  cTask.title = currentWorkspaceDir();
   renderWorkspaces();
-  await Promise.all([loadTree(), loadTrust()]);
+  // 切回某个工作区时补齐它的闭环状态（含「等你回答」的提问卡）
+  await Promise.all([loadTree(), loadTrust(), refreshStatus()]);
   renderTabs();
   const active = parseKey(ACTIVE_FILE);
   if (active.taskId === CURRENT_TASK && active.path) openFile(active.path);
@@ -887,7 +997,7 @@ function argSummary(args) {
   return args.path || args.taskId || args.pattern || args.command || args.name || '';
 }
 
-function addToolCall(name, args) {
+function addToolCall(name, args, id) {
   const card = addNode(`<div class="tool-card running open">
     <div class="tc-head" onclick="this.parentElement.classList.toggle('open')">
       <span class="tc-dot"></span>
@@ -903,13 +1013,16 @@ function addToolCall(name, args) {
       <pre class="tc-result">等待返回…</pre>
     </div>
   </div>`);
+  if (id) toolCards.set(String(id), card);
   pendingToolCard = card;
   return card;
 }
 
-function finishToolCall(ok, output) {
-  const card = pendingToolCard;
-  pendingToolCard = null;
+function finishToolCall(ok, output, id) {
+  const key = id ? String(id) : '';
+  const card = (key && toolCards.get(key)) || pendingToolCard;
+  if (key) toolCards.delete(key);
+  if (pendingToolCard === card) pendingToolCard = null;
   if (!card) return;
   card.classList.remove('running');
   card.classList.add(ok ? 'ok' : 'fail');
@@ -965,12 +1078,85 @@ async function loadPendingApprovals() {
   } catch (e) { /* 忽略 */ }
 }
 
+// ===== 开跑前提问卡（闭环澄清阶段）=====
+function escAttr(s) {
+  return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// 一张卡对应一个 run；WS 推送和 /status 轮询都可能带来同一份问题，按 runId 去重
+function addAskCard(ev) {
+  const runId = String(ev.runId || ev.id || '');
+  if (!runId) return null;
+  if (document.getElementById('ask-' + runId)) return null;
+  const questions = Array.isArray(ev.questions) ? ev.questions : [];
+  if (!questions.length) return null;
+  const body = questions.map((q, i) => `
+    <div class="ask-q" data-qid="${escAttr(q.id)}">
+      <div class="qtext">${i + 1}. ${esc(q.question)}</div>
+      <div class="ask-opts">${(q.options || []).map(o =>
+        `<button type="button" class="${o === q.recommended ? 'on' : ''}" onclick="pickAskOption(this)">${esc(o)}</button>`).join('')}</div>
+      <input type="text" placeholder="也可以直接写你的答案" value="${escAttr(q.recommended || '')}">
+    </div>`).join('');
+  return addNode(`<div class="ask-card" id="ask-${escAttr(runId)}">
+    <h4>❓ 开跑前先确认</h4>
+    ${body}
+    <div class="ask-actions">
+      <button class="ok" onclick="submitAsk('${jsq(runId)}', '${jsq(ev.taskId || '')}')">提交并开跑</button>
+      <span class="msg sys" style="margin-left:auto">不回答会停在这里（最长 30 分钟）</span>
+    </div>
+  </div>`);
+}
+
+// 点选项 = 把选项文本填进同一题的输入框，用户还能继续改
+function pickAskOption(btn) {
+  const opts = btn.parentElement;
+  opts.querySelectorAll('button').forEach(b => b.classList.remove('on'));
+  btn.classList.add('on');
+  const input = opts.parentElement.querySelector('input');
+  if (input) input.value = btn.textContent;
+}
+
+async function submitAsk(runId, taskId) {
+  const card = document.getElementById('ask-' + runId);
+  if (!card) return;
+  const answers = [];
+  card.querySelectorAll('.ask-q').forEach(el => {
+    const value = (el.querySelector('input').value || '').trim();
+    if (value) answers.push({ id: el.dataset.qid, answer: value });
+  });
+  if (!answers.length) { toast('至少回答一个问题', true); return; }
+  const btn = card.querySelector('.ask-actions .ok');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await post('/api/coding/loop/answer', { taskId, answers });
+    if (r.success === false) throw new Error(r.message || r.error || '提交失败');
+    card.classList.add('resolved');
+    card.querySelector('h4').textContent = '✔ 已回答，开始执行';
+    card.querySelectorAll('input, button').forEach(el => { el.disabled = true; });
+    const actions = card.querySelector('.ask-actions');
+    if (actions) actions.remove();
+    addSys('已收到回答，闭环继续执行。');
+    setRunning(true);
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    toast(e.message, true);
+  }
+}
+
 // ===== 启动 / 停止闭环 =====
 async function refreshStatus() {
   try {
     const st = await api('/api/coding/loop/status');
+    if (!st.busy) STOPPING = false;
     setRunning(!!st.busy);
-    if (st.current) hydrateCurrent(st.current);
+    if (st.current) {
+      hydrateCurrent(st.current);
+      // 等回答时提问卡要能自己出现：刷新页面 / 切工作区 / WS 丢事件都靠这里补（按 runId 去重）
+      if (st.current.status === 'awaiting_input') {
+        addAskCard({ runId: st.current.id, taskId: st.current.taskId, questions: st.current.questions || [] });
+        document.getElementById('loop-state').textContent = '等你回答…';
+      }
+    }
   } catch (e) { /* 忽略 */ }
 }
 
@@ -990,8 +1176,11 @@ function hydrateCurrent(cur) {
 function setRunning(running) {
   RUNNING = running;
   document.getElementById('btn-send').disabled = running;
-  document.getElementById('btn-stop').style.display = running ? 'block' : 'none';
-  document.getElementById('loop-state').textContent = running ? '执行中…' : '空闲';
+  const stopBtn = document.getElementById('btn-stop');
+  stopBtn.style.display = running ? 'block' : 'none';
+  // 停止中按钮保持可见但禁用，避免重复点击；run_end 后恢复
+  stopBtn.disabled = running && STOPPING;
+  document.getElementById('loop-state').textContent = !running ? '空闲' : (STOPPING ? '停止中…' : '执行中…');
 }
 
 async function sendGoal() {
@@ -1002,6 +1191,7 @@ async function sendGoal() {
     taskId: CURRENT_TASK,
     goal,
     model: document.getElementById('c-model').value || undefined,
+    thinking: document.getElementById('c-thinking').value || 'enabled',
     maxIterations: parseInt(document.getElementById('c-iters').value, 10) || 5,
     passCommand: document.getElementById('c-pass').value.trim()
   };
@@ -1016,9 +1206,16 @@ async function sendGoal() {
 
 async function stopLoop() {
   try {
-    await post('/api/coding/loop/stop', { taskId: CURRENT_TASK || undefined });
-    toast('已请求停止，本轮结束后回滚到最近绿点');
-  } catch (e) { toast(e.message, true); }
+    const r = await post('/api/coding/loop/stop', { taskId: CURRENT_TASK || undefined });
+    // 后端会明确回「哪个工作区没有在跑」；别再把失败当成功提示
+    if (r.success === false) throw new Error(r.message || r.error || '停止失败');
+    // 立刻进入停止中：后端正在中断在飞的模型请求，期间到货的事件不再渲染
+    STOPPING = true;
+    addSys('已请求停止：正在中断当前轮，已完成部分回滚到最近绿点…');
+    setRunning(true);
+    // 兜底：万一 run_end 没到，2 秒后向后端校准一次真实状态
+    setTimeout(refreshStatus, 2000);
+  } catch (e) { toast(e.message, true); refreshStatus(); }
 }
 
 // ===== WebSocket：编码事件 + 审批 =====
@@ -1052,8 +1249,11 @@ function connectWs() {
 function handleCodingEvent(ev) {
   if (ev.owner && ME && ev.owner !== ME.username) return;
   if (ev.taskId && CURRENT_TASK && ev.taskId !== CURRENT_TASK) return;
+  // 已点停止：后端在中断当前轮，除收尾的 run_end 外不再往消息流里追加任何内容
+  if (STOPPING && ev.kind !== 'run_end') return;
   switch (ev.kind) {
     case 'run_start':
+      STOPPING = false;
       addSys(`闭环启动：${ev.goal}（底模 ${ev.model === 'custom' ? '自定义API' : ev.model} · 最多 ${ev.maxIterations} 轮 · 信任档 ${ev.trust}）`);
       setRunning(true);
       break;
@@ -1064,10 +1264,10 @@ function handleCodingEvent(ev) {
       if (ev.text) addAssistant(ev.text);
       break;
     case 'tool_call':
-      addToolCall(ev.name, ev.args);
+      addToolCall(ev.name, ev.args, ev.id);
       break;
     case 'tool_result':
-      finishToolCall(ev.ok !== false, ev.output);
+      finishToolCall(ev.ok !== false, ev.output, ev.id);
       break;
     case 'check':
       addCheck(ev.ok, ev.reason);
@@ -1075,7 +1275,33 @@ function handleCodingEvent(ev) {
     case 'thinking':
       if (ev.text) addThinking(ev.text);
       break;
+    // 开跑前澄清：目标含糊就先停下来问，答完才真正开始改代码
+    case 'ask':
+      addAskCard(ev);
+      document.getElementById('loop-state').textContent = '等你回答…';
+      break;
+    case 'answers':
+      addSys('回答已提交，继续执行。');
+      break;
+    // 沙箱内 Claude Code（多 Agent 联动）：开会结论交给它，在工作区里落地
+    case 'agent_start':
+      addSys(`Claude Code 启动：${ev.title || ev.taskId}（${ev.runId} · 模型 ${ev.model} · 工作区 ${ev.taskId}）`);
+      break;
+    case 'agent_output':
+      if (ev.text) { addAssistant(ev.text); pushAgentTail(ev.runId, ev.text); }
+      break;
+    case 'agent_end': {
+      const label = { done: '完成', failed: '失败', stopped: '已停止' }[ev.status] || ev.status;
+      addSys(`Claude Code 结束：${label}（${ev.runId}）`, ev.status !== 'done');
+      pushAgentTail(ev.runId, '— 结束：' + label);
+      if (ev.error) addSys(ev.error, true);
+      loadTree();
+      const tab = parseKey(ACTIVE_FILE);
+      if (tab.taskId === CURRENT_TASK && tab.path) openFile(tab.path);
+      break;
+    }
     case 'run_end': {
+      STOPPING = false;
       setRunning(false);
       const label = { passed: '通过', failed: '未过判据', stopped: '已停止', timeout: '超时熔断', error: '异常' }[ev.status] || ev.status;
       addSys(`闭环结束：${label}${ev.rolledBackTo ? '（已回滚到 ' + ev.rolledBackTo.slice(0, 8) + '）' : ''}`, ev.status !== 'passed');
@@ -1232,13 +1458,17 @@ async function renderTaskBoard(loopStatus) {
   const pane = document.getElementById('board-tasks');
   if (!pane) return;
   try {
-    const [tasksRes, status] = await Promise.all([
+    const [tasksRes, status, wsRes] = await Promise.all([
       api('/api/coding/tasks'),
-      loopStatus ? Promise.resolve(loopStatus) : api('/api/coding/loop/status')
+      loopStatus ? Promise.resolve(loopStatus) : api('/api/coding/loop/status'),
+      api('/api/coding/workers/status').catch(() => null)
     ]);
     const tasks = (tasksRes && tasksRes.tasks) || [];
     const ls = status || {};
+    const ws = (wsRes && wsRes.success !== false) ? wsRes : null;
     pane.textContent = '';
+    const bar = buildWorkerBar(ws);
+    if (bar) pane.appendChild(bar);
     if (!tasks.length) {
       pane.appendChild(boardEl('div', '任务板还是空的。去点子板发散几条，或把候选加入验证。', 'empty'));
     } else {
@@ -1250,10 +1480,65 @@ async function renderTaskBoard(loopStatus) {
         items.forEach(t => pane.appendChild(buildTaskRow(t, ls)));
       });
     }
-    if (ls.busy) startBoardPoll(); else stopBoardPoll();
+    // 有位工人在跑、或池开了自动，就轮询（自动领单会持续改状态）
+    if (ls.busy || (ws && (ws.auto || ws.running > 0))) startBoardPoll(); else stopBoardPoll();
   } catch (e) {
     pane.textContent = '';
     pane.appendChild(boardEl('div', '加载任务失败：' + e.message, 'empty'));
+  }
+}
+
+// 工人池条：自动开关 + 手动领单一次 + 在跑/待领计数（调度器视角，与任务卡片互补）
+function buildWorkerBar(ws) {
+  if (!ws) return null;
+  const bar = boardEl('div', null, 'review-row');
+  const auto = !!ws.auto;
+  bar.appendChild(boardEl('span',
+    (auto ? '🛠 工人池：自动领单中' : '🛠 工人池：手动')
+    + ' · 在跑 ' + (ws.running || 0) + '/' + (ws.concurrency || 0)
+    + ' · 待领 ' + (ws.pending || 0)
+    + '（只自动领「声明了目标」的任务）', 'hint'));
+
+  const tickBtn = boardEl('button', '⏱ 领单一次');
+  tickBtn.type = 'button';
+  tickBtn.onclick = () => tickWorkers(tickBtn);
+  bar.appendChild(tickBtn);
+
+  const autoBtn = boardEl('button', auto ? '⏸ 关自动' : '▶ 开自动', auto ? '' : 'primary');
+  autoBtn.type = 'button';
+  autoBtn.onclick = () => toggleWorkers(!auto, autoBtn);
+  bar.appendChild(autoBtn);
+  return bar;
+}
+
+async function tickWorkers(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '领单中…'; }
+  try {
+    const out = await post('/api/coding/workers/tick', {});
+    const n = (out && out.dispatched && out.dispatched.length) || 0;
+    toast(n ? ('已派单 ' + n + ' 条') : '这一轮没有可领的任务');
+    renderTaskBoard();
+    startBoardPoll();
+  } catch (e) {
+    toast('领单失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '⏱ 领单一次'; }
+  }
+}
+
+async function toggleWorkers(enabled, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '切换中…'; }
+  try {
+    const out = await post('/api/coding/workers/auto', { enabled });
+    toast(enabled
+      ? ('工人池已开自动（并发 ' + (out.concurrency || 0) + '）')
+      : '工人池已关自动（在跑的不打断）');
+    renderTaskBoard();
+    if (enabled) startBoardPoll();
+  } catch (e) {
+    toast('切换失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = enabled ? '⏸ 关自动' : '▶ 开自动'; }
   }
 }
 
@@ -1354,8 +1639,72 @@ function startProgressPoll(url, id, onFrame) {
     if (stopped) return;
     onFrame(phase);
   };
+  tick();  // 先立刻拉一次：不让首次阶段反馈空等一个轮询间隔
   const timer = setInterval(tick, PROGRESS_POLL_MS);
   return () => { stopped = true; clearInterval(timer); };
+}
+
+// 进行中状态卡：阶段步骤 + 本地 1s 连续计时；轮询只负责推进高亮阶段，计时不等轮询。
+// 返回 { setPhase, setNote, stop }；调用方在 finally 里 stop，避免定时器泄漏。
+function startStatusCard(resultEl, opts) {
+  const startedAt = Date.now();
+  let phase = '';
+  resultEl.textContent = '';
+  const card = boardEl('div', null, 'status-card');
+  const head = boardEl('div', null, 'status-head');
+  const dot = boardEl('span', null, 'status-dot');
+  head.appendChild(dot);
+  head.appendChild(boardEl('span', opts.title || '处理中'));
+  const elapsedEl = boardEl('span', '00:00', 'status-elapsed');
+  head.appendChild(elapsedEl);
+  card.appendChild(head);
+  const stepWrap = boardEl('div', null, 'status-steps');
+  const steps = (opts.steps || []).map((s) => {
+    const el = boardEl('span', s.label, 'status-step');
+    stepWrap.appendChild(el);
+    return { key: s.key, el };
+  });
+  if (steps.length) card.appendChild(stepWrap);
+  const noteEl = boardEl('div', opts.note || '', 'status-note');
+  card.appendChild(noteEl);
+  resultEl.appendChild(card);
+  const paint = () => {
+    elapsedEl.textContent = CodingBoard.formatElapsed(Date.now() - startedAt);
+    steps.forEach((s) => { s.el.className = 'status-step' + (phase && s.key === phase ? ' on' : ''); });
+    const label = CodingBoard.progressLabel(phase);
+    if (label) noteEl.textContent = label + '…';
+  };
+  paint();
+  const timer = setInterval(paint, 1000);
+  return {
+    setPhase(p) { if (p != null) phase = p; paint(); },
+    setNote(text) { noteEl.textContent = text || ''; },
+    stop() { clearInterval(timer); }
+  };
+}
+
+// 空议题的明确反馈：toast + 聚焦 + 红框；材料已填时点明「议题是必填项」，避免看上去像按钮失灵。
+function flagDiscussTopic(hint, topicInput, hasContext) {
+  const msg = hasContext
+    ? '材料已填，但「讨论议题」还是空的：议题是必填项，填一行再点。'
+    : '先在「讨论议题」里填一个议题，再点开会。';
+  toast(msg, true);
+  if (hint) { hint.textContent = msg; hint.style.color = 'var(--red)'; }
+  if (topicInput) {
+    topicInput.classList.add('field-error');
+    try { topicInput.focus(); } catch (e) { /* 焦点失败不影响提示 */ }
+    clearTimeout(topicInput._errTimer);
+    topicInput._errTimer = setTimeout(() => topicInput.classList.remove('field-error'), 3200);
+  }
+}
+
+// 议题一开始输入就撤掉红框并恢复默认提示。
+function clearDiscussTopicError() {
+  if (DISCUSSING) return;
+  const topicInput = document.getElementById('discuss-topic');
+  if (topicInput) topicInput.classList.remove('field-error');
+  const hint = document.getElementById('discuss-hint');
+  if (hint) { hint.textContent = '填一个议题，让她的团队开会：发言 → 定向反驳 → 立场表决 → 主控归纳。'; hint.style.color = 'var(--dim)'; }
 }
 
 // ===== 评审面板（M1）：把材料交给她的编程团队逐个抓点 =====
@@ -1481,40 +1830,38 @@ let DISCUSS_DATA = null;  // 归一后的上一次讨论结果
 
 // 发一次讨论：空议题先拦；按钮禁用 + 提示防假死（多人格多轮多段串行，最慢的一块）。
 async function runDiscuss() {
-  if (DISCUSSING) return;
+  if (DISCUSSING) { toast('上一轮开会还没结束，等它跑完再点。', true); return; }
   const hint = document.getElementById('discuss-hint');
   const btn = document.getElementById('btn-discuss');
+  const btnAgent = document.getElementById('btn-discuss-agent');
   const resultEl = document.getElementById('discuss-result');
   const topicInput = document.getElementById('discuss-topic');
   const contextInput = document.getElementById('discuss-context');
   const topic = topicInput ? String(topicInput.value || '').trim() : '';
   const context = contextInput ? String(contextInput.value || '').trim() : '';
   if (!topic) {
-    if (hint) { hint.textContent = '先填一个讨论议题。'; hint.style.color = 'var(--dim)'; }
+    flagDiscussTopic(hint, topicInput, !!context);
     return;
   }
   DISCUSSING = true;
   if (btn) btn.disabled = true;
-  if (hint) { hint.textContent = '她的团队正在开会：发言 → 反驳 → 表决 → 归纳…'; hint.style.color = 'var(--dim)'; }
-  // 等待可见性（深化十）：2.5s 轮询 status 读 phase（发言→反驳→表决→归纳）+ 真实已用时；轮询失败静默降级。
-  const startedAt = Date.now();
-  let phase = '';
-  const paintWait = () => {
-    if (!resultEl) return;
-    resultEl.textContent = '';
-    const seg = CodingBoard.progressLabel(phase) || '正在开会…（多人格多轮，可能要一会儿）';
-    resultEl.appendChild(boardEl('div', seg + ' · 已用时 ' + CodingBoard.formatElapsed(Date.now() - startedAt), 'empty'));
-  };
-  paintWait();
-  const clientToken = genProgressId();
-  const stopPoll = startProgressPoll('/api/coding/discuss/status', clientToken, (p) => {
-    if (p != null) phase = p;
-    paintWait();
+  if (btnAgent) btnAgent.disabled = true;  // 两个入口共用 single-flight，避免期间另一个按钮点了没反应
+  if (topicInput) topicInput.classList.remove('field-error');
+  const wsDir = currentWorkspaceDir();
+  const target = CURRENT_TASK ? ('工作区 ' + CURRENT_TASK + (wsDir ? '（' + wsDir + '）' : '')) : '沙箱项目本身（未选工作区）';
+  if (hint) { hint.textContent = '她的团队正在开会，只读 ' + target + ' 的真实代码…'; hint.style.color = 'var(--dim)'; }
+  // 等待可见性：状态卡本地 1s 连续计时；2.5s 轮询 status 推进阶段高亮（发言→反驳→表决→归纳）。
+  const card = startStatusCard(resultEl, {
+    title: '她的团队正在开会',
+    steps: [{ key: 'speech', label: '发言' }, { key: 'rebuttal', label: '反驳' }, { key: 'vote', label: '表决' }, { key: 'synthesis', label: '归纳' }],
+    note: '讨论对象：' + target + ' · 多人格多轮串行，可能要一会儿。'
   });
+  const clientToken = genProgressId();
+  const stopPoll = startProgressPoll('/api/coding/discuss/status', clientToken, (p) => card.setPhase(p));
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
   try {
-    const res = await post('/api/coding/discuss', { topic, context, clientToken }, { signal: controller.signal });
+    const res = await post('/api/coding/discuss', { topic, context, taskId: CURRENT_TASK || undefined, clientToken }, { signal: controller.signal });
     DISCUSS_DATA = CodingBoard.discussView((res && res.discussion) || {});
     renderDiscussResult();
     if (hint) hint.textContent = '会议结束。可把主控归纳的动作一键立成任务。';
@@ -1524,10 +1871,127 @@ async function runDiscuss() {
     if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '开会失败：' + msg, 'empty')); }
     if (hint) { hint.textContent = '开会失败。'; hint.style.color = 'var(--red)'; }
   } finally {
+    card.stop();
     stopPoll();
     clearTimeout(timeoutId);
     DISCUSSING = false;
     if (btn) btn.disabled = false;
+    if (btnAgent) btnAgent.disabled = false;
+  }
+}
+
+// 开会并执行：团队讨论 → 把共识/动作交给沙箱内的 Claude Code，在「当前工作区」里落地。
+// 讨论阶段沿用 discuss/status 的步进可见；执行阶段由 WebSocket 的 agent_* 事件推进对话流。
+async function runDiscussToAgent() {
+  if (DISCUSSING) { toast('上一轮开会还没结束，等它跑完再点。', true); return; }
+  const hint = document.getElementById('discuss-hint');
+  const btn = document.getElementById('btn-discuss');
+  const btnAgent = document.getElementById('btn-discuss-agent');
+  const resultEl = document.getElementById('discuss-result');
+  const topicInput = document.getElementById('discuss-topic');
+  const contextInput = document.getElementById('discuss-context');
+  const topic = topicInput ? String(topicInput.value || '').trim() : '';
+  const context = contextInput ? String(contextInput.value || '').trim() : '';
+  if (!topic) {
+    flagDiscussTopic(hint, topicInput, !!context);
+    return;
+  }
+  if (!CURRENT_TASK) {
+    if (hint) { hint.textContent = '先在左侧选一个工作区，Claude Code 要在里面改代码。'; hint.style.color = 'var(--red)'; }
+    toast('先选一个工作区', true);
+    return;
+  }
+  DISCUSSING = true;
+  if (btn) btn.disabled = true;
+  if (btnAgent) btnAgent.disabled = true;
+  if (topicInput) topicInput.classList.remove('field-error');
+  const wsDir = currentWorkspaceDir();
+  const wsLabel = '工作区 ' + CURRENT_TASK + (wsDir ? '（' + wsDir + '）' : '');
+  if (hint) { hint.textContent = '团队先开会（只读 ' + wsLabel + '），结束后交给 Claude Code 在同一目录执行…'; hint.style.color = 'var(--dim)'; }
+  const card = startStatusCard(resultEl, {
+    title: '她的团队正在开会（结束后交给 Claude Code）',
+    steps: [{ key: 'speech', label: '发言' }, { key: 'rebuttal', label: '反驳' }, { key: 'vote', label: '表决' }, { key: 'synthesis', label: '归纳' }],
+    note: wsLabel + ' · 多人格多轮串行，可能要一会儿。'
+  });
+  const clientToken = genProgressId();
+  const stopPoll = startProgressPoll('/api/coding/discuss/status', clientToken, (p) => card.setPhase(p));
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
+  try {
+    const res = await post('/api/coding/agents/team', { topic, context, taskId: CURRENT_TASK, clientToken }, { signal: controller.signal });
+    DISCUSS_DATA = CodingBoard.discussView((res && res.discussion) || {});
+    renderDiscussResult();
+    const run = res && res.run;
+    if (run && resultEl) watchAgentRun(resultEl, run);
+    const used = res && res.workspace;
+    if (hint) hint.textContent = '会议结束，Claude Code 已接手' + (used && used.dir ? '（' + used.dir + '）' : '') + '。执行状态见下方卡片，输出在中间对话流。';
+  } catch (e) {
+    DISCUSS_DATA = null;
+    const msg = (e && e.name === 'AbortError') ? longTaskTimeoutText() : e.message;
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '开会/执行失败：' + msg, 'empty')); }
+    if (hint) { hint.textContent = '开会/执行失败。'; hint.style.color = 'var(--red)'; }
+  } finally {
+    card.stop();
+    stopPoll();
+    clearTimeout(timeoutId);
+    DISCUSSING = false;
+    if (btn) btn.disabled = false;
+    if (btnAgent) btnAgent.disabled = false;
+  }
+}
+
+// 执行阶段可见性：/agents/team 返回时 Claude Code 已启动，这里 2s 轮询这次 run 的状态，
+// 连续计时 + 终态（完成/失败/已停止）落地，避免只有一行「已启动」然后毫无反馈。
+function watchAgentRun(resultEl, run) {
+  const startedAt = Date.parse(run.startedAt || '') || Date.now();
+  const card = boardEl('div', null, 'status-card');
+  const head = boardEl('div', null, 'status-head');
+  const dot = boardEl('span', null, 'status-dot');
+  head.appendChild(dot);
+  const titleEl = boardEl('span', 'Claude Code 正在工作区 ' + run.taskId + ' 里执行');
+  head.appendChild(titleEl);
+  const elapsedEl = boardEl('span', '00:00', 'status-elapsed');
+  head.appendChild(elapsedEl);
+  card.appendChild(head);
+  const noteEl = boardEl('div', 'runId ' + run.runId + ' · 模型 ' + run.model + ' · 输出见中间对话流，跑完回写任务板。', 'status-note');
+  card.appendChild(noteEl);
+  const tailEl = boardEl('div', '', 'status-note agent-tail');
+  card.appendChild(tailEl);
+  card.setAttribute('data-agent-run', run.runId);
+  resultEl.appendChild(card);
+  let stopped = false;
+  const paintElapsed = () => { elapsedEl.textContent = CodingBoard.formatElapsed(Date.now() - startedAt); };
+  paintElapsed();
+  const elapsedTimer = setInterval(paintElapsed, 1000);
+  const pollTimer = setInterval(async () => {
+    if (stopped) return;
+    let r = null;
+    try {
+      const data = await api('/api/coding/agents/' + encodeURIComponent(run.runId));
+      r = data && data.run;
+    } catch (e) { return; /* 单次轮询失败静默，保持上一帧 */ }
+    if (stopped || !r || !r.status || r.status === 'running') return;
+    stopped = true;
+    clearInterval(pollTimer);
+    clearInterval(elapsedTimer);
+    const label = { done: '已完成', failed: '失败', stopped: '已停止' }[r.status] || r.status;
+    dot.className = 'status-dot ' + (r.status === 'done' ? 'ok' : 'bad');
+    titleEl.textContent = 'Claude Code ' + label + '（工作区 ' + run.taskId + '）';
+    elapsedEl.textContent = '用时 ' + CodingBoard.formatElapsed((r.endedAt ? Date.parse(r.endedAt) : Date.now()) - startedAt);
+    noteEl.textContent = (r.result ? r.result + ' · ' : '') + '日志：' + (r.logFile || '—');
+  }, 2000);
+}
+
+// 把 Claude Code 的实时输出同步到讨论页的执行状态卡：抽屉盖住中间对话流时也能看到最近一段。
+function pushAgentTail(runId, text) {
+  if (!runId || !text) return;
+  const cards = document.querySelectorAll('[data-agent-run]');
+  for (let i = 0; i < cards.length; i++) {
+    if (cards[i].getAttribute('data-agent-run') !== String(runId)) continue;
+    const tail = cards[i].querySelector('.agent-tail');
+    if (!tail) continue;
+    const prev = String(tail.textContent || '').replace(/^最近输出：/, '');
+    tail.textContent = '最近输出：' + (prev + '\n' + String(text)).slice(-400);
   }
 }
 
@@ -1683,17 +2147,231 @@ async function commitDiscuss() {
   }
 }
 
+// ===== 看看方案：方向入口 → 团队出方案 → 点一条交给 5 人格下派任务 =====
+// 创新方向走灵感小组（diverge，3 人：发明家 / 类比迁移 / 逆向假设）；
+// 其余方向走工程评估者（discuss，按方向挑人）。两套人格命名空间不混用。
+const PLAN_DIRECTIONS = [
+  { id: 'innovate', label: '看看方案（进行创新）', sub: '灵感小组 · 3 人发散', mode: 'diverge' },
+  { id: 'security', label: '看看方案（安全）', sub: '安全审查 + 架构', mode: 'discuss', personaIds: ['security', 'architect'] },
+  { id: 'performance', label: '看看方案（性能）', sub: '性能优化 + 架构', mode: 'discuss', personaIds: ['performance', 'architect'] },
+  { id: 'test', label: '看看方案（测试）', sub: '测试工程师', mode: 'discuss', personaIds: ['qa'] },
+  { id: 'product', label: '看看方案（产品）', sub: '产品负责人', mode: 'discuss', personaIds: ['product'] },
+  { id: 'arch', label: '看看方案（架构）', sub: '架构师', mode: 'discuss', personaIds: ['architect'] },
+  { id: 'all', label: '看看方案（全员）', sub: '5 人格齐上', mode: 'discuss' }
+];
+let PLAN_DIRECTION = 'innovate';
+let PLAN_ITEMS = [];      // 当前结果里的方案条目，供下派时按下标取
+let PLANNING = false;     // 出方案 single-flight
+let DISPATCHING = false;  // 下派 single-flight
+
+function toggleMoreMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = document.getElementById('more-menu');
+  if (menu) menu.classList.toggle('open');
+}
+// 点空白处收起「⋯」菜单（按钮自身的 click 已被 stopPropagation 拦下）
+document.addEventListener('click', () => {
+  const menu = document.getElementById('more-menu');
+  if (menu) menu.classList.remove('open');
+});
+
+function openPlans() {
+  const modal = document.getElementById('plans-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  renderPlanDirs();
+  const input = document.getElementById('plan-topic');
+  if (input) setTimeout(() => input.focus(), 30);
+}
+
+function closePlans() {
+  const modal = document.getElementById('plans-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function setPlanDir(id) {
+  PLAN_DIRECTION = id;
+  renderPlanDirs();
+  const dir = PLAN_DIRECTIONS.find(d => d.id === id);
+  const hint = document.getElementById('plan-hint');
+  if (dir && hint) {
+    hint.textContent = dir.label + ' · ' + dir.sub + '：写下要解决的问题，再点右边按钮。';
+    hint.style.color = 'var(--dim)';
+  }
+}
+
+function renderPlanDirs() {
+  const wrap = document.getElementById('plan-dirs');
+  if (!wrap) return;
+  wrap.textContent = '';
+  PLAN_DIRECTIONS.forEach(dir => {
+    const btn = boardEl('button', null, 'plan-dir' + (dir.id === PLAN_DIRECTION ? ' on' : ''));
+    btn.appendChild(boardEl('span', dir.label));
+    btn.appendChild(boardEl('span', dir.sub, 'pd-sub'));
+    btn.onclick = () => setPlanDir(dir.id);
+    wrap.appendChild(btn);
+  });
+}
+
+function planTitle(text, i) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s ? (s.length > 80 ? s.slice(0, 80) + '…' : s) : ('方案 ' + (i + 1));
+}
+
+// 出方案：创新走 diverge（点子），其余走 discuss（主控归纳的动作）
+async function runPlans() {
+  if (PLANNING) { toast('上一轮还在出方案，等它跑完再点。', true); return; }
+  const dir = PLAN_DIRECTIONS.find(d => d.id === PLAN_DIRECTION) || PLAN_DIRECTIONS[0];
+  const input = document.getElementById('plan-topic');
+  const topic = input ? String(input.value || '').trim() : '';
+  const hint = document.getElementById('plan-hint');
+  const btn = document.getElementById('btn-plan-run');
+  const resultEl = document.getElementById('plan-result');
+  if (!topic) {
+    if (input) { input.classList.add('field-error'); input.focus(); }
+    if (hint) { hint.textContent = '先写下要解决什么问题。'; hint.style.color = 'var(--red)'; }
+    return;
+  }
+  if (input) input.classList.remove('field-error');
+  PLANNING = true;
+  PLAN_ITEMS = [];
+  if (btn) { btn.disabled = true; btn.textContent = '出方案中…'; }
+  if (hint) { hint.textContent = dir.label + '：' + dir.sub + ' 正在看，可能要一会儿…'; hint.style.color = 'var(--dim)'; }
+
+  const card = startStatusCard(resultEl, {
+    title: dir.mode === 'diverge' ? '灵感小组正在发散' : '她的团队正在给方案',
+    steps: dir.mode === 'diverge' ? [] : [{ key: 'speech', label: '发言' }, { key: 'synthesis', label: '归纳' }],
+    note: '议题：' + topic
+  });
+  const clientToken = genProgressId();
+  const stopPoll = dir.mode === 'diverge'
+    ? () => {}
+    : startProgressPoll('/api/coding/discuss/status', clientToken, (p) => card.setPhase(p));
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
+
+  try {
+    let items;
+    if (dir.mode === 'diverge') {
+      const res = await post('/api/coding/diverge', { topic }, { signal: controller.signal });
+      if (res && res.success === false) throw new Error(res.error || '发散失败');
+      const result = (res && res.result) || {};
+      const selected = new Set(result.selected || []);
+      const ideas = (result.ideas || []).filter(it => !selected.size || selected.has(it.ideaId));
+      items = ideas.map(it => ({
+        title: it.title || '（无标题点子）',
+        desc: it.oneLiner || '',
+        meta: [it.persona, (it.tags || []).join('/')].filter(Boolean).join(' · ')
+      }));
+    } else {
+      const body = { topic, rounds: 1, vote: false, clientToken, taskId: CURRENT_TASK || undefined };
+      if (dir.personaIds) body.personaIds = dir.personaIds;
+      const res = await post('/api/coding/discuss', body, { signal: controller.signal });
+      const vm = CodingBoard.discussView((res && res.discussion) || {});
+      const texts = vm.actions.length ? vm.actions : (vm.consensus.length ? vm.consensus : (vm.synthesis ? [vm.synthesis] : []));
+      items = texts.map((t, i) => ({ title: planTitle(t, i), desc: String(t), meta: dir.sub }));
+    }
+    PLAN_ITEMS = items;
+    renderPlanCards(resultEl, items, dir);
+    if (hint) {
+      hint.textContent = items.length
+        ? '出了 ' + items.length + ' 条方案。点任意一条右侧「交给 5 人格下派」，会先评估再立成任务。'
+        : '这一轮没出可用的方案，换个方向或把问题写具体点再试。';
+      hint.style.color = items.length ? 'var(--dim)' : 'var(--amber)';
+    }
+  } catch (e) {
+    PLAN_ITEMS = [];
+    const msg = (e && e.name === 'AbortError') ? longTaskTimeoutText() : e.message;
+    resultEl.textContent = '';
+    resultEl.appendChild(boardEl('div', '出方案失败：' + msg, 'empty'));
+    if (hint) { hint.textContent = '出方案失败。'; hint.style.color = 'var(--red)'; }
+  } finally {
+    card.stop();
+    stopPoll();
+    clearTimeout(timeoutId);
+    PLANNING = false;
+    if (btn) { btn.disabled = false; btn.textContent = '让团队给方案'; }
+  }
+}
+
+function renderPlanCards(resultEl, items, dir) {
+  resultEl.textContent = '';
+  if (!items.length) {
+    resultEl.appendChild(boardEl('div', '这一轮没出方案。', 'empty'));
+    return;
+  }
+  resultEl.appendChild(boardEl('div', dir.label + ' · ' + dir.sub, 'board-sec'));
+  items.forEach((item, i) => {
+    const cardEl = boardEl('div', null, 'plan-card');
+    cardEl.appendChild(boardEl('div', item.title, 'pc-title'));
+    if (item.desc && item.desc !== item.title) cardEl.appendChild(boardEl('div', item.desc, 'pc-desc'));
+    const foot = boardEl('div', null, 'pc-foot');
+    foot.appendChild(boardEl('span', item.meta || '', 'hint'));
+    const go = boardEl('button', '↳ 交给 5 人格下派', 'primary');
+    go.onclick = () => dispatchPlan(i, go);
+    foot.appendChild(go);
+    cardEl.appendChild(foot);
+    resultEl.appendChild(cardEl);
+  });
+}
+
+// 下派：这条方案 → 5 人格评估（review）→ 每人的可执行项立成任务
+async function dispatchPlan(index, btn) {
+  const item = PLAN_ITEMS[index];
+  if (!item) return;
+  if (DISPATCHING) { toast('上一条还在下派，等它跑完', true); return; }
+  DISPATCHING = true;
+  if (btn) { btn.disabled = true; btn.textContent = '下派中…'; }
+  const resultEl = document.getElementById('plan-result');
+  const statusWrap = document.createElement('div');
+  statusWrap.style.marginBottom = '8px';
+  if (resultEl.firstChild) resultEl.insertBefore(statusWrap, resultEl.firstChild);
+  else resultEl.appendChild(statusWrap);
+
+  const card = startStatusCard(statusWrap, {
+    title: '5 人格正在评估这条方案',
+    note: '评估完会把每人的可执行项立成任务板条目。'
+  });
+  const token = genProgressId();
+  const stopPoll = startProgressPoll('/api/coding/review/status', token, (p) => card.setPhase(p));
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), LONG_TASK_TIMEOUT_MS);
+
+  try {
+    const target = '方案：' + item.title + (item.desc && item.desc !== item.title ? ('\n\n' + item.desc) : '');
+    const res = await post('/api/coding/review', { target, kind: 'plan', clientToken: token }, { signal: controller.signal });
+    const findings = (res && res.review && Array.isArray(res.review.findings)) ? res.review.findings : [];
+    if (!findings.length) { toast('5 人格没给出可执行项', true); return; }
+    const commit = await post('/api/coding/review/commit', { findings, kind: 'plan', topic: item.title });
+    const created = (commit && commit.created) || [];
+    toast('已下派 ' + created.length + ' 条任务');
+    closePlans();
+    openBoard('tasks');
+  } catch (e) {
+    const msg = (e && e.name === 'AbortError') ? longTaskTimeoutText() : e.message;
+    toast('下派失败：' + msg, true);
+  } finally {
+    card.stop();
+    stopPoll();
+    clearTimeout(timeoutId);
+    statusWrap.remove();
+    DISPATCHING = false;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '↳ 交给 5 人格下派'; }
+  }
+}
+
 // 运行 / 巡检告警（M2，只读）：切到 Tab 才拉一次，不轮询；无任何写端点。
 async function renderRunsPane() {
   const pane = document.getElementById('board-runs');
   if (!pane) return;
   pane.textContent = '';
   pane.appendChild(boardEl('div', '加载中…', 'empty'));
-  let runsRes, alertsRes;
+  let runsRes, alertsRes, agentsRes;
   try {
-    [runsRes, alertsRes] = await Promise.all([
+    [runsRes, alertsRes, agentsRes] = await Promise.all([
       api('/api/coding/runs?limit=20'),
-      api('/api/coding/alerts?limit=10')
+      api('/api/coding/alerts?limit=10'),
+      api('/api/coding/agents').catch(() => ({ runs: [] }))
     ]);
   } catch (e) {
     pane.textContent = '';
@@ -1703,6 +2381,35 @@ async function renderRunsPane() {
   pane.textContent = '';
   const runs = CodingBoard.runsView((runsRes && runsRes.runs) || [], 20);
   const alerts = CodingBoard.alertsView((alertsRes && alertsRes.alerts) || [], 10);
+  const agentRuns = (agentsRes && agentsRes.runs) || [];
+
+  // 沙箱内 Claude Code 的运行记录：在跑的可一键停止（Windows 下连子进程树一起结束）
+  pane.appendChild(boardEl('div', 'Claude Code 运行（最近 ' + agentRuns.length + ' 条）', 'board-sec'));
+  if (!agentRuns.length) {
+    pane.appendChild(boardEl('div', '还没启动过。去「讨论」页开会并执行即可。', 'empty'));
+  } else {
+    agentRuns.forEach(run => {
+      const row = boardEl('div', null, 'board-row');
+      const main = boardEl('div', null, 'board-main');
+      main.appendChild(boardEl('div', run.title || run.taskId || run.runId, 'board-title'));
+      const meta = boardEl('div', null, 'board-meta');
+      const statusLabel = { running: '在跑', done: '完成', failed: '失败', stopped: '已停止' }[run.status] || run.status;
+      meta.appendChild(boardEl('span', statusLabel, 'board-badge ' + (run.status === 'done' ? 'ok' : (run.status === 'failed' ? 'bad' : ''))));
+      meta.appendChild(boardEl('span', '模型 ' + run.model, 'board-badge'));
+      meta.appendChild(boardEl('span', '工作区 ' + run.taskId, 'board-badge'));
+      meta.appendChild(boardEl('span', run.startedAt || '', 'board-badge'));
+      main.appendChild(meta);
+      if (run.result) main.appendChild(boardEl('div', run.result, 'board-desc'));
+      if (run.error) main.appendChild(boardEl('div', run.error, 'board-desc'));
+      row.appendChild(main);
+      if (run.status === 'running') {
+        const stopBtn = boardEl('button', '停止', 'primary');
+        stopBtn.onclick = () => stopAgentRun(run.runId);
+        row.appendChild(stopBtn);
+      }
+      pane.appendChild(row);
+    });
+  }
 
   pane.appendChild(boardEl('div', '运行记录（最近 ' + runs.length + ' 条）', 'board-sec'));
   if (!runs.length) {
@@ -1738,6 +2445,19 @@ async function renderRunsPane() {
       row.appendChild(main);
       pane.appendChild(row);
     });
+  }
+}
+
+// 停止一次 Claude Code 运行（后端会连子进程树一起结束）
+async function stopAgentRun(runId) {
+  if (!runId) return;
+  try {
+    const r = await post('/api/coding/agents/' + encodeURIComponent(runId) + '/stop', {});
+    if (r.success === false) throw new Error(r.message || r.error || '停止失败');
+    toast('已请求停止 ' + runId);
+    renderRunsPane();
+  } catch (e) {
+    toast(e.message, true);
   }
 }
 

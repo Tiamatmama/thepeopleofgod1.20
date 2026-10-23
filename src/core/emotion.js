@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomicSync } = require('../storage/atomicWrite');
+const evolutionParams = require('./evolutionParams').instance;
 
 // 情绪状态层：把「她此刻什么心情」放在对话上下文之外，持久化保存，让心情能跨轮、跨重启延续。
 // 设计要点（对应「情感连续性」方案）：
@@ -27,6 +29,14 @@ const NOISE_SIGMA = 0.008;            // 快层随机扰动幅度
 
 const HISTORY_LIMIT = 100;
 const STORAGE_PATH = path.join(__dirname, '../../data/emotion_state.json');
+
+// 内部信号（回流环）：角色自身行为（如自主发言被冷落 / 被回应）反过来给情绪带来的涟漪。
+// 默认关，须显式开启（INTERNAL_SIGNAL_ENABLED=true）；单次强度有上限、同一来源有冷却，
+// 且只动快层、不回写慢层——内部信号只是这一轮的心情涟漪，不许把长期底色带跑。
+// 「滤波步长 / 强度上限」两个参数已外置到进化参数层（evolutionParams），代码默认值仍是
+// 0.08 / 0.35，运行时先查 data/evolution/params.json 的覆盖值——于是参数过闸即可生效，无需改源码。
+const INTERNAL_COOLDOWN_MS = 60 * 1000; // 同一来源两次内部信号的最小间隔
+const INTERNAL_LAST_AT_CAP = 1000;      // 冷却账本条目上限：超过才清扫，平时零开销
 
 // 情绪信号（语义类型）→ 7 维目标映射：值为该维的权重，权重越大越接近满值。
 // angry 归到 sad+anxious；jealous 略带 anxious；calm 只在真正平静时生效。
@@ -61,6 +71,8 @@ class EmotionModule {
   constructor() {
     // 每档状态：{ fast, slow, baseline, history, fastAt, slowAt, baselineAt }
     this.states = {};
+    // 内部信号节流：记录「某个来源 × 某档」上次写入的时间
+    this.internalLastAt = {};
     this.load();
   }
 
@@ -100,7 +112,8 @@ class EmotionModule {
 
   save() {
     try {
-      fs.writeFileSync(STORAGE_PATH, JSON.stringify({ version: 1, states: this.states }, null, 2), 'utf8');
+      // 原子写：先写临时文件再 rename，崩溃/断电时不会留下半截 JSON 导致下次读取失败
+      writeJsonAtomicSync(STORAGE_PATH, { version: 1, states: this.states });
     } catch (error) {
       console.error('[情绪] 状态落盘失败:', error.message);
     }
@@ -275,6 +288,66 @@ class EmotionModule {
     this.save();
   }
 
+  // 内部信号开关：默认关，须显式开启。每次调用实时读环境变量，便于运行时开关与测试。
+  isInternalSignalEnabled() {
+    return process.env.INTERNAL_SIGNAL_ENABLED === 'true';
+  }
+
+  // 施加一条「内部信号」：角色自身行为（如自主发言被冷落 / 被回应）回流成情绪涟漪。
+  // 与外部输入的五重隔离：①默认关；②只认已知信号类型；③单次强度封顶；④同一来源有冷却；
+  // ⑤只推快层、绝不回写慢层。任何一步不满足都不写状态，返回 applied:false 并说明原因。
+  applyInternalSignal(signal, { sessionId = 'default', userId = 'default', source = 'internal' } = {}) {
+    if (!this.isInternalSignalEnabled()) {
+      return { applied: false, reason: 'disabled' };
+    }
+    const type = signal && signal.type;
+    if (!SIGNAL_TARGET_MAP[type]) {
+      return { applied: false, reason: 'unknown-signal' };
+    }
+    const now = Date.now();
+    const key = `${this.buildKey(sessionId, userId)}#${source}`;
+    if (now - (this.internalLastAt[key] || 0) < INTERNAL_COOLDOWN_MS) {
+      return { applied: false, reason: 'cooldown' };
+    }
+    const raw = Number(signal.intensity);
+    const intensity = Math.min(evolutionParams.get('internalIntensityCap'), Number.isFinite(raw) ? Math.max(0, raw) : 0);
+    if (!(intensity > 0)) {
+      return { applied: false, reason: 'zero-intensity' };
+    }
+
+    const state = this.getEmotionState(sessionId, userId);
+    this.advanceState(state);
+
+    const target = this.targetFromSignal([{ type, intensity }], state.baseline);
+    const gain = evolutionParams.get('internalFilterGain');
+    EMOTIONS.forEach((emotion) => {
+      if (target[emotion] === state.baseline[emotion]) return;
+      const next = state.fast[emotion] + gain * (target[emotion] - state.fast[emotion]);
+      const noise = (Math.random() * 2 - 1) * NOISE_SIGMA;
+      state.fast[emotion] = clamp01(next + noise);
+    });
+    // 刻意不跑慢层回写：内部信号只掀快层涟漪，不动周级底色
+
+    state.history.push({ emotions: { ...state.fast }, timestamp: now, origin: 'internal', source });
+    if (state.history.length > HISTORY_LIMIT) {
+      state.history.shift();
+    }
+    this.internalLastAt[key] = now;
+    this.pruneInternalLastAt(now);
+    this.save();
+    return { applied: true, type, intensity, source };
+  }
+
+  // 冷却账本清扫：只保留仍在冷却窗口内的记录——过期的既不再拦人，也没必要留着。
+  // 平时条目不多时零开销（仅比一次长度），超过上限才真正遍历回收，保证账本有界。
+  pruneInternalLastAt(now = Date.now()) {
+    const keys = Object.keys(this.internalLastAt);
+    if (keys.length <= INTERNAL_LAST_AT_CAP) return;
+    keys.forEach((k) => {
+      if (now - this.internalLastAt[k] >= INTERNAL_COOLDOWN_MS) delete this.internalLastAt[k];
+    });
+  }
+
   // 计算情绪状态（纯读取：只看不改）
   calculateEmotion(sessionId = 'default', userId = 'default') {
     const now = Date.now();
@@ -305,12 +378,6 @@ class EmotionModule {
   // 获取当前情绪状态（按时间投影到此刻，同样不写回）
   getCurrentEmotions(sessionId = 'default', userId = 'default') {
     return this.projectEmotions(sessionId, userId);
-  }
-
-  // 情绪时间衰减：把投影结果落盘（保留旧接口名）
-  decayEmotions(sessionId = 'default', userId = 'default') {
-    this.advanceState(this.getEmotionState(sessionId, userId));
-    this.save();
   }
 
   // 重置情绪状态

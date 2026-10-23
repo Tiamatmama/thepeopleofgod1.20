@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
 // 在场对话硬下限：会话文件里始终保留最近这么多条，任何一次归档都不会把它削得更少
@@ -63,11 +64,11 @@ class SessionManager {
   }
 
   generateSessionId() {
-    return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    return `session_${crypto.randomUUID()}`;
   }
 
   generateUserId() {
-    return `user_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    return `user_${crypto.randomUUID()}`;
   }
 
   normalizeName(name) {
@@ -76,6 +77,54 @@ class SessionManager {
 
   getSessionName(session) {
     return this.normalizeName(session && session.characterConfig && session.characterConfig.name);
+  }
+
+  // 人设世代档案。老会话没有这个字段，getPersona 会懒初始化成 founding=true / version=1，
+  // 不改变现有记忆键，也不会因为升级代码把旧档读丢
+  createPersona(overrides = {}) {
+    const src = overrides && typeof overrides === 'object' ? overrides : {};
+    return {
+      lineageId: typeof src.lineageId === 'string' && src.lineageId.trim()
+        ? src.lineageId.trim()
+        : `p_${crypto.randomUUID().slice(0, 8)}`,
+      version: Number.isFinite(Number(src.version)) && Number(src.version) > 0
+        ? Math.floor(Number(src.version))
+        : 1,
+      founding: src.founding !== false,
+      cutoverAt: Number(src.cutoverAt) || 0,
+      updatedAt: Number(src.updatedAt) || 0
+    };
+  }
+
+  getPersona(sessionId) {
+    const session = this.sessions[sessionId];
+    if (!session) return null;
+    if (!session.persona) {
+      session.persona = this.createPersona({ founding: true });
+      this.saveSession(sessionId);
+    }
+    return session.persona;
+  }
+
+  // 两个角色名算不算「同一个人」：完全相同，或一方包含另一方（「苏念安」→「苏念安（三年后）」）。
+  // 只有名字完全对不上时才当成换了个不相干的角色
+  isSamePersonaName(oldName, newName) {
+    const a = this.normalizeName(oldName);
+    const b = this.normalizeName(newName);
+    return a === b || a.includes(b) || b.includes(a);
+  }
+
+  // 记忆 / 称呼 / 自我模型用的用户键：
+  //  - founding 世代：沿用原始 userId，老数据零迁移
+  //  - 换成不相干角色后：拼上 @lineageId，旧档原样封存，新角色从自己的新档开始
+  getScopedUserId(sessionId, userId) {
+    const base = (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'default';
+    const session = this.sessions[sessionId];
+    if (!session) return base;
+    const persona = this.getPersona(sessionId);
+    if (!persona || persona.founding) return base;
+    const suffix = `@${persona.lineageId}`;
+    return base.endsWith(suffix) ? base : `${base}${suffix}`;
   }
 
   findByName(name) {
@@ -126,7 +175,11 @@ class SessionManager {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       users: {},
-      isActive: true
+      isActive: true,
+      // 人设世代：lineageId 标识「同一个角色的连续人生」，version 是第几版人设。
+      // founding=true 表示记忆仍落在原始 userId 档里；cutoverAt 是最近一次改人设的时间，
+      // 早于它的旧记忆不删，只在召回时降权（见 memory.personaWeight）
+      persona: this.createPersona()
     };
 
     // 角色级「思考模式」开关：只有显式传了才落盘，未设置时交给上层按全局默认决定
@@ -152,7 +205,22 @@ class SessionManager {
     if (!session) {
       return null;
     }
-    
+
+    // 改人设分两种：
+    //  - 同一个角色的演化（名字没变，或名字互相包含）：旧记忆保留，升 version、记 cutoverAt，召回时降权
+    //  - 换了个不相干的角色（名字完全对不上）：开新 lineage，记忆/称呼/自我模型走新档，旧档原样封存
+    const persona = this.getPersona(sessionId);
+    const prevName = session.characterConfig.name;
+    const nameChanged = characterConfig.name !== undefined
+      && String(characterConfig.name).trim() !== String(prevName || '').trim();
+    const identityFields = ['name', 'age', 'personality', 'background'];
+    const identityChanged = identityFields.some(field =>
+      characterConfig[field] !== undefined
+      && String(characterConfig[field] === null ? '' : characterConfig[field])
+        !== String(session.characterConfig[field] === null ? '' : session.characterConfig[field] || '')
+    );
+    const unrelated = nameChanged && !this.isSamePersonaName(prevName, characterConfig.name);
+
     if (characterConfig.name !== undefined) {
       session.characterConfig.name = characterConfig.name;
     }
@@ -177,7 +245,26 @@ class SessionManager {
     if (characterConfig.thinkingEnabled !== undefined) {
       session.characterConfig.thinkingEnabled = characterConfig.thinkingEnabled === true;
     }
-    
+
+    if (identityChanged) {
+      const now = Date.now();
+      if (unrelated) {
+        // 换了个不相干的人：记忆、称呼、自我模型、归档各走各的新档；
+        // 会话级好感度归零，记忆库里的关系分也会随新档自然从 0 开始
+        session.persona = this.createPersona({ founding: false, cutoverAt: now, updatedAt: now });
+        Object.values(session.users || {}).forEach(user => {
+          if (user) user.relationshipScore = 0;
+        });
+        console.log(`[SessionManager] 角色换代：${prevName} → ${session.characterConfig.name}（新 lineage ${session.persona.lineageId}）`);
+      } else {
+        // 同一个角色的自然演化：只升版本、记切点，旧记忆不删也不挪档
+        persona.version = (persona.version || 1) + 1;
+        persona.cutoverAt = now;
+        persona.updatedAt = now;
+        console.log(`[SessionManager] 人设演化：${session.characterConfig.name} → v${persona.version}（旧记忆降权）`);
+      }
+    }
+
     session.updatedAt = Date.now();
     this.saveSession(sessionId);
     return session;
@@ -300,8 +387,12 @@ class SessionManager {
   addConversationMessage(sessionId, userId, message) {
     const user = this.getUser(sessionId, userId);
     if (user) {
+      const persona = this.getPersona(sessionId);
       user.conversationHistory.push({
         ...message,
+        // 消息属于哪个人设世代：换到不相干角色后，只回看新世代的消息；
+        // 老消息没有这个字段，按「开国世代」处理（founding 会话照常全读）
+        personaLineageId: persona ? persona.lineageId : undefined,
         // 消息自带时间就用自带的（保持真实发生时刻），否则按写入时刻补
         timestamp: message.timestamp || Date.now()
       });
@@ -333,7 +424,11 @@ class SessionManager {
     const user = this.getUser(sessionId, userId);
     if (!user) return [];
 
-    const all = user.conversationHistory;
+    const persona = this.getPersona(sessionId);
+    // 换成不相干角色之后只回看新世代的消息；founding 会话（以及升级前的旧消息）照常全读
+    const all = (persona && persona.founding === false)
+      ? user.conversationHistory.filter(msg => msg && msg.personaLineageId === persona.lineageId)
+      : user.conversationHistory;
     const start = Math.max(0, all.length - limit);
     const history = all.slice(start);
 
@@ -422,7 +517,9 @@ class SessionManager {
     );
     if (kept.length === 0) return [];
 
-    const entries = this.readArchive(sessionId, userId);
+    // 归档跟着人设世代走：换过不相干角色后，新角色的沉底段不与旧角色的归档混在一起
+    const scopedUserId = this.getScopedUserId(sessionId, userId);
+    const entries = this.readArchive(sessionId, scopedUserId);
     let seq = this.getNextArchiveSeq(entries) - 1;
     kept.forEach(msg => {
       seq += 1;
@@ -439,14 +536,15 @@ class SessionManager {
       });
     });
 
-    if (!this.saveArchive(sessionId, userId, entries)) {
+    if (!this.saveArchive(sessionId, scopedUserId, entries)) {
       return [];
     }
-    console.log(`[SessionManager] 归档 ${kept.length} 条旧对话（${TIER_SUNK}段，${sessionId}/${userId}），累计 ${entries.length} 条`);
+    console.log(`[SessionManager] 归档 ${kept.length} 条旧对话（${TIER_SUNK}段，${sessionId}/${scopedUserId}），累计 ${entries.length} 条`);
 
     if (this.archiveHandler) {
       Promise.resolve()
-        .then(() => this.archiveHandler({ sessionId, userId, messages: kept }))
+        // 蒸馏产物也写进 scoped 档，保证换角色后旧记忆不回流
+        .then(() => this.archiveHandler({ sessionId, userId: scopedUserId, messages: kept }))
         .catch(error => console.error('[SessionManager] 归档后续处理失败:', error.message));
     }
 
@@ -462,7 +560,8 @@ class SessionManager {
       ? type.trim().slice(0, 12)
       : DEFAULT_ARCHIVE_TYPE;
 
-    const entries = this.readArchive(sessionId, userId);
+    const scopedUserId = this.getScopedUserId(sessionId, userId);
+    const entries = this.readArchive(sessionId, scopedUserId);
     const seq = this.getNextArchiveSeq(entries);
     const entry = {
       id: this.buildArchiveId(typeLabel, seq),
@@ -475,10 +574,10 @@ class SessionManager {
     };
     entries.push(entry);
 
-    if (!this.saveArchive(sessionId, userId, entries)) {
+    if (!this.saveArchive(sessionId, scopedUserId, entries)) {
       return null;
     }
-    console.log(`[SessionManager] 模型写入归档条目 ${entry.id}（${sessionId}/${userId}）`);
+    console.log(`[SessionManager] 模型写入归档条目 ${entry.id}（${sessionId}/${scopedUserId}）`);
     return entry;
   }
 
@@ -502,7 +601,8 @@ class SessionManager {
         .forEach(msg => tagged.push({ ...msg, archived: false }));
     }
     if (scope !== 'recent') {
-      this.readArchive(sessionId, userId).forEach(entry => {
+      // 归档按人设世代隔离；在场记录由 getConversationHistory 自己按 lineage 过滤
+      this.readArchive(sessionId, this.getScopedUserId(sessionId, userId)).forEach(entry => {
         tagged.push({
           id: entry.id,
           type: entry.type,

@@ -10,18 +10,17 @@ echo.
 
 cd /d "%~dp0.."
 
-rem 便携包优先用同包内置的 node，没有则回退到系统 PATH 上的 node
-set "NODE_PATH=%~dp0..\runtime\node.exe"
-if not exist "%NODE_PATH%" set "NODE_PATH=node"
+set NODE_PATH=C:\Users\yourname\.local\lib\nodejs\node.exe
 REM HTTPS only: listen on 41443, do NOT start HTTP 41888
 set SERVER_MODE=https
 
 echo [1/3] Check Node.js...
-"%NODE_PATH%" --version >nul 2>&1
-if errorlevel 1 (
+if not exist "%NODE_PATH%" (
     echo ERROR: Node.js not found!
     echo.
-    echo Please install Node.js, or put node.exe into runtime\
+    echo Please check: %NODE_PATH%
+    echo.
+    echo If path is wrong, edit this file.
     echo.
     pause
     exit /b 1

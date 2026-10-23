@@ -13,13 +13,17 @@ require('./config');
 
 const CONFIG_PATH = path.join(__dirname, '..', '..', 'data', 'oneBotConfig.json');
 
-// NapCat 的 HTTP 服务默认开在 3000；本项目自己占的是 41888，两者不冲突
+// NapCat / SnowLuma 的 HTTP 服务默认都开在 3000；本项目自己占的是 41888，两者不冲突
 const DEFAULT_HTTP_URL = 'http://127.0.0.1:3000';
 
-const FIELDS = ['httpUrl', 'accessToken'];
+// 支持的协议端。两者都讲 OneBot v11，HTTP 客户端通用，这里只用来存「用户选的是哪个」
+const BACKENDS = ['napcat', 'snowluma'];
+const DEFAULT_BACKEND = 'napcat';
+
+const FIELDS = ['backend', 'httpUrl', 'accessToken'];
 
 function emptyStore() {
-    return { httpUrl: '', accessToken: '' };
+    return { backend: '', httpUrl: '', accessToken: '' };
 }
 
 function loadStore() {
@@ -56,7 +60,9 @@ function pick(value, envKey, fallback = '') {
 }
 
 function getConfig() {
+    const backend = pick(store.backend, 'ONEBOT_BACKEND', DEFAULT_BACKEND).toLowerCase();
     return {
+        backend: BACKENDS.includes(backend) ? backend : DEFAULT_BACKEND,
         httpUrl: pick(store.httpUrl, 'ONEBOT_HTTP_URL', DEFAULT_HTTP_URL).replace(/\/+$/, ''),
         accessToken: pick(store.accessToken, 'ONEBOT_ACCESS_TOKEN', '')
     };
@@ -72,6 +78,7 @@ function mask(secret) {
 function getMasked() {
     const config = getConfig();
     return {
+        backend: config.backend,
         httpUrl: config.httpUrl,
         tokenMasked: mask(config.accessToken)
     };
@@ -92,6 +99,11 @@ function update(patch = {}) {
         if (typeof value !== 'string') return;
         const trimmed = value.trim();
         if (!trimmed) return; // 留空表示沿用已保存 / .env 的值
+        if (field === 'backend') {
+            const lower = trimmed.toLowerCase();
+            if (BACKENDS.includes(lower)) store.backend = lower;
+            return;
+        }
         store[field] = trimmed;
     });
     persist();

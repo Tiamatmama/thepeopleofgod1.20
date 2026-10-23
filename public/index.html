@@ -192,38 +192,6 @@
         .emotion-fill-inner.dependent { background: linear-gradient(90deg, #ff9a9e 0%, #fecfef 100%); }
         .emotion-fill-inner.calm { background: linear-gradient(90deg, #667eea 0%, #764ba2 100%); }
 
-        .relationship-ring {
-            width: 120px;
-            height: 120px;
-            border-radius: 50%;
-            background: conic-gradient(
-                #667eea 0deg,
-                #764ba2 var(--relationship-deg, 180deg),
-                rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-            );
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto 1rem;
-            position: relative;
-        }
-
-        .relationship-ring::before {
-            content: '';
-            position: absolute;
-            width: 90px;
-            height: 90px;
-            border-radius: 50%;
-            background: #1a1a2e;
-        }
-
-        .relationship-value {
-            position: relative;
-            font-size: 1.5rem;
-            font-weight: 700;
-            color: #ffffff;
-        }
-
         .relationship-stage {
             text-align: center;
             font-size: 0.9rem;
@@ -231,75 +199,6 @@
             margin-bottom: 0.5rem;
         }
         
-        /* 好感度变化动画 */
-        .affection-change-popup {
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            padding: 1.5rem 2.5rem;
-            background: rgba(0, 0, 0, 0.85);
-            border-radius: 12px;
-            z-index: 1000;
-            animation: popupAnim 2s ease-in-out forwards;
-            border: 2px solid;
-        }
-        
-        .affection-change-popup.positive {
-            border-color: #48bb78;
-        }
-        
-        .affection-change-popup.negative {
-            border-color: #fc8181;
-        }
-        
-        .affection-change-popup.neutral {
-            border-color: #a0aec0;
-        }
-        
-        .affection-change-value {
-            font-size: 2.5rem;
-            font-weight: 700;
-            text-align: center;
-            margin-bottom: 0.5rem;
-        }
-        
-        .affection-change-value.positive {
-            color: #48bb78;
-        }
-        
-        .affection-change-value.negative {
-            color: #fc8181;
-        }
-        
-        .affection-change-value.neutral {
-            color: #a0aec0;
-        }
-        
-        .affection-change-reason {
-            font-size: 0.9rem;
-            color: #e2e8f0;
-            text-align: center;
-        }
-        
-        @keyframes popupAnim {
-            0% {
-                opacity: 0;
-                transform: translate(-50%, -50%) scale(0.5);
-            }
-            20% {
-                opacity: 1;
-                transform: translate(-50%, -50%) scale(1);
-            }
-            80% {
-                opacity: 1;
-                transform: translate(-50%, -50%) scale(1);
-            }
-            100% {
-                opacity: 0;
-                transform: translate(-50%, -70%) scale(0.8);
-            }
-        }
         
         /* 开发者设置开关 */
         .toggle-switch {
@@ -558,6 +457,37 @@
             margin-bottom: 0.25rem;
         }
 
+        .character-bg-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            margin-bottom: 0.25rem;
+        }
+
+        .character-bg-toggle {
+            background: transparent;
+            border: 1px solid #667eea;
+            color: #a3b3f5;
+            border-radius: 4px;
+            padding: 0 0.5rem;
+            font-size: 0.75rem;
+            line-height: 1.6;
+            cursor: pointer;
+        }
+
+        .character-background {
+            white-space: pre-wrap;
+            color: #cbd5e0;
+        }
+
+        .character-background.collapsed {
+            max-height: 4.5rem;
+            overflow: hidden;
+            -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+            mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+        }
+
         .memory-item {
             background: rgba(255, 255, 255, 0.05);
             border-radius: 6px;
@@ -709,6 +639,7 @@
             <button class="nav-tab" onclick="showTab('user-chat')" id="user-chat-tab" style="display: none;">用户对话</button>
             <button class="nav-tab" onclick="showTab('semantic')" id="semantic-tab">语义分析</button>
             <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
+            <button class="nav-tab" onclick="showTab('settings')" id="settings-tab-btn">⚙️ 设置</button>
             <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">🔬 研究平台</button>
             <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">💻 编程沙箱</button>
         </div>
@@ -754,13 +685,8 @@
         </div>
 
         <div class="panel">
-            <div class="panel-title">好感度</div>
-            <div class="relationship-ring" id="relationship-ring"></div>
+            <div class="panel-title">关系</div>
             <div class="relationship-stage" id="relationship-stage">陌生人</div>
-            <div style="text-align: center;">
-                <span class="relationship-value" id="relationship-value">0</span>
-                <span style="color: #a0aec0; font-size: 0.9rem;"> / 100</span>
-            </div>
         </div>
 
         <div class="panel">
@@ -948,6 +874,7 @@
                     </div>
                     <div style="display: flex; gap: 0.5rem;">
                         <button class="btn btn-primary" onclick="saveCharacter()">保存角色</button>
+                        <button class="btn btn-secondary" onclick="evolveCharacter()" id="evolve-char-btn" style="display: none;">让她写下现在的自己</button>
                         <button class="btn btn-danger" onclick="deleteCharacter()" id="delete-char-btn" style="display: none;">删除角色</button>
                         <button class="btn btn-secondary" onclick="clearCharacterForm()">清空表单</button>
                     </div>
@@ -991,6 +918,20 @@
                 <div id="learned-examples" style="max-height: 400px; overflow-y: auto;"></div>
                 <button class="btn btn-secondary" onclick="loadLearnedExamples()" style="margin-top: 1rem;">刷新学习数据</button>
             </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">跨话题联想（观察）</div>
+            <div style="color: #a0aec0; font-size: 0.8rem; margin-bottom: 0.5rem;">REM 阶段自发串出的跨话题关联，仅供观察，不参与对话。</div>
+            <div id="memory-associations" style="max-height: 300px; overflow-y: auto;"></div>
+            <button class="btn btn-secondary" onclick="loadMemoryAssociations()" style="margin-top: 1rem;">刷新联想</button>
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">去重合并（可恢复）</div>
+            <div style="color: #a0aec0; font-size: 0.8rem; margin-bottom: 0.5rem;">巩固期把「正文完全相同」的记忆合并成一条。这里可一键撤销：被并入的条会复原、保留条权重扣回。</div>
+            <div id="memory-merged-groups" style="max-height: 300px; overflow-y: auto;"></div>
+            <button class="btn btn-secondary" onclick="loadMemoryMergedGroups()" style="margin-top: 1rem;">刷新合并记录</button>
         </div>
 
         <div class="panel">
@@ -1072,6 +1013,13 @@
             </div>
         </div>
 
+            </div>
+        </div>
+    </div>
+
+    <!-- 设置：把「自定义API / 全局服务 / QQ 对接 / 账号安全」集中到一个独立入口，免得埋在伪开发者面板里翻半天 -->
+    <div id="settings-tab" class="main-content hidden">
+        <div style="display: flex; flex-direction: column; gap: 1.5rem;">
         <div class="panel">
             <div class="panel-title">自定义API配置</div>
             <div id="custom-api-config" style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
@@ -1222,14 +1170,23 @@
             <div id="global-config-result" style="margin-top: 1rem; padding: 0.75rem; border-radius: 8px; display: none;"></div>
         </div>
 
-        <div class="panel">
-            <div class="panel-title">QQ 只读对接（OneBot v11 / NapCat）</div>
+        <div class="panel" id="qq-settings-panel">
+            <div class="panel-title">QQ 只读对接（OneBot v11）</div>
             <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
-                需要你自行安装 NapCat（或同类 OneBot 协议端）并登录 QQ，再把它的 HTTP 接口地址填到这里。
+                本系统通过 OneBot v11 协议对接 QQ 协议端，支持 <b>NapCat</b> 与 <b>SnowLuma</b>。
+                先自行安装并登录其中一个，再把它的 HTTP 接口地址填到这里。
+                <br><span style="color: #f6ad55;">协议端需自备：NapCat / SnowLuma 是各自独立的软件，本系统 / 本包不含，需你自行安装、登录自己的账号并开启 HTTP 服务。</span>
                 <span style="color: #f6ad55;">只读：本系统不会以你的账号发出任何消息</span>，仅能查看好友、群与历史消息。
             </div>
 
-            <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 1rem;">
+            <div style="display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 1rem;">
+                <div class="form-group">
+                    <label class="form-label">协议端</label>
+                    <select class="form-input" id="ob-backend" onchange="onOneBotBackendChange()">
+                        <option value="napcat">NapCat</option>
+                        <option value="snowluma">SnowLuma</option>
+                    </select>
+                </div>
                 <div class="form-group">
                     <label class="form-label">协议端 HTTP 地址</label>
                     <input type="text" class="form-input" id="ob-http-url" placeholder="http://127.0.0.1:3000">
@@ -1239,6 +1196,7 @@
                     <input type="password" class="form-input" id="ob-token">
                 </div>
             </div>
+            <div id="ob-backend-hint" style="font-size: 0.8rem; color: #a0aec0; line-height: 1.5;"></div>
 
             <div class="btn-group" style="margin-top: 1rem; align-items: center;">
                 <button class="btn btn-primary" onclick="saveOneBotConfig()">保存配置</button>
@@ -1272,9 +1230,75 @@
                 </div>
                 <div id="ob-detail-body"></div>
             </div>
+
+            <div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #2d3748;">
+                <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
+                    <div style="font-weight: 600; color: #667eea;">群聊白名单与发言规则</div>
+                    <button class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.2rem 0.6rem;" onclick="loadQQChatRules()">刷新</button>
+                    <button class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.2rem 0.6rem;" onclick="syncQQRuleGroups()">同步 SnowLuma 群列表</button>
+                </div>
+                <div style="color: #a0aec0; font-size: 0.85rem; line-height: 1.6; margin-bottom: 0.75rem;">
+                    名单外的群保持「@ 我才回」。名单内的群按各自规则开口；管理员 @ 我一次，之后 10 分钟内我会结合语境继续接话。
+                    管理员在群里发「闭嘴」可让我在该群静音，发「开嘴」恢复。
+                </div>
+                <div style="display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: 0.75rem;">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label class="form-label">手动添加群号</label>
+                        <input type="text" class="form-input" id="qq-rule-manual-group" placeholder="纯数字群号" style="min-width: 180px;">
+                    </div>
+                    <button class="btn btn-primary" onclick="addQQRuleGroup()">加入白名单</button>
+                </div>
+                <div id="qq-rule-result" style="margin-bottom: 0.75rem; padding: 0.6rem; border-radius: 8px; display: none; font-size: 0.85rem;"></div>
+                <div id="qq-rule-available" style="margin-bottom: 1rem;"></div>
+                <div id="qq-rule-list" class="ob-list" style="max-height: 420px;"></div>
+            </div>
         </div>
 
+        <div class="panel" id="account-security-panel">
+            <div class="panel-title">账号安全</div>
+            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
+                当前登录账号：<span id="security-username" style="color: #667eea;">--</span>
             </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1rem;">
+                <div class="form-group">
+                    <label class="form-label">旧密码</label>
+                    <input type="password" class="form-input" id="pwd-old" autocomplete="current-password">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">新密码</label>
+                    <input type="password" class="form-input" id="pwd-new" autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">确认新密码</label>
+                    <input type="password" class="form-input" id="pwd-confirm" autocomplete="new-password">
+                </div>
+            </div>
+            <div class="btn-group" style="margin-top: 1rem; align-items: center;">
+                <button class="btn btn-primary" onclick="submitChangePassword()">修改密码</button>
+                <span id="pwd-change-hint" style="font-size: 0.85rem;"></span>
+            </div>
+
+            <hr style="border: none; border-top: 1px solid rgba(255,255,255,0.1); margin: 1.5rem 0;">
+
+            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
+                忘记密码也能救：重置<b>不需要</b>旧密码，但<b>只认跑服务这台机器</b>。新密码留空就恢复成默认 <b>123456</b>。
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                <div class="form-group">
+                    <label class="form-label">要重置的账号</label>
+                    <input type="text" class="form-input" id="pwd-reset-username" placeholder="管理员">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">重置成（留空 = 123456）</label>
+                    <input type="text" class="form-input" id="pwd-reset-new" placeholder="123456">
+                </div>
+            </div>
+            <div class="btn-group" style="margin-top: 1rem; align-items: center;">
+                <button class="btn btn-danger" onclick="submitResetPassword()">重置密码</button>
+                <span id="pwd-reset-hint" style="font-size: 0.85rem;"></span>
+            </div>
+        </div>
+
         </div>
     </div>
 
@@ -1289,13 +1313,8 @@
         </div>
 
         <div class="panel">
-            <div class="panel-title">好感度</div>
-            <div class="relationship-ring" id="chat-relationship-ring"></div>
+            <div class="panel-title">关系</div>
             <div class="relationship-stage" id="chat-relationship-stage">陌生人</div>
-            <div style="text-align: center;">
-                <span class="relationship-value" id="chat-relationship-value">0</span>
-                <span style="color: #a0aec0; font-size: 0.9rem;"> / 100</span>
-            </div>
         </div>
 
         <div class="panel" style="grid-column: span 2;">
@@ -1494,10 +1513,13 @@
             document.getElementById('user-chat-tab-content').classList.toggle('hidden', tab !== 'user-chat');
             document.getElementById('semantic-tab-content').classList.toggle('hidden', tab !== 'semantic');
             document.getElementById('canvas-tab-content').classList.toggle('hidden', tab !== 'canvas');
+            document.getElementById('settings-tab').classList.toggle('hidden', tab !== 'settings');
             
             if (tab === 'pseudo-dev') {
                 loadRecentMemories();
                 loadLearnedExamples();
+                loadMemoryAssociations();
+                loadMemoryMergedGroups();
                 loadAddress();
                 loadCameraConfig();
                 loadScreenConfig();
@@ -1509,6 +1531,13 @@
             } else if (tab === 'canvas') {
                 initCanvas();
                 loadCanvasList();
+            } else if (tab === 'settings') {
+                loadCustomApiConfig();
+                loadGlobalConfig();
+                const secUser = document.getElementById('security-username');
+                if (secUser) secUser.textContent = localStorage.getItem('username') || '--';
+                if (currentUserRole === 'admin') loadOneBotConfig();
+                if (currentUserRole === 'admin') loadQQChatRules();
             } else if (tab === 'developer') {
                 loadSchedule();
                 loadBackups();
@@ -2008,7 +2037,7 @@
             document.getElementById('semantic-emotion').textContent = data.emotion.type;
             document.getElementById('semantic-intensity').textContent = data.emotion.intensity;
             document.getElementById('semantic-value').textContent = data.value;
-            document.getElementById('semantic-relation').textContent = data.relation.stage + ' (' + data.relation.score + ')';
+            document.getElementById('semantic-relation').textContent = data.relation.stage;
             document.getElementById('semantic-scene').textContent = data.scene || '(空)';
             document.getElementById('semantic-reply').textContent = data.reply.text;
             document.getElementById('semantic-reply-source').textContent = semanticSourceLabel(data.reply.source);
@@ -2172,8 +2201,6 @@
                     if (data.emotion) {
                         updateUserChatEmotions(data.emotion);
                     }
-                } else if (data.type === 'affection-update') {
-                    showAffectionChange(data.affectionChange);
                 } else if (data.type === 'tool-confirm-request') {
                     // 审批分流：主界面只弹主对话（chat）来源的审批。编码闭环（coding）与研究平台（research）
                     // 的审批各有归属页面处理，绝不窜到主界面；来源缺省按 chat 处理，保证主对话审批不丢。
@@ -2203,7 +2230,7 @@
                             messagesContainer.innerHTML += `
                                 <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: rgba(255,255,255,0.08); border-radius: 8px;">
                                     <div style="color: ${color}; font-size: 0.85rem;">${prefix}:</div>
-                                    <div style="color: #e2e8f0;">${data.data}</div>
+                                    <div style="color: #e2e8f0;">${sanitizeHTML(data.data)}</div>
                                 </div>
                             `;
                             messagesContainer.scrollTop = messagesContainer.scrollHeight;
@@ -2314,10 +2341,8 @@
         function updateRelationship(relationship) {
             if (!relationship) return;
             
-            const value = relationship.score || 0;
             const stage = relationship.stage || 'STRANGER';
             
-            document.getElementById('relationship-value').textContent = Math.round(value);
             document.getElementById('relationship-stage').textContent = {
                 STRANGER: '陌生人',
                 ACQUAINTANCE: '熟人',
@@ -2327,146 +2352,6 @@
                 DISLIKE: '反感',
                 HATE: '厌恶'
             }[stage];
-            
-            // 计算圆环角度（支持负数）
-            // 负数部分占一半，正数占一半
-            let deg;
-            if (value >= 0) {
-                deg = 180 + (value / 100) * 180;
-            } else {
-                deg = 180 + (value / 100) * 180; // 负数也按比例计算
-            }
-            document.getElementById('relationship-ring').style.setProperty('--relationship-deg', deg + 'deg');
-            
-            // 负数时改变颜色
-            const ring = document.getElementById('relationship-ring');
-            if (value < 0) {
-                ring.style.background = `conic-gradient(
-                    #fc8181 0deg,
-                    #e53e3e var(--relationship-deg, 180deg),
-                    rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-                )`;
-            } else {
-                ring.style.background = `conic-gradient(
-                    #667eea 0deg,
-                    #764ba2 var(--relationship-deg, 180deg),
-                    rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-                )`;
-            }
-        }
-        
-        // 显示好感度变化动画
-        function showAffectionChange(affectionChange) {
-            if (!affectionChange) return;
-            
-            const change = affectionChange.change || 0;
-            const reason = affectionChange.reason || '';
-            
-            // 创建弹出元素
-            const popup = document.createElement('div');
-            const type = change > 0 ? 'positive' : (change < 0 ? 'negative' : 'neutral');
-            popup.className = `affection-change-popup ${type}`;
-            
-            const changeText = change > 0 ? `+${change}` : `${change}`;
-            popup.innerHTML = `
-                <div class="affection-change-value ${type}">${changeText}</div>
-                <div class="affection-change-reason">${reason}</div>
-            `;
-            
-            document.body.appendChild(popup);
-            
-            // 2秒后移除
-            setTimeout(() => {
-                if (popup.parentNode) {
-                    popup.parentNode.removeChild(popup);
-                }
-            }, 2000);
-        }
-
-        function updateUserChatRelationship(relationship) {
-            if (!relationship) return;
-            
-            const value = relationship.score || 0;
-            const stage = relationship.stage || 'STRANGER';
-            
-            document.getElementById('chat-relationship-value').textContent = Math.round(value);
-            document.getElementById('chat-relationship-stage').textContent = {
-                STRANGER: '陌生人',
-                ACQUAINTANCE: '熟人',
-                FRIEND: '朋友',
-                CLOSE_FRIEND: '好友',
-                LOVER: '恋人',
-                DISLIKE: '反感',
-                HATE: '厌恶'
-            }[stage];
-            
-            // 计算圆环角度（支持负数）
-            let deg;
-            if (value >= 0) {
-                deg = 180 + (value / 100) * 180;
-            } else {
-                deg = 180 + (value / 100) * 180;
-            }
-            document.getElementById('chat-relationship-ring').style.setProperty('--relationship-deg', deg + 'deg');
-            
-            // 负数时改变颜色
-            const ring = document.getElementById('chat-relationship-ring');
-            if (value < 0) {
-                ring.style.background = `conic-gradient(
-                    #fc8181 0deg,
-                    #e53e3e var(--relationship-deg, 180deg),
-                    rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-                )`;
-            } else {
-                ring.style.background = `conic-gradient(
-                    #667eea 0deg,
-                    #764ba2 var(--relationship-deg, 180deg),
-                    rgba(255, 255, 255, 0.1) var(--relationship-deg, 180deg)
-                )`;
-            }
-        }
-
-        function updateUserChatEmotions(emotions) {
-            if (!emotions) return;
-            
-            const container = document.getElementById('chat-emotion-container');
-            if (!container) return;
-            
-            container.innerHTML = '';
-            
-            let dominantEmotion = 'calm';
-            let maxIntensity = emotions.calm;
-            
-            for (const [emotion, intensity] of Object.entries(emotions)) {
-                if (intensity > maxIntensity) {
-                    maxIntensity = intensity;
-                    dominantEmotion = emotion;
-                }
-                
-                const emotionNames = {
-                    happy: '愉悦', sad: '低落', shy: '害羞',
-                    anxious: '不安', jealous: '吃醋', dependent: '依赖', calm: '平静'
-                };
-                
-                const bar = document.createElement('div');
-                bar.className = 'emotion-bar';
-                bar.innerHTML = `
-                    <div class="emotion-label">${emotionNames[emotion]}</div>
-                    <div class="emotion-fill">
-                        <div class="emotion-fill-inner ${emotion}" style="width: ${intensity * 100}%"></div>
-                    </div>
-                    <div style="width: 40px; text-align: right; font-size: 0.8rem;">${Math.round(intensity * 100)}%</div>
-                `;
-                container.appendChild(bar);
-            }
-            
-            const dominantElement = document.getElementById('chat-dominant-emotion');
-            if (dominantElement) {
-                dominantElement.textContent = {
-                    happy: '愉悦', sad: '低落', shy: '害羞',
-                    anxious: '不安', jealous: '吃醋', dependent: '依赖', calm: '平静'
-                }[dominantEmotion];
-            }
         }
 
         let swearEnabled = false;
@@ -3064,6 +2949,7 @@
                     document.getElementById('char-session-id').value = result.session.sessionId;
                     document.getElementById('character-form-title').textContent = `编辑角色: ${characterConfig.name}`;
                     document.getElementById('delete-char-btn').style.display = 'inline-block';
+                    document.getElementById('evolve-char-btn').style.display = 'inline-block';
                     
                     document.getElementById('user-chat-tab').style.display = 'block';
                     renderCurrentCharacter(characterConfig);
@@ -3084,6 +2970,67 @@
             }
         }
         
+        // 让她基于最近的相处，自己写下下一版人设；旧记忆保留，只在召回时降权
+        async function evolveCharacter() {
+            const sessionId = document.getElementById('char-session-id').value;
+            if (!sessionId) {
+                alert('先保存角色，再让她写下现在的自己');
+                return;
+            }
+
+            const instructionInput = prompt('可选：这次想让她往哪个方向写？（留空就让她自己决定）', '');
+            if (instructionInput === null) return;
+
+            const btn = document.getElementById('evolve-char-btn');
+            const originalText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = '她正在回想…';
+
+            try {
+                const response = await secureFetch(`/api/session/${sessionId}/evolve`, {
+                    method: 'POST',
+                    body: JSON.stringify({ instruction: instructionInput.trim() })
+                });
+                const result = await response.json();
+
+                if (!result.success) {
+                    alert('失败：' + (result.message || '未知错误'));
+                    return;
+                }
+                if (!result.applied) {
+                    const hint = result.reason === 'no_change'
+                        ? '她说自己暂时没什么要改的。'
+                        : '这次她没能写出来，再试一次吧。';
+                    alert(result.letter ? `${hint}\n\n——她写给你的——\n${result.letter}` : hint);
+                    return;
+                }
+
+                const config = result.characterConfig || {};
+                document.getElementById('char-name').value = config.name || '';
+                document.getElementById('char-age').value = config.age || '';
+                document.getElementById('char-personality').value = config.personality || '';
+                document.getElementById('char-background').value = config.background || '';
+                document.getElementById('character-form-title').textContent =
+                    `编辑角色: ${config.name || ''}（第 ${result.version || 1} 版）`;
+
+                if (currentSession && currentSession.sessionId === sessionId) {
+                    currentSession.characterConfig = { ...(currentSession.characterConfig || {}), ...config };
+                    localStorage.setItem('current-session', JSON.stringify(currentSession));
+                    localStorage.setItem('character-setting', JSON.stringify(currentSession.characterConfig));
+                    renderCurrentCharacter(currentSession.characterConfig);
+                }
+
+                alert(`她写下了第 ${result.version || 1} 版自己。\n\n——她留给你的信——\n${result.letter || ''}`);
+                loadCharacterList();
+            } catch (error) {
+                console.error('人设演化失败:', error);
+                alert('失败，请重试');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
+        }
+
         let exampleDialogs = [];
         
         async function loadUserBots() {
@@ -3117,6 +3064,7 @@
             renderCharBackgroundWeight(1);
             document.getElementById('character-form-title').textContent = '新建角色';
             document.getElementById('delete-char-btn').style.display = 'none';
+            document.getElementById('evolve-char-btn').style.display = 'none';
         }
         
         async function loadCharacterList() {
@@ -3187,6 +3135,7 @@
                     
                     document.getElementById('character-form-title').textContent = `编辑角色: ${config.name}`;
                     document.getElementById('delete-char-btn').style.display = 'inline-block';
+                    document.getElementById('evolve-char-btn').style.display = 'inline-block';
                 } else {
                     alert('加载角色失败: ' + (result.message || '未知错误'));
                 }
@@ -3218,7 +3167,7 @@
                     messagesContainer.innerHTML += `
                         <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: ${bg}; border-radius: 8px;">
                             <div style="color: ${color}; font-size: 0.85rem;">${name}:</div>
-                            <div style="color: #e2e8f0;">${msg.content}</div>
+                            <div style="color: #e2e8f0;">${sanitizeHTML(msg.content)}</div>
                         </div>
                     `;
                 });
@@ -3781,15 +3730,36 @@
             const result = await response.json();
             if (!result.success || !result.config) return;
             document.getElementById('ob-http-url').value = result.config.httpUrl || '';
+            document.getElementById('ob-backend').value = result.config.backend || 'napcat';
+            onOneBotBackendChange();
             fillGlobalSecret('ob-token', result.config.tokenMasked);
         } catch (error) {
             console.error('加载 OneBot 配置失败:', error);
         }
     }
 
+    // 切换协议端时更新下方提示（不做联网，只改文案）
+    function onOneBotBackendChange() {
+        const hint = document.getElementById('ob-backend-hint');
+        if (!hint) return;
+        const backend = document.getElementById('ob-backend').value;
+        if (backend === 'snowluma') {
+            hint.innerHTML = 'SnowLuma：面向 NTQQ 的 OneBot v11 框架，只需启用以 <b>HTTP</b> 方式暴露的接口，默认端口 <code>3000</code>（WebSocket 默认 <code>3001</code>）。'
+                + '文档 <a href="https://snowluma.github.io/zh/" target="_blank" rel="noopener" style="color: #667eea;">snowluma.github.io</a>。'
+                + '<br><span style="color: #f6ad55;">注意：标准 OneBot v11 动作可用；本系统里的 NapCat 专有扩展（历史消息 / 换头像 / QZone 发布）可能不可用。</span>';
+        } else {
+            hint.innerHTML = 'NapCat：基于 NTQQ 的 OneBot v11 实现，需在配置里开启 <b>HTTP 服务</b>与 <b>HTTP 上报</b>，默认端口 <code>3000</code>。'
+                + '文档 / 下载 <a href="https://github.com/NapNeko/NapCatQQ" target="_blank" rel="noopener" style="color: #667eea;">github.com/NapNeko/NapCatQQ</a>。'
+                + '<br><span style="color: #a0aec0;">NapCat 扩展动作（历史消息 / 换头像 / QZone）可用，功能最全。</span>';
+        }
+    }
+
     // 与全局配置同一套约定：token 留空表示沿用已保存的值
     function collectOneBotConfig() {
-        const config = { httpUrl: document.getElementById('ob-http-url').value.trim() };
+        const config = {
+            backend: document.getElementById('ob-backend').value,
+            httpUrl: document.getElementById('ob-http-url').value.trim()
+        };
         const token = document.getElementById('ob-token').value.trim();
         if (token) config.accessToken = token;
         return config;
@@ -4045,6 +4015,206 @@
         return `<div class="ob-msg-box">${rows}</div>`;
     }
 
+    // ==================== 群聊白名单 / 发言规则 ====================
+    const QQ_RULE_MODE_LABELS = {
+        mention: '仅 @ 回复',
+        keyword: '仅关键词触发',
+        both: '@ 或关键词',
+        willing: '看她意愿接话',
+        off: '本群不发言'
+    };
+    let qqChatRuleGroups = [];
+    let qqSyncedGroups = [];
+
+    function showQQRuleResult(message, isError) {
+        const box = document.getElementById('qq-rule-result');
+        if (!box) return;
+        box.style.display = 'block';
+        box.style.background = isError ? 'rgba(252, 129, 129, 0.12)' : 'rgba(72, 187, 120, 0.12)';
+        box.style.color = isError ? '#fc8181' : '#68d391';
+        box.textContent = message;
+    }
+
+    async function loadQQChatRules() {
+        const box = document.getElementById('qq-rule-list');
+        if (!box) return;
+        box.innerHTML = '<div style="color: #a0aec0; font-size: 0.85rem;">加载中...</div>';
+        try {
+            const response = await secureFetch('/api/qq/rules', {
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                box.innerHTML = `<div style="color: #fc8181; font-size: 0.85rem;">${sanitizeHTML(result.message || '加载失败')}</div>`;
+                return;
+            }
+            qqChatRuleGroups = Array.isArray(result.groups) ? result.groups : [];
+            renderQQRuleList();
+            renderQQAvailableGroups();
+        } catch (error) {
+            box.innerHTML = `<div style="color: #fc8181; font-size: 0.85rem;">${sanitizeHTML(error.message)}</div>`;
+        }
+    }
+
+    function renderQQRuleList() {
+        const box = document.getElementById('qq-rule-list');
+        if (!box) return;
+        if (!qqChatRuleGroups.length) {
+            box.innerHTML = '<div style="color: #a0aec0; font-size: 0.85rem; padding: 0.5rem;">还没有配置任何群。名单外的群保持「@ 我才回」。</div>';
+            return;
+        }
+        const modeOptions = (current) => Object.keys(QQ_RULE_MODE_LABELS)
+            .map((mode) => `<option value="${mode}"${mode === current ? ' selected' : ''}>${QQ_RULE_MODE_LABELS[mode]}</option>`)
+            .join('');
+        box.innerHTML = qqChatRuleGroups.map((rule) => {
+            const id = String(rule.groupId);
+            const label = rule.name ? `${rule.name}（${id}）` : `群 ${id}`;
+            const needKeywords = rule.mode === 'keyword' || rule.mode === 'both';
+            return `
+                <div style="padding: 0.6rem 0.5rem; border-bottom: 1px solid #2d3748;">
+                    <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                        <label style="display: flex; align-items: center; gap: 0.35rem; font-size: 0.9rem;">
+                            <input type="checkbox" ${rule.enabled ? 'checked' : ''} onchange="patchQQRule('${id}', {enabled: this.checked})">
+                            <span>${sanitizeHTML(label)}</span>
+                        </label>
+                        <span style="color: #718096; font-size: 0.75rem;">${rule.enabled ? '白名单内' : '仅 @ 回复'}</span>
+                        <span style="margin-left: auto; display: flex; align-items: center; gap: 0.4rem;">
+                            ${rule.muted ? '<span style="color: #fc8181; font-size: 0.75rem;">已闭嘴</span>' : ''}
+                            <select class="form-input" style="width: auto; padding: 0.15rem 0.4rem; font-size: 0.8rem;" onchange="patchQQRule('${id}', {mode: this.value})">${modeOptions(rule.mode)}</select>
+                            <button class="btn btn-secondary" style="font-size: 0.72rem; padding: 0.1rem 0.45rem; margin: 0;" onclick="patchQQRule('${id}', {muted: ${rule.muted ? 'false' : 'true'}})">${rule.muted ? '开嘴' : '闭嘴'}</button>
+                            <button class="btn btn-danger" style="font-size: 0.72rem; padding: 0.1rem 0.45rem; margin: 0;" onclick="removeQQRule('${id}')">移除</button>
+                        </span>
+                    </div>
+                    ${needKeywords ? `
+                    <div style="margin-top: 0.4rem; display: flex; align-items: center; gap: 0.5rem;">
+                        <span style="color: #a0aec0; font-size: 0.78rem; white-space: nowrap;">关键词（逗号分隔）</span>
+                        <input type="text" class="form-input" style="font-size: 0.8rem; padding: 0.2rem 0.4rem;" value="${sanitizeHTML(rule.keywords.join('，'))}" onchange="patchQQRuleKeywords('${id}', this.value)">
+                    </div>` : ''}
+                </div>
+            `;
+        }).join('');
+    }
+
+    async function syncQQRuleGroups() {
+        showQQRuleResult('正在从协议端同步群列表...', false);
+        try {
+            const response = await secureFetch('/api/onebot/groups', {
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                qqSyncedGroups = [];
+                renderQQAvailableGroups();
+                showQQRuleResult(`同步失败：${result.message || '协议端未连接'}。可以手动填群号添加。`, true);
+                return;
+            }
+            qqSyncedGroups = Array.isArray(result.groups) ? result.groups : [];
+            renderQQAvailableGroups();
+            showQQRuleResult(`同步完成，协议端共有 ${qqSyncedGroups.length} 个群。`, false);
+        } catch (error) {
+            qqSyncedGroups = [];
+            renderQQAvailableGroups();
+            showQQRuleResult(`同步失败：${error.message}。可以手动填群号添加。`, true);
+        }
+    }
+
+    function renderQQAvailableGroups() {
+        const box = document.getElementById('qq-rule-available');
+        if (!box) return;
+        if (!qqSyncedGroups.length) {
+            box.innerHTML = '';
+            return;
+        }
+        const existing = new Set(qqChatRuleGroups.map((rule) => String(rule.groupId)));
+        const rows = qqSyncedGroups.map((group) => {
+            const id = String(group.group_id);
+            if (existing.has(id)) return '';
+            const name = group.group_name || `群${id}`;
+            return `
+                <div class="ob-row" style="cursor: default;">
+                    <span style="font-size: 0.85rem;">${sanitizeHTML(name)} <span style="color: #718096; font-size: 0.75rem;">${sanitizeHTML(id)}</span></span>
+                    <button class="btn btn-secondary" style="font-size: 0.72rem; padding: 0.1rem 0.45rem; margin: 0;" onclick="addQQRuleFromSync('${id}')">加入白名单</button>
+                </div>
+            `;
+        }).join('');
+        box.innerHTML = rows
+            ? `<div style="font-weight: 600; color: #667eea; margin-bottom: 0.35rem; font-size: 0.85rem;">协议端群列表（点右侧加入白名单）</div>
+               <div class="ob-list" style="max-height: 220px;">${rows}</div>`
+            : '';
+    }
+
+    async function addQQRuleGroup() {
+        const input = document.getElementById('qq-rule-manual-group');
+        const groupId = (input.value || '').trim();
+        if (!/^\d+$/.test(groupId)) {
+            showQQRuleResult('群号必须是纯数字。', true);
+            return;
+        }
+        await patchQQRule(groupId, { enabled: true });
+        input.value = '';
+    }
+
+    async function addQQRuleFromSync(groupId) {
+        const group = qqSyncedGroups.find((item) => String(item.group_id) === String(groupId));
+        const patch = { enabled: true };
+        if (group && group.group_name) patch.name = group.group_name;
+        await patchQQRule(groupId, patch);
+    }
+
+    async function patchQQRule(groupId, patch) {
+        try {
+            const response = await secureFetch('/api/qq/rules', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-session-id': currentSessionId
+                },
+                body: JSON.stringify({ groupId, ...patch })
+            });
+            const result = await response.json();
+            if (!result.success) {
+                showQQRuleResult(result.message || '保存失败', true);
+                return;
+            }
+            const index = qqChatRuleGroups.findIndex((rule) => String(rule.groupId) === String(groupId));
+            if (index >= 0) qqChatRuleGroups[index] = result.group;
+            else qqChatRuleGroups.push(result.group);
+            renderQQRuleList();
+            renderQQAvailableGroups();
+            showQQRuleResult(`群 ${groupId} 的规则已保存。`, false);
+        } catch (error) {
+            showQQRuleResult(error.message, true);
+        }
+    }
+
+    function patchQQRuleKeywords(groupId, rawValue) {
+        const keywords = String(rawValue || '')
+            .split(/[,，\s]+/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+        patchQQRule(groupId, { keywords });
+    }
+
+    async function removeQQRule(groupId) {
+        try {
+            const response = await secureFetch(`/api/qq/rules/${encodeURIComponent(groupId)}`, {
+                method: 'DELETE',
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                showQQRuleResult(result.message || '移除失败', true);
+                return;
+            }
+            qqChatRuleGroups = qqChatRuleGroups.filter((rule) => String(rule.groupId) !== String(groupId));
+            renderQQRuleList();
+            renderQQAvailableGroups();
+            showQQRuleResult(`已把群 ${groupId} 移出白名单。`, false);
+        } catch (error) {
+            showQQRuleResult(error.message, true);
+        }
+    }
+
         function addExampleDialog() {
             const userInput = document.getElementById('example-user-input').value.trim();
             const charResponse = document.getElementById('example-char-response').value.trim();
@@ -4127,6 +4297,8 @@
                 return;
             }
             
+            const background = character.background || '';
+            const collapsible = background.length > 80;
             document.getElementById('current-character').innerHTML = `
                 <div class="character-card">
                     <div class="character-name">${character.name}</div>
@@ -4135,9 +4307,22 @@
                     <div class="character-info">目标关系: ${
                         { STRANGER: '陌生人', ACQUAINTANCE: '熟人', FRIEND: '朋友', CLOSE_FRIEND: '好友', LOVER: '恋人' }[character.targetRelationship]
                     }</div>
-                    <div class="character-info" style="margin-top: 0.5rem;">背景: ${character.background}</div>
+                    <div class="character-info" style="margin-top: 0.5rem;">
+                        <div class="character-bg-head">
+                            <span>背景</span>
+                            ${collapsible ? '<button type="button" class="character-bg-toggle" onclick="toggleCharacterBackground(this)">展开</button>' : ''}
+                        </div>
+                        <div class="character-background${collapsible ? ' collapsed' : ''}">${background}</div>
+                    </div>
                 </div>
             `;
+        }
+
+        function toggleCharacterBackground(btn) {
+            const box = btn.closest('.character-info').querySelector('.character-background');
+            if (!box) return;
+            const collapsed = box.classList.toggle('collapsed');
+            btn.textContent = collapsed ? '展开' : '收起';
         }
 
         // 记忆面板都要按「当前这个用户」查：不带 userId 时服务端只会读 default 档，面板会显示成空
@@ -4159,7 +4344,7 @@
                         const item = document.createElement('div');
                         item.className = 'memory-item';
                         item.innerHTML = `
-                            <div class="memory-type">${memory.type}</div>
+                            <div class="memory-type">${memory.type}${memory.pinned ? ' <span style="color: #f6ad55;">已钉住</span>' : ''}</div>
                             <div class="memory-data">${memory.data || memory.value}</div>
                             <div class="memory-timestamp">${new Date(memory.timestamp).toLocaleString()}</div>
                         `;
@@ -4170,6 +4355,92 @@
                 }
             } catch (error) {
                 console.error('加载记忆失败:', error);
+            }
+        }
+
+        // 方向一③ 观察口：REM 联想条只展示、不注入（后端 getAssociationMemories 已排除出注入池）
+        async function loadMemoryAssociations() {
+            try {
+                const response = await fetch('/api/summary' + memoryUserIdQuery());
+                const data = await response.json();
+
+                const container = document.getElementById('memory-associations');
+                if (!container) return;
+                container.innerHTML = '';
+
+                const associations = data.associations || [];
+                if (associations.length > 0) {
+                    associations.forEach(association => {
+                        const item = document.createElement('div');
+                        item.className = 'memory-item';
+                        const sourceCount = Array.isArray(association.sourceMemoryIds) ? association.sourceMemoryIds.length : 0;
+                        const confidence = Math.round((Number(association.confidence) || 0) * 100);
+                        item.innerHTML = `
+                            <div class="memory-data">${association.data}</div>
+                            <div class="memory-timestamp">置信 ${confidence}% · 源 ${sourceCount} 条</div>
+                        `;
+                        container.appendChild(item);
+                    });
+                } else {
+                    container.innerHTML = '<div style="text-align: center; color: #a0aec0; padding: 1rem;">暂无联想</div>';
+                }
+            } catch (error) {
+                console.error('加载联想失败:', error);
+            }
+        }
+
+        // 方向一② 可恢复入口：列出被去重合并的「保留条 + 并入项」，可一键撤销（后端 rollbackDedupMerge）
+        async function loadMemoryMergedGroups() {
+            try {
+                const response = await fetch('/api/summary' + memoryUserIdQuery());
+                const data = await response.json();
+
+                const container = document.getElementById('memory-merged-groups');
+                if (!container) return;
+                container.innerHTML = '';
+
+                const groups = data.mergedGroups || [];
+                if (groups.length === 0) {
+                    container.innerHTML = '<div style="text-align: center; color: #a0aec0; padding: 1rem;">暂无合并记录</div>';
+                    return;
+                }
+                groups.forEach(group => {
+                    const item = document.createElement('div');
+                    item.className = 'memory-item';
+                    item.innerHTML = `
+                        <div class="memory-data">${group.text || '(无正文)'}</div>
+                        <div class="memory-timestamp">并入 ${group.mergedCount} 条
+                            <button class="btn btn-secondary" style="margin-left: 0.75rem; padding: 0.15rem 0.6rem;">撤销合并</button>
+                        </div>
+                    `;
+                    const btn = item.querySelector('button');
+                    if (btn) btn.addEventListener('click', () => rollbackDedupMerge(group.keepId));
+                    container.appendChild(item);
+                });
+            } catch (error) {
+                console.error('加载去重合并记录失败:', error);
+            }
+        }
+
+        async function rollbackDedupMerge(keepId) {
+            const userId = currentUser && currentUser.userId ? currentUser.userId : '';
+            if (!userId) { alert('未选择用户，无法撤销'); return; }
+            if (!confirm('撤销这次合并？被并入的记忆会复原到「最近记忆」。')) return;
+            try {
+                const response = await fetch('/api/memory/rollback-dedup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId, keepId })
+                });
+                const data = await response.json();
+                if (data.success) {
+                    await loadMemoryMergedGroups();
+                    await loadRecentMemories();
+                } else {
+                    alert('撤销失败：' + (data.message || '未知错误'));
+                }
+            } catch (error) {
+                console.error('撤销去重合并失败:', error);
             }
         }
 
@@ -4195,9 +4466,8 @@
                 return;
             }
             try {
-                const response = await fetch('/api/address', {
+                const response = await secureFetch('/api/address', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         userId: userId,
                         roleCallsUser: document.getElementById('address-role-calls-user').value.trim(),
@@ -4379,14 +4649,10 @@
         function updateUserChatRelationship(relationship) {
             if (!relationship) return;
             
-            const value = relationship.score || 0;
             const stage = relationship.stage || 'STRANGER';
             
-            const valueEl = document.getElementById('chat-relationship-value');
             const stageEl = document.getElementById('chat-relationship-stage');
-            const ringEl = document.getElementById('chat-relationship-ring');
             
-            if (valueEl) valueEl.textContent = Math.round(value);
             if (stageEl) {
                 stageEl.textContent = {
                     STRANGER: '陌生人',
@@ -4395,10 +4661,6 @@
                     CLOSE_FRIEND: '好友',
                     LOVER: '恋人'
                 }[stage];
-            }
-            if (ringEl) {
-                const deg = (value / 100) * 360;
-                ringEl.style.setProperty('--relationship-deg', deg + 'deg');
             }
         }
 
@@ -4441,7 +4703,7 @@
                 messagesContainer.innerHTML += `
                     <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: rgba(255,255,255,0.05); border-radius: 8px;">
                         <div style="color: #667eea; font-size: 0.85rem;">你:</div>
-                        <div style="color: #e2e8f0;">${message}</div>
+                        <div style="color: #e2e8f0;">${sanitizeHTML(message)}</div>
                     </div>
                 `;
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
@@ -4942,6 +5204,70 @@
             window.location.href = '/login.html';
         }
 
+        async function submitChangePassword() {
+            const oldPassword = document.getElementById('pwd-old').value;
+            const newPassword = document.getElementById('pwd-new').value;
+            const confirmPwd = document.getElementById('pwd-confirm').value;
+            const hint = document.getElementById('pwd-change-hint');
+
+            if (!oldPassword || !newPassword) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '旧密码和新密码都要填';
+                return;
+            }
+            if (newPassword !== confirmPwd) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '两次输入的新密码不一致';
+                return;
+            }
+
+            hint.style.color = '#a0aec0';
+            hint.textContent = '提交中...';
+            try {
+                const response = await secureFetch('/api/auth/change-password', {
+                    method: 'POST',
+                    body: JSON.stringify({ sessionId: currentSessionId, oldPassword, newPassword })
+                });
+                const result = await response.json();
+                hint.style.color = result.success ? '#68d391' : '#fc8181';
+                hint.textContent = result.message || (result.success ? '密码修改成功' : '修改失败');
+                if (result.success) {
+                    document.getElementById('pwd-old').value = '';
+                    document.getElementById('pwd-new').value = '';
+                    document.getElementById('pwd-confirm').value = '';
+                }
+            } catch (error) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '修改失败：' + error.message;
+            }
+        }
+
+        async function submitResetPassword() {
+            const username = (document.getElementById('pwd-reset-username').value || '管理员').trim();
+            const newPassword = document.getElementById('pwd-reset-new').value.trim();
+            const hint = document.getElementById('pwd-reset-hint');
+
+            if (!window.confirm(`确定把账号「${username}」的密码重置为「${newPassword || '123456'}」吗？`)) return;
+
+            hint.style.color = '#a0aec0';
+            hint.textContent = '提交中...';
+            try {
+                const response = await secureFetch('/api/auth/reset-password', {
+                    method: 'POST',
+                    body: JSON.stringify({ username, newPassword })
+                });
+                const result = await response.json();
+                hint.style.color = result.success ? '#68d391' : '#fc8181';
+                hint.textContent = result.message || (result.success ? '密码已重置' : '重置失败');
+                if (result.success) {
+                    document.getElementById('pwd-reset-new').value = '';
+                }
+            } catch (error) {
+                hint.style.color = '#fc8181';
+                hint.textContent = '重置失败：' + error.message;
+            }
+        }
+
         function updateNavigationForRole() {
             const navTabs = document.getElementById('nav-tabs');
             const developerTab = document.querySelector('.nav-tab[onclick="showTab(\'developer\')"]');
@@ -4949,6 +5275,8 @@
             const userChatTab = document.getElementById('user-chat-tab');
             const semanticTab = document.getElementById('semantic-tab');
             const canvasTab = document.getElementById('canvas-tab');
+            const settingsTabBtn = document.getElementById('settings-tab-btn');
+            const qqSettingsPanel = document.getElementById('qq-settings-panel');
 
             if (currentUserRole === 'admin') {
                 developerTab.style.display = 'block';
@@ -4956,12 +5284,17 @@
                 userChatTab.style.display = 'block';
                 semanticTab.style.display = 'block';
                 canvasTab.style.display = 'block';
+                if (settingsTabBtn) settingsTabBtn.style.display = 'block';
+                if (qqSettingsPanel) qqSettingsPanel.style.display = '';
             } else if (currentUserRole === 'normal') {
                 developerTab.style.display = 'none';
                 pseudoDevTab.style.display = 'block';
                 userChatTab.style.display = 'block';
                 semanticTab.style.display = 'block';
                 canvasTab.style.display = 'block';
+                if (settingsTabBtn) settingsTabBtn.style.display = 'block';
+                // QQ 对接是管理员专属，普通用户看不到这块
+                if (qqSettingsPanel) qqSettingsPanel.style.display = 'none';
                 showTab('pseudo-dev');
             }
         }

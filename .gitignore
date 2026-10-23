@@ -8,8 +8,10 @@
 
 # Node.js依赖
 node_modules/
-package-lock.json
 yarn.lock
+
+# 内置便携版 Node 运行时（体积大，不进版本库）
+runtime/
 
 # 日志文件
 *.log
@@ -62,9 +64,6 @@ config/secrets.js
 
 # TLS 证书与私钥（server.key 是私钥，不能进版本库）
 certs/
-
-# 便携包内置的 Node 运行时（大二进制，不进版本库，打包时再放入）
-runtime/
 
 # 功能文档（如果不需要的话）
 FUNCTIONALITY.md

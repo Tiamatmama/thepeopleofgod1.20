@@ -100,8 +100,14 @@ function parseAdminCommand(text) {
     if (match) return { action: 'unban', value: match[1].trim() };
     match = raw.match(/^(?:全员禁言|全体禁言|全员闭麦)\s*[:：]?\s*([\s\S]*)$/);
     if (match) return { action: 'wholeBan', value: match[1].trim() };
-    match = raw.match(/^(?:禁言|闭嘴)\s*[:：]?\s*([\s\S]*)$/);
+    // 「禁言」永远是禁言别人；「闭嘴」不带目标时是让机器人本群静音，
+    // 带 @ 目标或 QQ 号时仍按禁言处理（在 runQQAdminCommand 里分流）
+    match = raw.match(/^(?:禁言)\s*[:：]?\s*([\s\S]*)$/);
     if (match) return { action: 'ban', value: match[1].trim() };
+    match = raw.match(/^(?:闭嘴)\s*[:：]?\s*([\s\S]*)$/);
+    if (match) return { action: 'muteSelf', value: match[1].trim() };
+    match = raw.match(/^(?:开嘴|解除闭嘴|可以说话了)\s*[:：]?\s*([\s\S]*)$/);
+    if (match) return { action: 'unmuteSelf', value: match[1].trim() };
     match = raw.match(/^(?:改名片|改群名片|设置群名片|改群昵称)\s*[:：]?\s*([\s\S]*)$/);
     if (match) return { action: 'setGroupCard', value: match[1].trim() };
     match = raw.match(/^(?:发图|发图片|发张图)\s*[:：]?\s*([\s\S]+)$/);
@@ -155,6 +161,8 @@ function adminCommandHelp() {
         '· 禁言 @某人 [分钟]（默认 10 分钟）',
         '· 解除禁言 @某人',
         '· 全员禁言 开/关',
+        '· 闭嘴（让我在这个群停止发言，管理员不用 @ 我）',
+        '· 开嘴（解除本群闭嘴；带 @ 目标时「闭嘴」等于禁言）',
         '· 发图 <图片链接/本机路径>',
         '— 群友蒸馏 —',
         '· 群里同时 @ 我 和 目标群员，并引用他本人同意被蒸馏的那条消息',
@@ -194,10 +202,13 @@ function buildQQIntentPrompt(roleNames, currentRole) {
         `可选角色：${rolesText}`,
         `当前角色：${currentRole}`,
         '',
-        '只输出一个 JSON 对象，不要解释、不要加 markdown 代码块。三种可能：',
+        '只输出一个 JSON 对象，不要解释、不要加 markdown 代码块。五种可能：',
         '1. 切换群聊角色：{"action":"switchRole","roleName":"角色名"}；roleName 只能从上面的可选角色里挑最接近的一个',
-        '2. 让角色记住一件事：{"action":"editMemory","content":"要记的内容"}',
-        '3. 不是指令（闲聊、提问、跑题、单纯打招呼）：{"action":"none"}',
+        '2. 只有管理员明确要求记录时才输出：{"action":"editMemory","content":"要记的内容"}。必须是「记住 / 记一下 / 帮我记住 / 改记忆：…」这类明确的指令口气。',
+        '   陈述自己的情况、习惯、开销、计划、情绪，或者解释、反问、纠正某句话，一律 {"action":"none"}——即使内容看起来值得记住，也不要自动记。',
+        '3. 让机器人先在这个群别说话：{"action":"muteSelf"}',
+        '4. 让机器人恢复在这个群说话：{"action":"unmuteSelf"}',
+        '5. 不是指令（闲聊、提问、跑题、单纯打招呼）：{"action":"none"}',
         '',
         '「改人设」不在你的判断范围内：那必须由管理员用固定格式明确下达，你不用管、也不要替他猜。',
         '',
@@ -235,6 +246,8 @@ function intentToCommand(intent) {
     }
 
     if (action === 'help') return { action: 'help' };
+    if (action === 'muteSelf') return { action: 'muteSelf', value: '' };
+    if (action === 'unmuteSelf') return { action: 'unmuteSelf', value: '' };
     return null;
 }
 

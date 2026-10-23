@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const axios = require('axios');
 const globalConfig = require('../core/globalConfig');
+const { httpsAgent } = require('./qdrantAgent');
 
 require('../core/config');
 
@@ -22,6 +23,8 @@ const EMBED_CACHE_MAX = 300;
 const MIN_VECTOR_TEXT_LEN = 4;
 // 最近 10 分钟说过的话不进长期记忆召回——眼前对话短期历史里已经有，召回它纯属浪费名额
 const SELF_HIT_WINDOW_MS = 10 * 60 * 1000;
+// 记忆库探测失败后的冷却时间：以前一失败就整进程停用，一次网络抖动会让向量召回永久失效
+const ENSURE_RETRY_MS = 5 * 60 * 1000;
 
 // 去掉标点空白后数有效字符，用来判断是不是短语气词
 function effectiveLen(text) {
@@ -32,8 +35,9 @@ class MemoryVectorStore {
     constructor() {
         this.collection = process.env.QDRANT_MEMORY_COLLECTION || 'user_memories';
         this.scoreThreshold = parseFloat(process.env.MEMORY_SCORE_THRESHOLD || String(DEFAULT_SCORE_THRESHOLD));
-        // null = 还没确认过，true/false = ensureCollection 的结论，进程内只查一次
+        // null = 还没确认过，true/false = ensureCollection 的结论；失败只冷却一段时间，之后重试
         this.ensured = null;
+        this.ensuredRetryAt = 0;
         this.embedCache = new Map();
     }
 
@@ -118,32 +122,37 @@ class MemoryVectorStore {
     }
 
     // 确认 collection 存在，不存在就建；顺带保证 userId 的 keyword 索引就绪
-    //（按 userId 过滤必须有索引，否则 Qdrant 直接 400）。任何失败返回 false（调用方静默跳过双写）
+    //（按 userId 过滤必须有索引，否则 Qdrant 直接 400）。失败返回 false 并进入冷却，冷却结束会重新探测
     async ensureCollection() {
-        if (this.ensured !== null) return this.ensured;
+        if (this.ensured === true) return true;
+        if (this.ensured === false && Date.now() < this.ensuredRetryAt) return false;
+        this.ensured = null;
         const conn = this.getConnection();
         try {
             await axios.get(`${conn.qdrantUrl}/collections/${this.collection}`, {
                 headers: this.headers(conn),
+                httpsAgent,
                 timeout: TIMEOUT_MS
             });
         } catch (error) {
             const status = error.response && error.response.status;
             if (status !== 404) {
-                console.warn(`[MemoryVector] 检查记忆库失败(${status || error.message})，向量功能本次停用`);
+                console.warn(`[MemoryVector] 检查记忆库失败(${status || error.message})，${ENSURE_RETRY_MS / 60000} 分钟后重试`);
                 this.ensured = false;
+                this.ensuredRetryAt = Date.now() + ENSURE_RETRY_MS;
                 return false;
             }
             try {
                 await axios.put(
                     `${conn.qdrantUrl}/collections/${this.collection}`,
                     { vectors: { size: VECTOR_SIZE, distance: 'Cosine' } },
-                    { headers: this.headers(conn), timeout: TIMEOUT_MS }
+                    { headers: this.headers(conn), httpsAgent, timeout: TIMEOUT_MS }
                 );
                 console.log(`[MemoryVector] 已创建记忆向量库 ${this.collection}`);
             } catch (createError) {
-                console.warn(`[MemoryVector] 创建记忆库失败:${createError.message}，向量功能本次停用`);
+                console.warn(`[MemoryVector] 创建记忆库失败:${createError.message}，${ENSURE_RETRY_MS / 60000} 分钟后重试`);
                 this.ensured = false;
+                this.ensuredRetryAt = Date.now() + ENSURE_RETRY_MS;
                 return false;
             }
         }
@@ -153,7 +162,7 @@ class MemoryVectorStore {
             await axios.put(
                 `${conn.qdrantUrl}/collections/${this.collection}/index`,
                 { field_name: 'userId', field_schema: 'keyword' },
-                { headers: this.headers(conn), timeout: TIMEOUT_MS }
+                { headers: this.headers(conn), httpsAgent, timeout: TIMEOUT_MS }
             );
             console.log('[MemoryVector] userId 过滤索引已就绪');
         } catch (indexError) {
@@ -162,6 +171,7 @@ class MemoryVectorStore {
             if (st !== 409) {
                 console.warn(`[MemoryVector] userId 索引创建失败(${st || indexError.message})，按用户过滤暂不可用`);
                 this.ensured = false;
+                this.ensuredRetryAt = Date.now() + ENSURE_RETRY_MS;
                 return false;
             }
         }
@@ -197,7 +207,7 @@ class MemoryVectorStore {
                     }
                 ]
             },
-            { headers: this.headers(conn), timeout: TIMEOUT_MS }
+            { headers: this.headers(conn), httpsAgent, timeout: TIMEOUT_MS }
         );
         return true;
     }
@@ -212,7 +222,7 @@ class MemoryVectorStore {
         await axios.put(
             `${conn.qdrantUrl}/collections/${this.collection}/points?wait=true`,
             { points },
-            { headers: this.headers(conn), timeout: 120000 }
+            { headers: this.headers(conn), httpsAgent, timeout: 120000 }
         );
     }
 
@@ -239,7 +249,7 @@ class MemoryVectorStore {
                     must: [{ key: 'userId', match: { value: String(userId) } }]
                 }
             },
-            { headers: this.headers(conn), timeout: TIMEOUT_MS }
+            { headers: this.headers(conn), httpsAgent, timeout: TIMEOUT_MS }
         );
         const hits = res.data && res.data.result;
         if (!Array.isArray(hits)) return [];
