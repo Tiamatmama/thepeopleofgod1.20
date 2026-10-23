@@ -3,6 +3,7 @@
 // QQ 对接读取接口（从 server/index.js 抽出）——只暴露读取类接口；
 // 发送能力仅由 qq/bridge.js 内部调用。依赖经 ctx 注入。
 const { describeError: describeOneBotError } = require('../../core/oneBotClient');
+const qqChatRules = require('../../core/qqChatRules');
 
 function registerOnebotRoutes(app, ctx) {
     const { requireAdmin, serverError, oneBotConfig, oneBotClient, validateServiceUrl } = ctx;
@@ -103,6 +104,46 @@ app.get('/api/onebot/messages', requireAdmin, async (req, res) => {
     } catch (error) {
         res.json({ success: false, message: describeOneBotError(error) });
     }
+});
+
+// ==================== 群聊白名单 / 发言规则 ====================
+app.get('/api/qq/rules', requireAdmin, (req, res) => {
+    res.json({ success: true, groups: qqChatRules.listGroupRules() });
+});
+
+app.post('/api/qq/rules', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const groupId = String(body.groupId || '').trim();
+    if (!/^\d+$/.test(groupId)) {
+        return res.status(400).json({ success: false, message: '群号必须是纯数字' });
+    }
+
+    const patch = {};
+    if (body.name !== undefined) patch.name = String(body.name || '').trim().slice(0, 80);
+    if (body.enabled !== undefined) patch.enabled = body.enabled === true;
+    if (body.mode !== undefined) {
+        const mode = String(body.mode);
+        if (!qqChatRules.MODES.includes(mode)) {
+            return res.status(400).json({ success: false, message: '未知的发言规则' });
+        }
+        patch.mode = mode;
+    }
+    if (body.keywords !== undefined) {
+        const rawList = Array.isArray(body.keywords)
+            ? body.keywords
+            : String(body.keywords || '').split(/[,，\s]+/);
+        patch.keywords = rawList
+            .map(item => String(item || '').trim().slice(0, 30))
+            .filter(Boolean);
+    }
+    if (body.muted !== undefined) patch.muted = body.muted === true;
+
+    res.json({ success: true, group: qqChatRules.upsertGroupRule(groupId, patch) });
+});
+
+app.delete('/api/qq/rules/:groupId', requireAdmin, (req, res) => {
+    const removed = qqChatRules.removeGroupRule(req.params.groupId);
+    res.json({ success: true, removed });
 });
 
 }

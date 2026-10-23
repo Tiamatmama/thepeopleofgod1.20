@@ -1,6 +1,6 @@
 'use strict';
 
-// 启动装配 / 生命周期：就绪回调（落服务锁 + 起自主发言与 QQ 心跳）、退出刷记忆、
+// 启动装配 / 生命周期：就绪回调（落服务锁 + 起自主发言与 QQ 自主发言）、退出刷记忆、
 // 监听失败兜底与退出信号处理。server/httpsServer/wss 的 listen 仍留在 index.js
 // （它们是入口自建对象），这里只提供纯生命周期助手，依赖经 ctx 注入，避免循环依赖。
 
@@ -9,12 +9,12 @@ function setupLifecycle(ctx) {
         memoryModule,
         inputModule,
         systemNarrator,
-        startQQHeartbeat,
+        startQQProactiveSpeech,
         writeServerLock,
         clearServerLock
     } = ctx;
 
-// 自主发言调度和 QQ 心跳与端口无关，只在第一个起来的端口上跑一遍。
+// 自主发言调度和 QQ 自主发言与端口无关，只在第一个起来的端口上跑一遍。
 // 只开 HTTPS 时若把它们挂在 HTTP 的回调里，就永远不会启动
 let started = false;
 function onServerReady() {
@@ -24,7 +24,7 @@ function onServerReady() {
     writeServerLock(memoryModule.storagePath);
     console.log(`当前使用API: ${inputModule.getCurrentAPIName()}`);
     systemNarrator.start();
-    startQQHeartbeat();
+    startQQProactiveSpeech();
 }
 
 // 退出收尾：先把内存里尚未落盘的脏记忆刷到盘（close 内部 clearTimeout + flushDirty），

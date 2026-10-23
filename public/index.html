@@ -874,6 +874,7 @@
                     </div>
                     <div style="display: flex; gap: 0.5rem;">
                         <button class="btn btn-primary" onclick="saveCharacter()">保存角色</button>
+                        <button class="btn btn-secondary" onclick="evolveCharacter()" id="evolve-char-btn" style="display: none;">让她写下现在的自己</button>
                         <button class="btn btn-danger" onclick="deleteCharacter()" id="delete-char-btn" style="display: none;">删除角色</button>
                         <button class="btn btn-secondary" onclick="clearCharacterForm()">清空表单</button>
                     </div>
@@ -1229,6 +1230,28 @@
                 </div>
                 <div id="ob-detail-body"></div>
             </div>
+
+            <div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #2d3748;">
+                <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
+                    <div style="font-weight: 600; color: #667eea;">群聊白名单与发言规则</div>
+                    <button class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.2rem 0.6rem;" onclick="loadQQChatRules()">刷新</button>
+                    <button class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.2rem 0.6rem;" onclick="syncQQRuleGroups()">同步 SnowLuma 群列表</button>
+                </div>
+                <div style="color: #a0aec0; font-size: 0.85rem; line-height: 1.6; margin-bottom: 0.75rem;">
+                    名单外的群保持「@ 我才回」。名单内的群按各自规则开口；管理员 @ 我一次，之后 10 分钟内我会结合语境继续接话。
+                    管理员在群里发「闭嘴」可让我在该群静音，发「开嘴」恢复。
+                </div>
+                <div style="display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: 0.75rem;">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label class="form-label">手动添加群号</label>
+                        <input type="text" class="form-input" id="qq-rule-manual-group" placeholder="纯数字群号" style="min-width: 180px;">
+                    </div>
+                    <button class="btn btn-primary" onclick="addQQRuleGroup()">加入白名单</button>
+                </div>
+                <div id="qq-rule-result" style="margin-bottom: 0.75rem; padding: 0.6rem; border-radius: 8px; display: none; font-size: 0.85rem;"></div>
+                <div id="qq-rule-available" style="margin-bottom: 1rem;"></div>
+                <div id="qq-rule-list" class="ob-list" style="max-height: 420px;"></div>
+            </div>
         </div>
 
         <div class="panel" id="account-security-panel">
@@ -1514,6 +1537,7 @@
                 const secUser = document.getElementById('security-username');
                 if (secUser) secUser.textContent = localStorage.getItem('username') || '--';
                 if (currentUserRole === 'admin') loadOneBotConfig();
+                if (currentUserRole === 'admin') loadQQChatRules();
             } else if (tab === 'developer') {
                 loadSchedule();
                 loadBackups();
@@ -2925,6 +2949,7 @@
                     document.getElementById('char-session-id').value = result.session.sessionId;
                     document.getElementById('character-form-title').textContent = `编辑角色: ${characterConfig.name}`;
                     document.getElementById('delete-char-btn').style.display = 'inline-block';
+                    document.getElementById('evolve-char-btn').style.display = 'inline-block';
                     
                     document.getElementById('user-chat-tab').style.display = 'block';
                     renderCurrentCharacter(characterConfig);
@@ -2945,6 +2970,67 @@
             }
         }
         
+        // 让她基于最近的相处，自己写下下一版人设；旧记忆保留，只在召回时降权
+        async function evolveCharacter() {
+            const sessionId = document.getElementById('char-session-id').value;
+            if (!sessionId) {
+                alert('先保存角色，再让她写下现在的自己');
+                return;
+            }
+
+            const instructionInput = prompt('可选：这次想让她往哪个方向写？（留空就让她自己决定）', '');
+            if (instructionInput === null) return;
+
+            const btn = document.getElementById('evolve-char-btn');
+            const originalText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = '她正在回想…';
+
+            try {
+                const response = await secureFetch(`/api/session/${sessionId}/evolve`, {
+                    method: 'POST',
+                    body: JSON.stringify({ instruction: instructionInput.trim() })
+                });
+                const result = await response.json();
+
+                if (!result.success) {
+                    alert('失败：' + (result.message || '未知错误'));
+                    return;
+                }
+                if (!result.applied) {
+                    const hint = result.reason === 'no_change'
+                        ? '她说自己暂时没什么要改的。'
+                        : '这次她没能写出来，再试一次吧。';
+                    alert(result.letter ? `${hint}\n\n——她写给你的——\n${result.letter}` : hint);
+                    return;
+                }
+
+                const config = result.characterConfig || {};
+                document.getElementById('char-name').value = config.name || '';
+                document.getElementById('char-age').value = config.age || '';
+                document.getElementById('char-personality').value = config.personality || '';
+                document.getElementById('char-background').value = config.background || '';
+                document.getElementById('character-form-title').textContent =
+                    `编辑角色: ${config.name || ''}（第 ${result.version || 1} 版）`;
+
+                if (currentSession && currentSession.sessionId === sessionId) {
+                    currentSession.characterConfig = { ...(currentSession.characterConfig || {}), ...config };
+                    localStorage.setItem('current-session', JSON.stringify(currentSession));
+                    localStorage.setItem('character-setting', JSON.stringify(currentSession.characterConfig));
+                    renderCurrentCharacter(currentSession.characterConfig);
+                }
+
+                alert(`她写下了第 ${result.version || 1} 版自己。\n\n——她留给你的信——\n${result.letter || ''}`);
+                loadCharacterList();
+            } catch (error) {
+                console.error('人设演化失败:', error);
+                alert('失败，请重试');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
+        }
+
         let exampleDialogs = [];
         
         async function loadUserBots() {
@@ -2978,6 +3064,7 @@
             renderCharBackgroundWeight(1);
             document.getElementById('character-form-title').textContent = '新建角色';
             document.getElementById('delete-char-btn').style.display = 'none';
+            document.getElementById('evolve-char-btn').style.display = 'none';
         }
         
         async function loadCharacterList() {
@@ -3048,6 +3135,7 @@
                     
                     document.getElementById('character-form-title').textContent = `编辑角色: ${config.name}`;
                     document.getElementById('delete-char-btn').style.display = 'inline-block';
+                    document.getElementById('evolve-char-btn').style.display = 'inline-block';
                 } else {
                     alert('加载角色失败: ' + (result.message || '未知错误'));
                 }
@@ -3925,6 +4013,206 @@
             `;
         }).join('');
         return `<div class="ob-msg-box">${rows}</div>`;
+    }
+
+    // ==================== 群聊白名单 / 发言规则 ====================
+    const QQ_RULE_MODE_LABELS = {
+        mention: '仅 @ 回复',
+        keyword: '仅关键词触发',
+        both: '@ 或关键词',
+        willing: '看她意愿接话',
+        off: '本群不发言'
+    };
+    let qqChatRuleGroups = [];
+    let qqSyncedGroups = [];
+
+    function showQQRuleResult(message, isError) {
+        const box = document.getElementById('qq-rule-result');
+        if (!box) return;
+        box.style.display = 'block';
+        box.style.background = isError ? 'rgba(252, 129, 129, 0.12)' : 'rgba(72, 187, 120, 0.12)';
+        box.style.color = isError ? '#fc8181' : '#68d391';
+        box.textContent = message;
+    }
+
+    async function loadQQChatRules() {
+        const box = document.getElementById('qq-rule-list');
+        if (!box) return;
+        box.innerHTML = '<div style="color: #a0aec0; font-size: 0.85rem;">加载中...</div>';
+        try {
+            const response = await secureFetch('/api/qq/rules', {
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                box.innerHTML = `<div style="color: #fc8181; font-size: 0.85rem;">${sanitizeHTML(result.message || '加载失败')}</div>`;
+                return;
+            }
+            qqChatRuleGroups = Array.isArray(result.groups) ? result.groups : [];
+            renderQQRuleList();
+            renderQQAvailableGroups();
+        } catch (error) {
+            box.innerHTML = `<div style="color: #fc8181; font-size: 0.85rem;">${sanitizeHTML(error.message)}</div>`;
+        }
+    }
+
+    function renderQQRuleList() {
+        const box = document.getElementById('qq-rule-list');
+        if (!box) return;
+        if (!qqChatRuleGroups.length) {
+            box.innerHTML = '<div style="color: #a0aec0; font-size: 0.85rem; padding: 0.5rem;">还没有配置任何群。名单外的群保持「@ 我才回」。</div>';
+            return;
+        }
+        const modeOptions = (current) => Object.keys(QQ_RULE_MODE_LABELS)
+            .map((mode) => `<option value="${mode}"${mode === current ? ' selected' : ''}>${QQ_RULE_MODE_LABELS[mode]}</option>`)
+            .join('');
+        box.innerHTML = qqChatRuleGroups.map((rule) => {
+            const id = String(rule.groupId);
+            const label = rule.name ? `${rule.name}（${id}）` : `群 ${id}`;
+            const needKeywords = rule.mode === 'keyword' || rule.mode === 'both';
+            return `
+                <div style="padding: 0.6rem 0.5rem; border-bottom: 1px solid #2d3748;">
+                    <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                        <label style="display: flex; align-items: center; gap: 0.35rem; font-size: 0.9rem;">
+                            <input type="checkbox" ${rule.enabled ? 'checked' : ''} onchange="patchQQRule('${id}', {enabled: this.checked})">
+                            <span>${sanitizeHTML(label)}</span>
+                        </label>
+                        <span style="color: #718096; font-size: 0.75rem;">${rule.enabled ? '白名单内' : '仅 @ 回复'}</span>
+                        <span style="margin-left: auto; display: flex; align-items: center; gap: 0.4rem;">
+                            ${rule.muted ? '<span style="color: #fc8181; font-size: 0.75rem;">已闭嘴</span>' : ''}
+                            <select class="form-input" style="width: auto; padding: 0.15rem 0.4rem; font-size: 0.8rem;" onchange="patchQQRule('${id}', {mode: this.value})">${modeOptions(rule.mode)}</select>
+                            <button class="btn btn-secondary" style="font-size: 0.72rem; padding: 0.1rem 0.45rem; margin: 0;" onclick="patchQQRule('${id}', {muted: ${rule.muted ? 'false' : 'true'}})">${rule.muted ? '开嘴' : '闭嘴'}</button>
+                            <button class="btn btn-danger" style="font-size: 0.72rem; padding: 0.1rem 0.45rem; margin: 0;" onclick="removeQQRule('${id}')">移除</button>
+                        </span>
+                    </div>
+                    ${needKeywords ? `
+                    <div style="margin-top: 0.4rem; display: flex; align-items: center; gap: 0.5rem;">
+                        <span style="color: #a0aec0; font-size: 0.78rem; white-space: nowrap;">关键词（逗号分隔）</span>
+                        <input type="text" class="form-input" style="font-size: 0.8rem; padding: 0.2rem 0.4rem;" value="${sanitizeHTML(rule.keywords.join('，'))}" onchange="patchQQRuleKeywords('${id}', this.value)">
+                    </div>` : ''}
+                </div>
+            `;
+        }).join('');
+    }
+
+    async function syncQQRuleGroups() {
+        showQQRuleResult('正在从协议端同步群列表...', false);
+        try {
+            const response = await secureFetch('/api/onebot/groups', {
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                qqSyncedGroups = [];
+                renderQQAvailableGroups();
+                showQQRuleResult(`同步失败：${result.message || '协议端未连接'}。可以手动填群号添加。`, true);
+                return;
+            }
+            qqSyncedGroups = Array.isArray(result.groups) ? result.groups : [];
+            renderQQAvailableGroups();
+            showQQRuleResult(`同步完成，协议端共有 ${qqSyncedGroups.length} 个群。`, false);
+        } catch (error) {
+            qqSyncedGroups = [];
+            renderQQAvailableGroups();
+            showQQRuleResult(`同步失败：${error.message}。可以手动填群号添加。`, true);
+        }
+    }
+
+    function renderQQAvailableGroups() {
+        const box = document.getElementById('qq-rule-available');
+        if (!box) return;
+        if (!qqSyncedGroups.length) {
+            box.innerHTML = '';
+            return;
+        }
+        const existing = new Set(qqChatRuleGroups.map((rule) => String(rule.groupId)));
+        const rows = qqSyncedGroups.map((group) => {
+            const id = String(group.group_id);
+            if (existing.has(id)) return '';
+            const name = group.group_name || `群${id}`;
+            return `
+                <div class="ob-row" style="cursor: default;">
+                    <span style="font-size: 0.85rem;">${sanitizeHTML(name)} <span style="color: #718096; font-size: 0.75rem;">${sanitizeHTML(id)}</span></span>
+                    <button class="btn btn-secondary" style="font-size: 0.72rem; padding: 0.1rem 0.45rem; margin: 0;" onclick="addQQRuleFromSync('${id}')">加入白名单</button>
+                </div>
+            `;
+        }).join('');
+        box.innerHTML = rows
+            ? `<div style="font-weight: 600; color: #667eea; margin-bottom: 0.35rem; font-size: 0.85rem;">协议端群列表（点右侧加入白名单）</div>
+               <div class="ob-list" style="max-height: 220px;">${rows}</div>`
+            : '';
+    }
+
+    async function addQQRuleGroup() {
+        const input = document.getElementById('qq-rule-manual-group');
+        const groupId = (input.value || '').trim();
+        if (!/^\d+$/.test(groupId)) {
+            showQQRuleResult('群号必须是纯数字。', true);
+            return;
+        }
+        await patchQQRule(groupId, { enabled: true });
+        input.value = '';
+    }
+
+    async function addQQRuleFromSync(groupId) {
+        const group = qqSyncedGroups.find((item) => String(item.group_id) === String(groupId));
+        const patch = { enabled: true };
+        if (group && group.group_name) patch.name = group.group_name;
+        await patchQQRule(groupId, patch);
+    }
+
+    async function patchQQRule(groupId, patch) {
+        try {
+            const response = await secureFetch('/api/qq/rules', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-session-id': currentSessionId
+                },
+                body: JSON.stringify({ groupId, ...patch })
+            });
+            const result = await response.json();
+            if (!result.success) {
+                showQQRuleResult(result.message || '保存失败', true);
+                return;
+            }
+            const index = qqChatRuleGroups.findIndex((rule) => String(rule.groupId) === String(groupId));
+            if (index >= 0) qqChatRuleGroups[index] = result.group;
+            else qqChatRuleGroups.push(result.group);
+            renderQQRuleList();
+            renderQQAvailableGroups();
+            showQQRuleResult(`群 ${groupId} 的规则已保存。`, false);
+        } catch (error) {
+            showQQRuleResult(error.message, true);
+        }
+    }
+
+    function patchQQRuleKeywords(groupId, rawValue) {
+        const keywords = String(rawValue || '')
+            .split(/[,，\s]+/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+        patchQQRule(groupId, { keywords });
+    }
+
+    async function removeQQRule(groupId) {
+        try {
+            const response = await secureFetch(`/api/qq/rules/${encodeURIComponent(groupId)}`, {
+                method: 'DELETE',
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                showQQRuleResult(result.message || '移除失败', true);
+                return;
+            }
+            qqChatRuleGroups = qqChatRuleGroups.filter((rule) => String(rule.groupId) !== String(groupId));
+            renderQQRuleList();
+            renderQQAvailableGroups();
+            showQQRuleResult(`已把群 ${groupId} 移出白名单。`, false);
+        } catch (error) {
+            showQQRuleResult(error.message, true);
+        }
     }
 
         function addExampleDialog() {

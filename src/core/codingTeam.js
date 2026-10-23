@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const { sanitizeForPrompt, boundText } = require('./toolRegistry');
 const codingPhilosophy = require('./codingPhilosophy');
 const { appendPhilosophySample } = require('./codingPhilosophyShadow');
+const { PersonaEvolutionStore } = require('./personaEvolutionStore');
+const { summarizeUsageList } = require('./usageStats');
 
 // 编程团队（多人格方案讨论 + 各自抓点监控）😀
 // 主控是「她」（沿用角色的名字与语气），下挂一组「专业知识人格」：每个都带一份固定抓点清单，
@@ -175,7 +177,10 @@ class CodingTeam {
   // api: 独立 UnifiedAPI；sessionManager: 取主控的名字；
   // readTools: 可选只读工具 { definitions, execute }——注入后人格发言可先读真实代码再断言；
   //            不注入（默认 null）时 discuss 行为与原来完全一致，既有的纯文本调用方不受影响。
-  constructor({ coding, skills, api, sessionManager, readTools = null }) {
+  // 编程人格进化：只读「已由人放行」的教训补丁。
+  // 默认读 data/persona-evolution；设 CODING_PERSONA_EVOLUTION=off 可整体关闭，
+  // CODING_PERSONA_EVOLUTION_DIR 可换目录（测试/演示用）。传 null 也可显式关闭。
+  constructor({ coding, skills, api, sessionManager, readTools = null, personaEvolution = undefined }) {
     this.coding = coding;
     this.skills = skills;
     this.api = api;
@@ -192,6 +197,25 @@ class CodingTeam {
     // 哲学协议三态（定稿 §6）：off|shadow|live，缺省/非法一律 shadow（本协议特例，非 off）。
     // 当前只实现 L0 观测：shadow/live 都只观测落盘、不改 discuss 行为；off 则完全不动。
     this.philosophyLifecycle = codingPhilosophy.normalizeCodingPhilosophyLifecycle(process.env.CODING_PHILOSOPHY_LIFECYCLE);
+    if (personaEvolution !== undefined) {
+      this.personaEvolution = personaEvolution;
+    } else if (String(process.env.CODING_PERSONA_EVOLUTION || '').trim().toLowerCase() === 'off') {
+      this.personaEvolution = null;
+    } else {
+      this.personaEvolution = new PersonaEvolutionStore({
+        dir: process.env.CODING_PERSONA_EVOLUTION_DIR || undefined
+      });
+    }
+  }
+
+  // 读取某人格已放行的进化补丁；读不到/数据损坏一律返回空串，绝不打断讨论。
+  evolutionBlockFor(persona) {
+    if (!this.personaEvolution || !persona || !persona.id) return '';
+    try {
+      return this.personaEvolution.activeBlock(persona.id) || '';
+    } catch {
+      return '';
+    }
   }
 
   listPersonas() {
@@ -256,6 +280,9 @@ class CodingTeam {
       '你的固定抓点（只从这几个角度看问题，别人格的角度不重复操心）：',
       persona.focus.map((f, i) => `${i + 1}. ${f}`).join('\n')
     ];
+    // 进化补丁：只追加「历史教训 + 本轮注意力」，放在抓点之后、技能之前，先影响注意再看技能。
+    const evolutionBlock = this.evolutionBlockFor(persona);
+    if (evolutionBlock) lines.push(evolutionBlock);
     const skill = this.loadPersonaSkill(persona);
     if (skill) {
       lines.push(`你可以参照内部技能「${skill.name}」的做法（要点如下，不必逐条复述）：\n${skill.instructions}`);
@@ -333,7 +360,11 @@ class CodingTeam {
   // rebuttals 指定「谁反驳谁」；vote 是否做立场表决
   // onProgress 可选：步进可见性（深化十）。回调必须同步、O(1)、不抛异常、不做 IO；
   // 这里再兜一层 try/catch，回调就算违约也不拖垮整条讨论链。
-  async discuss({ topic, context = '', personaIds = null, rounds = 1, rebuttals = [], vote = true, sessionId = '', onProgress = null } = {}) {
+  // readTools 可选：本次讨论专用的只读工具（根目录钉在「当前工作区」）；不传则用实例默认（项目根）。
+  // workspace 可选：讨论对象元信息（{ taskId, dir }），会写进提示词与落盘，保证「讨论的项目 = 执行的工作区」。
+  // memory 可选：工作区项目记忆（project.json 的只读投影），与闭环共用同一份事实源。
+  async discuss({ topic, context = '', memory = '', personaIds = null, rounds = 1, rebuttals = [], vote = true, sessionId = '', onProgress = null, readTools = null, workspace = null } = {}) {
+    const tools = readTools || this.readTools;
     const emit = (phase) => {
       if (typeof onProgress !== 'function') return;
       try { onProgress({ phase }); } catch (error) { /* 进度回调失败不影响讨论 */ }
@@ -350,20 +381,34 @@ class CodingTeam {
     const id = `disc_${now}_${Math.random().toString(36).slice(2, 6)}`;
 
     const transcript = []; // { persona, personaId, round, kind, toName, text }
+    // 本场用量：usage 一律取自 API 响应体，缺失记 null，不估算（与 diverge 同一口径）
+    let callCount = 0;
+    let usageMissing = 0;
+    const usageList = [];
+    const takeUsage = (usage) => {
+      callCount += 1;
+      if (usage) usageList.push(usage); else usageMissing += 1;
+    };
     // 不可信材料进 prompt 前统一脱敏 + 一次性 nonce 栅栏（与 diverge/review 对齐）；
     // 入口 fence 一次，下游复用同一块，避免逐处改漏掉某一处 prompt。
     const fencedContext = context ? this.fenceData('相关材料', context, 4000) : '';
+    // 项目记忆与用户材料分开栅栏：两者都是不可信数据，但记忆不该挤占本次材料的长度额度。
+    const fencedMemory = memory ? this.fenceData('工作区项目记忆', memory, 2500) : '';
     const safeTopic = sanitizeForPrompt(title);
+    // 讨论对象：钉住「本次讨论的是哪个工作区」，避免团队读了沙箱源码却把结论落到别的工作区。
+    const targetNote = (workspace && workspace.taskId)
+      ? `\n\n【讨论对象】工作区 ${sanitizeForPrompt(workspace.taskId)}${workspace.dir ? `（真实路径：${sanitizeForPrompt(workspace.dir)}）` : ''}。只读工具已钉在这个工作区内，路径都相对它。`
+      : '';
 
     // 1) 常规发言轮
     for (let round = 1; round <= roundCount; round++) {
       for (const persona of members) {
         const prior = transcript.length ? `\n\n【已发言记录】\n${this.transcriptBlock(transcript)}` : '';
         const ask = round === 1
-          ? `议题：${safeTopic}${fencedContext}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
-          : `议题：${safeTopic}${fencedContext}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
+          ? `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
+          : `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
         emit('speech');
-        const text = this.readTools ? await this.speakWithTools(persona, ask) : await this.speak(persona, ask);
+        const text = tools ? await this.speakWithTools(persona, ask, takeUsage, tools) : await this.speak(persona, ask, takeUsage);
         transcript.push({ persona: persona.name, personaId: persona.id, round, kind: 'speech', text });
       }
     }
@@ -376,9 +421,9 @@ class CodingTeam {
       if (!from || !to || from.id === to.id) continue;
       const targetSpeech = [...transcript].reverse().find(t => t.personaId === to.id && t.kind === 'speech');
       const point = String(r.point || '').trim();
-      const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请针对「${to.name}」的发言做定向反驳或补充${point ? `，重点回应这一点：${point}` : ''}。要指名道姓、给出理由，别泛泛而谈。`;
+      const ask = `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请针对「${to.name}」的发言做定向反驳或补充${point ? `，重点回应这一点：${point}` : ''}。要指名道姓、给出理由，别泛泛而谈。`;
       emit('rebuttal');
-      const text = this.readTools ? await this.speakWithTools(from, ask) : await this.speak(from, ask);
+      const text = tools ? await this.speakWithTools(from, ask, takeUsage, tools) : await this.speak(from, ask, takeUsage);
       transcript.push({ persona: from.name, personaId: from.id, round: roundCount, kind: 'rebuttal', toName: to.name, text });
     }
 
@@ -386,14 +431,16 @@ class CodingTeam {
     const votes = [];
     if (vote && members.length > 1) {
       for (const persona of members) {
-        const ask = `议题：${safeTopic}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请就本议题给出你的最终立场，严格按这个格式一行：\n立场：支持/反对/存疑\n理由：一句话`;
+        const ask = `议题：${safeTopic}${fencedMemory}${fencedContext}\n\n【已发言记录】\n${this.transcriptBlock(transcript)}\n\n请就本议题给出你的最终立场，严格按这个格式一行：\n立场：支持/反对/存疑\n理由：一句话`;
         let raw = '';
         try {
           emit('vote');
-          raw = await this.call([
+          const res = await this.callWithUsage([
             { role: 'system', content: this.buildPersonaPrompt(persona) },
             { role: 'user', content: ask }
           ], 0.2);
+          takeUsage(res.usage);
+          raw = res.text;
         } catch (error) {
           raw = `（${persona.name} 表决调用失败：${error.message}）`;
         }
@@ -417,7 +464,7 @@ class CodingTeam {
       ? `\n\n【立场表决】\n${votes.map(v => `${v.persona}：${v.stance}${v.reason ? '（' + v.reason + '）' : ''}`).join('\n')}`
       : '';
     const orchestratorSystem = this.buildOrchestratorPrompt(name, members.map(m => m.name));
-    const material = `议题：${safeTopic}${fencedContext}\n\n【完整发言与表决记录】\n${this.transcriptBlock(transcript)}${voteSummary}`;
+    const material = `议题：${safeTopic}${fencedMemory}${fencedContext}\n\n【完整发言与表决记录】\n${this.transcriptBlock(transcript)}${voteSummary}`;
     const sections = [
       { key: 'consensus', label: '共识', ask: '只归纳「已达成共识的结论」，每条一行。', shape: '{"consensus":["..."]}' },
       { key: 'divergences', label: '分歧', ask: '只归纳「尚未谈拢的分歧点」，每个分歧点写清各方立场。', shape: '{"divergences":[{"topic":"...","positions":[{"persona":"...","stance":"支持/反对/存疑"}]}]}' },
@@ -428,11 +475,12 @@ class CodingTeam {
     for (const section of sections) {
       try {
         emit('synthesis');
-        const out = await this.call([
+        const res = await this.callWithUsage([
           { role: 'system', content: orchestratorSystem },
           { role: 'user', content: `${material}\n\n请只做一件事：${section.ask}\n严格只输出一个 JSON 代码块，不要有任何别的文字：\n\`\`\`json\n${section.shape}\n\`\`\`` }
         ], 0.3);
-        const parsed = this.parseStructured(out);
+        takeUsage(res.usage);
+        const parsed = this.parseStructured(res.text);
         if (parsed && parsed[section.key]) {
           structured[section.key] = parsed[section.key];
           const human = Array.isArray(parsed[section.key])
@@ -453,6 +501,23 @@ class CodingTeam {
     // 表决兜底：即便主控没给结构，也能从票数标出分歧
     const divergences = (structured && Array.isArray(structured.divergences)) ? structured.divergences : this.divergencesFromVotes(votes);
 
+    // 本场用量聚合（真实 usage，缺失不估算）：供 token 统计脚本与讨论回读使用
+    const sumTokens = (key) => usageList.reduce((acc, u) => acc + (Number.isFinite(u?.[key]) ? u[key] : 0), 0);
+    const cache = summarizeUsageList(usageList);
+    const metrics = {
+      calls: callCount,
+      usageMissing,
+      tokens: {
+        prompt: sumTokens('prompt_tokens'),
+        completion: sumTokens('completion_tokens'),
+        total: sumTokens('total_tokens'),
+        // 上下文缓存：只记服务端真实返回的字段，缺失时命中率为 null（不按 0 算）
+        cacheHit: cache.hit,
+        cacheMiss: cache.miss,
+        cacheHitRate: cache.hitRate
+      }
+    };
+
     const payload = {
       id,
       type: 'discuss',
@@ -466,6 +531,11 @@ class CodingTeam {
       divergences,
       structured,
       synthesis,
+      metrics,
+      // 讨论落在哪个工作区（没选工作区时为 null，表示讨论的是沙箱项目本身）
+      workspace: (workspace && workspace.taskId)
+        ? { taskId: String(workspace.taskId), dir: String(workspace.dir || '') }
+        : null,
       createdAt: new Date(now).toISOString()
     };
     this.coding.saveDiscussion(id, payload);
@@ -624,13 +694,17 @@ class CodingTeam {
     // 5) 量基线（动作 9）：聚合本场 token/时长，挂到 payload.metrics（仅留痕，不驱动任何语义）
     const endedAt = Date.now();
     const sumTokens = (key) => usageList.reduce((acc, u) => acc + (Number.isFinite(u?.[key]) ? u[key] : 0), 0);
+    const cache = summarizeUsageList(usageList);
     const metrics = {
       calls: callCount,
       usageMissing,
       tokens: {
         prompt: sumTokens('prompt_tokens'),
         completion: sumTokens('completion_tokens'),
-        total: sumTokens('total_tokens')
+        total: sumTokens('total_tokens'),
+        cacheHit: cache.hit,
+        cacheMiss: cache.miss,
+        cacheHitRate: cache.hitRate
       },
       durationMs: endedAt - now,
       startedAt: new Date(now).toISOString(),
@@ -750,20 +824,22 @@ class CodingTeam {
   }
 
   // 单人发言的小封装：调用失败也留痕，不中断整场讨论
-  async speak(persona, ask) {
+  async speak(persona, ask, onUsage = null) {
     try {
-      return await this.call([
+      const res = await this.callWithUsage([
         { role: 'system', content: this.buildPersonaPrompt(persona) },
         { role: 'user', content: ask }
       ]);
+      if (typeof onUsage === 'function') onUsage(res.usage);
+      return res.text;
     } catch (error) {
       return `（${persona.name} 这轮调用失败：${error.message}）`;
     }
   }
 
   // 只读工具循环的系统提示：仅在注入 readTools 时追加到人格提示后面
-  buildReadToolPrompt() {
-    const defs = this.readTools.definitions.map((d) => {
+  buildReadToolPrompt(tools = this.readTools) {
+    const defs = tools.definitions.map((d) => {
       const fn = d.function || {};
       const params = fn.parameters && fn.parameters.properties
         ? Object.keys(fn.parameters.properties).join('、')
@@ -781,7 +857,7 @@ class CodingTeam {
   }
 
   // 执行一次只读工具调用，返回回填给模型的文本（失败也返回文本观察，不中断讨论）
-  async runReadTool(call) {
+  async runReadTool(call, tools = this.readTools) {
     let name = '';
     let args = {};
     try {
@@ -792,7 +868,7 @@ class CodingTeam {
       return `（只读工具参数解析失败：${error.message}）`;
     }
     try {
-      const out = await this.readTools.execute(name, args);
+      const out = await tools.execute(name, args);
       return boundText(String(out == null ? '' : out), READ_TOOL_OUTPUT_LIMIT);
     } catch (error) {
       return `（只读工具 ${name} 执行失败：${error.message}）`;
@@ -801,26 +877,35 @@ class CodingTeam {
 
   // 带只读工具的人格发言：模型先请求读代码 → 本地执行 → 回填观察 → 再判断；
   // 轮次用尽后强制收敛成结论。契约与 speak 相同（返回字符串，失败也返回文本不中断讨论）。
-  async speakWithTools(persona, ask) {
+  async speakWithTools(persona, ask, onUsage = null, tools = null) {
+    const rt = tools || this.readTools;
+    if (!rt) return this.speak(persona, ask, onUsage);
+    const takeUsage = (result) => {
+      if (typeof onUsage !== 'function') return;
+      const usage = (result && typeof result.usage === 'object' && result.usage) ? result.usage : null;
+      onUsage(usage);
+    };
     const messages = [
-      { role: 'system', content: `${this.buildPersonaPrompt(persona)}\n\n${this.buildReadToolPrompt()}` },
+      { role: 'system', content: `${this.buildPersonaPrompt(persona)}\n\n${this.buildReadToolPrompt(rt)}` },
       { role: 'user', content: ask }
     ];
     try {
       for (let round = 0; round < READ_TOOL_MAX_ROUNDS; round++) {
-        const result = await this.api.callAPI(messages, null, { temperature: 0.4, tools: this.readTools.definitions });
+        const result = await this.api.callAPI(messages, null, { temperature: 0.4, tools: rt.definitions });
+        takeUsage(result);
         const message = (result && result.choices && result.choices[0] && result.choices[0].message) || {};
         const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
         if (!toolCalls.length) return String(message.content || '').trim();
         messages.push({ role: 'assistant', content: message.content || '', tool_calls: message.tool_calls });
         for (const call of toolCalls) {
-          const observation = await this.runReadTool(call);
+          const observation = await this.runReadTool(call, rt);
           messages.push({ role: 'tool', tool_call_id: call.id, content: observation });
         }
       }
       // 轮次用尽：不再挂工具，强制给结论
       messages.push({ role: 'user', content: '（只读轮次已用尽）现在不要再调工具，直接基于上面读到的内容给出你的判断与建议。' });
       const finalResult = await this.api.callAPI(messages, null, { temperature: 0.4 });
+      takeUsage(finalResult);
       return String((finalResult && finalResult.choices && finalResult.choices[0] && finalResult.choices[0].message && finalResult.choices[0].message.content) || '').trim();
     } catch (error) {
       return `（${persona.name} 这轮调用失败：${error.message}）`;

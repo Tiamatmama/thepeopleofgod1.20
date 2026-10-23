@@ -123,14 +123,13 @@ if (ENABLE_HTTPS && fs.existsSync(CERT_KEY_PATH) && fs.existsSync(CERT_CRT_PATH)
 // 注意：不要把 Content-Type 塞进这一段——serve-static 一旦发现 Content-Type 已设置，
 // 就不再按文件后缀写自身 MIME，会把 HTML/CSS/JS 当成 application/json 返回、前端整体失效。
 // JSON 的 Content-Type 单独放在静态资源之后（见下）。
+// 头清单统一由 SecurityModule.getSecurityHeaders() 给出，避免这里手写一份、那边再留一份，
+// 改了一处另一处不生效（CSP 之前就是这么漏掉的）。
+// SecurityModule 在这里只提前 require，实例化仍在下方，中间件在请求发生时才读它。
+const SecurityModule = require('../core/security');
 app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
-  
+  const headers = securityModule.getSecurityHeaders();
+  Object.keys(headers).forEach((name) => res.setHeader(name, headers[name]));
   next();
 });
 
@@ -152,7 +151,6 @@ const EmotionModule = require('../core/emotion');
 const EmotionLedger = require('../core/emotionLedger');
 const GalgameModule = require('../core/galgame');
 const OutputModule = require('../core/output');
-const SecurityModule = require('../core/security');
 const SystemNarrator = require('../core/narrator');
 const ScheduleStore = require('../core/schedule');
 const BackupManager = require('../core/backup');
@@ -164,12 +162,15 @@ const ResearchAgent = require('../core/researchAgent');
 const CodingTeam = require('../core/codingTeam');
 const CodingLoop = require('../core/codingLoop');
 const WorkerPool = require('../core/codingWorkers');
+const { SandboxAgents } = require('../core/sandboxAgents');
 const { EvolutionGate } = require('../core/evolutionGate');
 const evolutionParams = require('../core/evolutionParams').instance;
 const { createProgressTracker } = require('../core/progressTracker');
 const CameraModule = require('../core/camera');
 const ScreenModule = require('../core/screen');
 const SessionManager = require('../session/sessionManager');
+const PersonaEvolution = require('../core/personaEvolution');
+const { RelayHub } = require('../core/relayHub');
 const AuthModule = require('../core/auth');
 const VectorLearner = require('../learning/vectorLearner');
 const DialogueRetriever = require('../learning/dialogueRetriever');
@@ -192,6 +193,8 @@ const cideEngine = new CIDEEngine();
 // 📅 事件簿：从聊天里提取约定/日程，到点前叮嘱、过点后追问；挂在正式回复与自主发言两条链路上
 const appointmentBook = new AppointmentBook();
 const outputModule = new OutputModule(memoryModule, sessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
+// 角色自写新版人设：走 updateSession 落库，同名/近名视为演化（旧记忆降权），完全不同名才换代隔离
+const personaEvolution = new PersonaEvolution({ sessionManager, memoryModule, outputModule });
 // 让「查历史」工具能读到当前会话的在场记录与归档原文
 toolRegistry.setSessionManager(sessionManager);
 // 研究平台里的她：复用正式回复的工具循环，能在页面上对话，也能被定时器叫醒自己干活
@@ -215,6 +218,19 @@ const codingWorkers = new WorkerPool({
     coding: toolRegistry.coding,
     codingLoop
 });
+// 沙箱里的 Claude Code 执行器：把多 Agent 团队讨论出的方案交给本机 Claude Code，
+// 在 data/coding/workspaces/<用户>/<taskId>/ 里实际改代码；模型请求走本地中转站 41888。
+const sandboxAgents = new SandboxAgents({
+    coding: toolRegistry.coding,
+    codingLoop,
+    projectRoot: path.join(__dirname, '..', '..'),
+    relayBaseUrl: `http://127.0.0.1:${config.serverPort || 41888}/relay`,
+    defaultModel: 'deepseek',
+    smallModel: 'qwen',
+    concurrency: 2
+});
+// 工人池与 Claude Code 共用同一批工作区：让工人池领单时排除 Claude Code 正在跑的任务
+codingWorkers.sandboxAgents = sandboxAgents;
 // 沙箱进化闸：只有白名单模块 + 已钉基线才允许自动进化；参数档过闸自动生效，
 // 工具档过闸只落待审等人拍板。默认关（data/evolution/gate.json 的 enabled）。
 const evolutionGate = new EvolutionGate({
@@ -254,6 +270,8 @@ const systemNarrator = new SystemNarrator(memoryModule, {
         const relationshipStatus = galgameModule.getCurrentRelationship(sessionId, userId);
         return {
             emotion: emotionState?.type || emotionState?.primaryEmotion || 'calm',
+            // 🔥 兴奋判定要用强度：happy 高强度即视为「她正兴奋」（见 narrator.getExcitement）
+            emotionIntensity: typeof emotionState?.intensity === 'number' ? emotionState.intensity : 0,
             relationStage: relationshipStatus?.stage || 'STRANGER',
             // 关系说法直接取自关系账本，供自主发言按真实亲疏演，不另立一份映射
             relationStageName: relationshipStatus?.stageName || ''
@@ -291,11 +309,14 @@ const { OneBotClient } = require('../core/oneBotClient');
 const { UnifiedAPI } = require('../core/api');
 // 编程团队：多人格方案讨论 + 抓点监控。给它一个独立的模型通道，跟主聊链路隔开；
 // 数据落 data/coding/，主控沿用角色的名字与语气
+const { createReadTools } = require('../core/readTools');
 const codingTeam = new CodingTeam({
     coding: toolRegistry.coding,
     skills: toolRegistry.skills,
     api: new UnifiedAPI(),
-    sessionManager
+    sessionManager,
+    // 只读工具：人格发言前可核对真实代码，断言落在「文件:行」；根目录钉在项目根内
+    readTools: createReadTools({ root: path.join(__dirname, '../..') })
 });
 toolRegistry.setCodingTeam(codingTeam);
 // 自动巡检：默认 10 分钟看一次运行日志，有失败才拉相关人格做 log 抓点并留告警
@@ -319,6 +340,12 @@ const oneBotClient = new OneBotClient();
 const ttsModule = new TTSModule();
 // speak 工具要合成自己的声音，把 TTS 模块交给工具注册表
 toolRegistry.setTTSModule(ttsModule);
+// 设备链路：ESP32-S3 走 USB 虚拟串口，插上线就是电脑上的一个 COM 口，不占端口、不需要 token
+// 串口原生依赖装在 device-link/ 自带的 node_modules 里，主进程只跟 device-link 子进程聊 IPC
+const { DeviceLinkClient } = require('../core/deviceLinkClient');
+const deviceLink = new DeviceLinkClient({ projectRoot: path.join(__dirname, '../..') });
+// robot_action 靠它把动作名翻译成抓包得到的原始指令
+toolRegistry.setDeviceLink(deviceLink);
 const securityModule = new SecurityModule();
 
 // B站直播桥接：每个观众一份独立会话，落在 data/bili_sessions/，
@@ -498,6 +525,13 @@ const clients = new Set();
 // ws → 登录用户名：前端连上后发 ws-auth 关联，审批广播时按 owner 精准投递
 const clientUsers = new Map();
 
+// 中转站：本地 OpenAI 兼容入口 + Agent 信箱 + 后台任务队列。
+// 配置落 data/relay/config.json；邮箱/任务事件经既有 ws 推给所有前端。
+const relayHub = new RelayHub({
+    dataDir: path.join(__dirname, '../../data'),
+    onEvent: (event) => broadcastOutput({ type: 'relay-event', event })
+});
+
 // 摄像头 / 图片记忆：抓帧走浏览器（Node 端拿不到 getUserMedia），
 // 由打开了服务页面、且授权过摄像头的机器抓帧后经 WebSocket 回传
 const cameraModule = new CameraModule();
@@ -609,6 +643,13 @@ codingLoop.setEventNotifier((event) => {
     if (event.kind === 'run_end') {
         console.log(`[编码闭环] 事件已广播给 ${sent} 个前端（${event.kind}/${event.status}）`);
     }
+});
+// 沙箱 Claude Code 的事件通道：前端按 owner / taskId 过滤，落到同一个对话流里
+sandboxAgents.setEventNotifier((event) => {
+    const message = JSON.stringify({ type: 'coding-event', ...event });
+    clients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) client.send(message);
+    });
 });
 
 wss.on('connection', (ws) => {
@@ -770,7 +811,11 @@ async function processInput(data) {
     // 人格分区自动判定：命中「元层面」问法（查代码 / 跑脚本 / 系统自检等）进入 AI 态，
     // 之后按 AI 档落账（AI 态读取时会连带角色档，角色态则读不到 AI 档）；连续两轮不相关退回角色态
     const personaScope = sessionManager.resolvePersonaScope(userIdentifier, data?.data);
-    const memoryKey = memoryModule.normalizeScopeKey(userIdentifier, personaScope);
+    // 角色态记忆可能带人设世代后缀（换过不相干角色时天然进新档）；AI 态记忆属于用户本身，不随角色隔离
+    const memoryOwner = personaScope === 'ai'
+      ? userIdentifier
+      : sessionManager.getScopedUserId(sessionId, userIdentifier);
+    const memoryKey = memoryModule.normalizeScopeKey(memoryOwner, personaScope);
     const storedMemory = memoryModule.storeMemory(processedInput, memoryKey, data?.data);
     if (!storedMemory.stored) {
       console.log('memoryModule.storeMemory 内容被过滤');
@@ -941,7 +986,7 @@ require('./routes/aiConfig')(app, { requireHost, serverError, inputModule, outpu
 require('./routes/research')(app, { requireHost, serverError, toolRegistry, researchAgent });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
-require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, authModule });
+require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, sandboxAgents, authModule, createReadTools });
 
 // 沙箱进化闸（参数外置层 + 进化闸门，管理端专属；已抽到 ./routes/evolution，依赖经 ctx 注入）
 require('./routes/evolution')(app, { requireAdmin, serverError, evolutionGate, evolutionParams });
@@ -951,8 +996,11 @@ require('./routes/ops')(app, { requireAdmin, requireHost, serverError, galgameMo
 
 // 会话管理（已抽到 ./routes/session，依赖经 ctx 注入）
 require('./routes/session')(app, {
-    requireHost, serverError, authModule, sessionManager, outputModule, canAccessCharacter
+    requireHost, serverError, authModule, sessionManager, outputModule, canAccessCharacter, personaEvolution
 });
+
+// 中转站：OpenAI / Anthropic 兼容入口 + 管理接口（已抽到 ./routes/relay，依赖经 ctx 注入）
+require('./routes/relay')(app, { requireLogin, serverError, relayHub, isHostRequest });
 
 // 只接受 http/https，避免 file:// 之类的协议被塞进配置里
 function validateServiceUrl(value) {
@@ -973,7 +1021,7 @@ require('./routes/globalConfig')(app, { requireLogin, serverError, globalConfig,
 
 // QQ 对接读取接口 + 群聊桥接（已抽到 ./qq/，依赖经 ctx 注入）
 require('./qq/onebotRoutes')(app, { requireAdmin, serverError, oneBotConfig, oneBotClient, validateServiceUrl });
-const { startQQHeartbeat } = require('./qq/bridge')(app, {
+const { startQQProactiveSpeech } = require('./qq/bridge')(app, {
     oneBotClient, memoryModule, sessionManager, cideEngine, toolRegistry,
     appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule
 });
@@ -991,7 +1039,7 @@ require('./routes/auth')(app, {
 
 // 启动装配 / 生命周期（已抽到 ./lifecycle，依赖经 ctx 注入）
 const { onServerReady, onListenError, flushMemoryOnExit } = require('./lifecycle')({
-    memoryModule, inputModule, systemNarrator, startQQHeartbeat, writeServerLock, clearServerLock
+    memoryModule, inputModule, systemNarrator, startQQProactiveSpeech, writeServerLock, clearServerLock
 });
 
 // 管理员 / 用户 / 机器人 / 服务器关闭（已抽到 ./routes/admin，依赖经 ctx 注入）
@@ -1038,5 +1086,19 @@ if (httpsServer) {
     httpsServer.listen(HTTPS_PORT, HOST, () => {
         console.log(`HTTPS 已开启：https://<局域网IP>:${HTTPS_PORT}（自签证书，浏览器提示不安全时点「继续访问」）`);
         onServerReady();
+    });
+}
+
+// 设备上行文本直接复用网页端同一条对话链路，角色、记忆、工具、审批全部一致
+// 一键开关：DEVICE_ENABLED=false 时不 fork 子进程，robot_action 也不会出现在工具列表里
+if (process.env.DEVICE_ENABLED !== 'false') {
+    deviceLink.start({
+        onInput: (text, meta) => processInput({
+            type: 'text',
+            data: text,
+            sessionId: meta.sessionId,
+            userId: meta.userId,
+            timestamp: Date.now()
+        })
     });
 }

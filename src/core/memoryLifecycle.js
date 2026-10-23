@@ -8,12 +8,26 @@
 //  - 回想对稳定性的贡献封顶 + 取对数，避免活跃条目「永不忘」（H2）
 
 // 可标定参数（S0/K 见方案 §4.2；evictLimit 沿用原 1000 条上限）
+//
+// 归档策略（本轮重写）：主导权交给「调用权重 × 上下文额度」。
+//  - 人不是按日历忘事的：一件事忘不忘，取决于它最近还有没有被调用（阿德勒的目的论——
+//    记忆服务于当下的目的，当下用不上的自然退到后排），而不是「第 37 天到了」。
+//  - 所以真正决定「谁进归档」的是工作集预算：模型上下文只给记忆留一小块（默认 DeepSeek
+//    128K 的 5%），装不下的按调用权重从低到高退到 archived（只降级、不删除，强线索仍能唤醒）。
+//  - s0Days / archiveRetention 保留为时间兜底：从没被调用、也老到想不起来的条目照样淡出，
+//    避免「冷启动的弱记忆因为没人调用而永远占着前排」——这正是「感受 → 转化 → 实践」里
+//    「实践检验」的一环：没被实践（调用）过的记忆，权重自然掉下去。
 const DEFAULTS = {
   evictLimit: 1000,          // 单个 store 的记忆条数上限，超出按 retention 从低到高淘汰
-  s0Days: 7,                 // 基础记忆稳定性（天）
+  s0Days: 14,                // 基础记忆稳定性（天）：原值 7 时，salience≈0.4 的平常事约 16 天就落进归档区，
+                             // 归档只能靠向量命中唤醒，等于「说过的话两周后就想不起来」；翻倍到 14 后归档点约 37 天
   kSalience: 3,              // salience 对稳定性的线性放大系数（标定：K=2 时高光/琐事半衰期比值仅 1.44，K=3 达 1.6，达标）
   recallDurabilityCap: 10,   // 回想次数对稳定性的封顶（超过不再增益）
-  archiveRetention: 0.3,     // retention 低于此值 → 转 tier='archived'（移出默认召回池，不删除）
+  archiveRetention: 0.3,     // 时间兜底：retention 低于此值 → 转 tier='archived'（移出默认召回池，不删除）
+  // ---- 上下文额度（按 DeepSeek 128K 窗口推导，不再手写「第几天归档」的日历常数）----
+  contextWindowTokens: 131072, // DeepSeek 上下文窗口（128K）：记忆额度按它的比例算
+  memoryBudgetRatio: 0.05,     // 记忆工作集最多占上下文的 5%（约 6.5K tokens，约 250 条日常记忆）
+  charsPerToken: 1.6,          // 中文按 1.6 字/token 保守估算，宁少勿多（估多了会撑爆真实上下文）
   pruneRetention: 0.05,      // retention 低于此值且从未被召回 → 真正删除
   reinforceSalienceStep: 0.05, // 每被召回一次，salience 的增量
   reinforceSalienceMax: 1,   // salience 上限
@@ -87,6 +101,71 @@ function computeRetention(memory, now = Date.now(), opts = {}) {
   const last = Number(memory && memory.lastRecallAt) || Number(memory && memory.timestamp) || now;
   const dtDays = Math.max(0, (now - last) / 86400000);
   return Math.exp(-dtDays / stabilityDays(memory, opts));
+}
+
+// 记忆工作集预算（tokens）：由 DeepSeek 上下文窗口 × 记忆占比直接推出来。
+// 没有任何「第几天该归档」的日历常数——窗口多大、给记忆留几成，额度就多大
+function workingSetBudget(opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const windowTokens = Math.max(0, Number(cfg.contextWindowTokens) || 0);
+  const ratio = clamp01(cfg.memoryBudgetRatio);
+  return Math.floor(windowTokens * ratio);
+}
+
+// 单条记忆占用多少 tokens（估算）：中文按字/token 比例折算，空条目记 0
+function estimateTokens(memory, opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const text = String((memory && memory.data) || '');
+  if (!text) return 0;
+  const perToken = Number(cfg.charsPerToken) > 0 ? Number(cfg.charsPerToken) : 1.6;
+  return Math.max(1, Math.ceil(text.length / perToken));
+}
+
+// 调用权重：这条记忆「当下还被调用得动」的程度，用来排工作集的座次。
+// 三个因子都来自真实使用痕迹，而不是日历：
+//   retention   —— 时间衰减后的可达性（久不想 → 掉）
+//   recallCount —— 被召回过的次数（常用的记得牢，对数封顶，避免「永不忘」）
+//   salience    —— 情绪/重要性权重（感受越强越靠前，对应「感受 → 转化」）
+function callWeight(memory, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const retention = computeRetention(memory, now, cfg);
+  const recallCount = Math.max(0, Number(memory && memory.recallCount) || 0);
+  const salience = clamp01(
+    memory && memory.salience != null ? memory.salience : initialSalience(memory && memory.value)
+  );
+  return retention * (1 + Math.log1p(Math.min(recallCount, cfg.recallDurabilityCap))) * (1 + salience);
+}
+
+// 按上下文额度归档：工作集（未归档、非耐久条目）占用的 tokens 超出记忆额度时，
+// 按调用权重从低到高转 archived（只降级、不删除，强线索仍可唤醒）。
+// 至少留 1 条在工作集里：全归档等于「记忆库看起来是空的」，不符合「像人一样」的连续性
+function archiveByWorkingSet(store, now = Date.now(), opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts };
+  const budget = workingSetBudget(cfg);
+  if (budget <= 0 || !store || !Array.isArray(store.memories)) return 0;
+
+  const active = [];
+  let used = 0;
+  for (const memory of store.memories) {
+    if (!memory || typeof memory !== 'object') continue;
+    if (isDurable(memory) || memory.tier === 'archived') continue;
+    const tokens = estimateTokens(memory, cfg);
+    active.push({ memory, tokens, weight: callWeight(memory, now, cfg) });
+    used += tokens;
+  }
+  if (used <= budget) return 0;
+
+  active.sort((a, b) => a.weight - b.weight
+    || (Number(a.memory.timestamp) || 0) - (Number(b.memory.timestamp) || 0));
+  let archived = 0;
+  for (const item of active) {
+    if (used <= budget) break;
+    if (active.length - archived <= 1) break;
+    item.memory.tier = 'archived';
+    used -= item.tokens;
+    archived++;
+  }
+  return archived;
 }
 
 // 遗忘扫描：把已经想不起来的条目转 archived、把彻底忘掉的删除、把被重新想起的唤醒。
@@ -172,6 +251,9 @@ function applyForgetting(store, now = Date.now(), opts = {}) {
   }
 
   store.memories = kept;
+  // 时间兜底之后，再按「调用权重 × 上下文额度」做一次自动归档：
+  // 这是现在的主归档通道——装不进记忆额度的、最不常用的先退到后排
+  result.archived += archiveByWorkingSet(store, now, cfg);
   return result;
 }
 
@@ -222,7 +304,12 @@ function reinforce(memories, now = Date.now(), opts = {}) {
 function lifecycleStats(store, now = Date.now(), opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
   const memories = store && Array.isArray(store.memories) ? store.memories : [];
-  const stats = { total: memories.length, episodic: 0, semantic: 0, archived: 0, atRisk: 0, avgRetention: 0 };
+  const stats = {
+    total: memories.length, episodic: 0, semantic: 0, archived: 0, atRisk: 0, avgRetention: 0,
+    // 上下文额度观测量：额度多大、当前工作集占了多少（>100% 说明下一轮扫描会把最弱的归档）
+    budgetTokens: workingSetBudget(cfg),
+    workingSetTokens: 0
+  };
   let sum = 0;
   let counted = 0;
   for (const memory of memories) {
@@ -231,6 +318,7 @@ function lifecycleStats(store, now = Date.now(), opts = {}) {
     if (tier === 'archived') stats.archived++;
     else if (tier === 'semantic') stats.semantic++;
     else stats.episodic++;
+    if (tier !== 'archived') stats.workingSetTokens += estimateTokens(memory, cfg);
 
     if (isDurable(memory)) continue;
     const retention = computeRetention(memory, now, cfg);
@@ -258,6 +346,10 @@ module.exports = {
   initialSalience,
   stabilityDays,
   computeRetention,
+  workingSetBudget,
+  estimateTokens,
+  callWeight,
+  archiveByWorkingSet,
   applyForgetting,
   evictOverflow,
   reinforce,

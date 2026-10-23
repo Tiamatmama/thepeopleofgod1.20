@@ -111,8 +111,8 @@ test('applyForgetting：淡出转归档、彻底忘且从未召回才删除、�
     const now = Date.now();
     const store = {
         memories: [
-            mem(30),                                   // 淡出但没到删除线 → archived
-            mem(40),                                   // 忘透且从未召回 → 删除
+            mem(50),                                   // 淡出但没到删除线 → archived（s0Days=14 时归档窗口约 32~80 天）
+            mem(100),                                  // 忘透且从未召回 → 删除（>80 天已过删除线）
             mem(0),                                    // 新鲜 → episodic 保留
             { data: '【早期对话摘要·滚动】摘要', timestamp: now - 400 * DAY, value: 0 } // 受保护
         ]
@@ -202,14 +202,14 @@ test('lifecycleStats：给出分档计数、风险数与平均保留度（受保
         memories: [
             mem(0),
             { data: '【摘要】', timestamp: now, value: 0 },
-            mem(40, { tier: 'archived' })
+            mem(60, { tier: 'archived' })   // s0Days=14 时 retention≈0.10，落在风险区
         ]
     };
     const stats = lifecycleStats(store, now);
     assert.equal(stats.total, 3);
     assert.equal(stats.episodic, 2);   // 新鲜的 + 受保护（无 tier 默认情景）
     assert.equal(stats.archived, 1);
-    assert.equal(stats.atRisk, 1);     // 只有那条 40 天的还在非保护池里且已淡化
+    assert.equal(stats.atRisk, 1);     // 只有那条 60 天的还在非保护池里且已淡化
     assert.ok(stats.avgRetention > 0.4 && stats.avgRetention < 0.6);
 });
 

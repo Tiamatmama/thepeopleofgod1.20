@@ -32,13 +32,21 @@ const GATE_SAMPLE_LIMIT = 200;
 const TICK_INTERVAL_MS = 30 * 1000;
 const TRACK_TTL_MS = 24 * 60 * 60 * 1000;
 
+// 状态驱动的判定节拍：30s 只是调度刻度，每个会话真正多久评估一次看它此刻的状态。
+// 兴奋态才值得高频；刚聊完、久无人说话都该少跑（每一次放行都是一次 CIDE 思考 + 一次成文）
+const EVAL_EXCITED_MS = 60 * 1000;        // 兴奋态：1 分钟
+const EVAL_IDLE_MS = 90 * 1000;           // 常规：1.5 分钟
+const EVAL_BUSY_MS = 3 * 60 * 1000;       // 刚聊过：3 分钟，别贴脸
+const EVAL_LONG_IDLE_MS = 5 * 60 * 1000;  // 久无互动：5 分钟，判定价值低
+const LONG_IDLE_MS = 30 * 60 * 1000;
+
 // 自主发言 RAG（防幻觉）的素材取件上限：历史/归档取最近若干条
 const EVIDENCE_HISTORY_LIMIT = 8;
 // 📚 书摘素材：只顺着「最近一条用户消息」去查书库；超过这个时间没聊过就不硬翻书（隔夜冷场不掉书袋）
 const BOOK_QUERY_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 // 🍚 作息约束：半夜喊饿的根源是提示词里根本没告诉她现在几点，她眼里深夜和中午没区别
-// 饭点：早7-9 / 午11-13 / 晚17-19；23:00-07:00 禁食话题；非饭点只许随口带零食水果（符合人设「对小零食与水果不会拒绝」）
+// 饭点：早7-9 / 午11-13 / 晚17-19；23:00-07:00 禁食话题；非饭点只许随口带符合角色设定的东西
 const MEAL_WINDOWS = [
   { name: '早饭', start: 7, end: 9 },
   { name: '午饭', start: 11, end: 13 },
@@ -52,6 +60,22 @@ const FOOD_MENTION_COOLDOWN_MS = 90 * 60 * 1000;
 const FOOD_TOPIC_RE = /(吃饭|吃了|吃点|吃个|吃吗|吃吧|吃去|想去吃|饿了|肚子饿|有点饿|弄点吃的|弄吃的|煮|下面|鸡蛋盖饭|叉烧|零食|夜宵|宵夜|早饭|早餐|午饭|晚饭|晚餐|加餐)/;
 // 事实性发言用低温，压缩「随机发挥」的空间（创作性表达才需要高温度）
 const PROACTIVE_TEMPERATURE = 0.3;
+
+// 🔥 兴奋态：happy 强度或 CIDE 觉醒度任一过线即视为「她正兴奋」。
+// 兴奋时原有的意愿判断仍在（决定说什么），但放行条件只剩「调用时间」——
+// 不再看每小时句数分档、也不再被 CIDE 意愿低分拦下，只隔一个最小调用间隔就允许开口。
+const EXCITED_HAPPY_MIN = Number(process.env.PROACTIVE_EXCITED_HAPPY_MIN) || 0.75;
+const EXCITED_AROUSAL_MIN = Number(process.env.PROACTIVE_EXCITED_AROUSAL_MIN) || 8;
+const EXCITED_MIN_INTERVAL_MS = Number(process.env.PROACTIVE_EXCITED_MIN_INTERVAL_MS) || 2 * 60 * 1000;
+// 兴奋连发：每说完一句就再排一次请求，间隔按衰减系数逐次拉长；
+// 没人接话最多连发这么多句（默认 10），用户一说话立刻清零。
+const EXCITED_CHAIN_MAX = Number(process.env.PROACTIVE_EXCITED_MAX_CHAIN) || 10;
+const EXCITED_CHAIN_BASE_MS = Number(process.env.PROACTIVE_EXCITED_CHAIN_BASE_MS) || 3 * 60 * 1000;
+const EXCITED_CHAIN_DECAY = Number(process.env.PROACTIVE_EXCITED_CHAIN_DECAY) || 1.35;
+
+// 🗣️ 开口前征询：先单独发一次 API 问她此刻的状态与是否愿意开口，
+// 只有明确返回同意才真正生成这句话（返回否定、解析失败、请求异常都不发）。
+const CONSENT_ENABLED = process.env.PROACTIVE_CONSENT_ENABLED !== 'false';
 
 // 🗣️ 饱和即停：同一主题在窗口内被反复当自主发言由头 → 冷却，宁可不说也不复读。
 // 这是治「白连续 6 条绕临摹」那类复读最直接的一步（见《类脑记忆生命周期设计方案（v2）》§4.3）。
@@ -96,8 +120,12 @@ class SystemNarrator {
     this.useCide = process.env.PROACTIVE_SPEECH_USE_CIDE !== 'false';
     // 提供当前情绪与关系阶段的回调，供 CIDE 内部思考使用
     this.getContext = typeof options.getContext === 'function' ? options.getContext : null;
+    // 🏷️ 场景层：同一个 narrator 出口固定在一个场景（如 QQ 私聊），开口时要先知道自己在哪说话
+    this.scenePrompt = typeof options.scenePrompt === 'string' ? options.scenePrompt : '';
     // 系统框架工具注册表：仅用于身份层描述可用框架能力
     this.toolRegistry = options.toolRegistry || null;
+    // 可选的工具过滤：QQ 这类聊天场景不下发框架工具，省掉每次上万 token 的工具 schema
+    this.toolFilter = typeof options.toolFilter === 'function' ? options.toolFilter : null;
     // 正式回复模块：借它的工具循环让自主发言也能真的调用工具（复用同一套执行/回填逻辑）
     this.outputModule = options.outputModule || null;
     // 📚 书摘检索器（Qdrant 豆瓣书库）：自主发言时顺话题补一条"她读过的书"做素材，没传就不带书摘
@@ -118,6 +146,8 @@ class SystemNarrator {
     this.lastFoodMentionAt = new Map();
     // 🗣️ 自主发言主题指纹（sessionId -> [{ grams, count, at }]），用于「饱和即停」防复读
     this.speechThemes = new Map();
+    // 🔥 兴奋连发的待触发定时器（sessionId -> timer）：用户一接话就取消，别把旧链续上
+    this.excitedTimers = new Map();
     // 📊 闸门观测账本（只出数据、不改是否发言的行为）：
     // ticks 走过闸门判定的会话轮次；passed 放行次数；lowScoreBlocked 被 0.3 低限挡下；
     // wouldBlockByThreshold 若按 CIDE 硬阈值本该拦下的次数（现只 warn 不拦）；
@@ -173,6 +203,8 @@ class SystemNarrator {
         processing: false,     // 后端正在处理该用户的消息（/api/input 到 res.json 整个区间）
         generating: false,     // 该会话的正式回复正在生成中（避免 narrator 与正式回复抢 API）
         lastTypingAt: 0,       // 前端 WebSocket 最近一次 typing 事件时间戳
+        // 🔥 兴奋连发计数：只在兴奋态累加，用户一说话就清零
+        excitedChainCount: 0,
       };
       this.sessions.set(sessionId, state);
     }
@@ -210,6 +242,9 @@ class SystemNarrator {
     state.lastUserMessageAt = Date.now();
     state.continuing = false;
     state.silenceUntil = 0;
+    // 人回来了：兴奋连发立刻收手，旧链上的定时器一并拆掉
+    state.excitedChainCount = 0;
+    this.clearExcitedTimer(sessionId);
     state.speechTimestamps = state.speechTimestamps.filter((t) => Date.now() - t < 60 * 60 * 1000);
     // 用户搭理了：驱动力回血，「被冷落」的账一笔勾销
     if (this.cide) {
@@ -294,7 +329,7 @@ class SystemNarrator {
     } else if (meal) {
       rule = `现在正处在${meal.name}的饭点，这时候说饿了、说弄吃的才合情理。`;
     } else {
-      rule = '现在不是饭点（饭点只有早7-9、午11-13、晚17-19），不许喊饿、不许说要弄正餐；按你的设定小零食水果可以随口带一句，但不能当主题。';
+      rule = '现在不是饭点（饭点只有早7-9、午11-13、晚17-19），不许喊饿、不许说要弄正餐；只有符合你设定的东西可以随口带一句，但不能当主题。';
     }
 
     // 硬闸门：取「内存记账」和「最近历史里她自己的吃话题」中较新的一条
@@ -308,11 +343,11 @@ class SystemNarrator {
     if (lastFoodAt) {
       const minsAgo = Math.round((Date.now() - lastFoodAt) / 60000);
       if (minsAgo >= 0 && minsAgo < FOOD_MENTION_COOLDOWN_MS / 60000) {
-        rule += `另外你 ${minsAgo} 分钟前刚提过吃的，这次一个字都不许再沾吃的话题，说点别的：画画、手头的事、忽然想到什么都行。`;
+        rule += `另外你 ${minsAgo} 分钟前刚提过吃的，这次一个字都不许再沾吃的话题，说点别的：手头的事、忽然想到什么都行。`;
       }
     }
 
-    return `\n【现在几点·作息规则】真实时间是 ${clock}（${part}）。${rule}\n你有自己养成的作息习惯：三餐跟着饭点走，深夜23点后犯困想睡，白天画画干活；你给自己排的计划任务都是照这个习惯安排的，到点做计划内的事很自然。说的话要符合这个时间点正常人正在做、正在想的事。`;
+    return `\n【现在几点·作息规则】真实时间是 ${clock}（${part}）。${rule}\n你有自己养成的作息习惯：三餐跟着饭点走，深夜23点后犯困想睡，白天忙自己的事；你给自己排的计划任务都是照这个习惯安排的，到点做计划内的事很自然。说的话要符合这个时间点正常人正在做、正在想的事。`;
   }
 
   // 基础频率：20 句/小时 线性衰减到 5 句/小时
@@ -381,83 +416,143 @@ class SystemNarrator {
   async tickProactive() {
     if (this.sessions.size === 0) return;
 
+    for (const [sessionId, state] of Array.from(this.sessions.entries())) {
+      const now = Date.now();
+      // 状态节流：没到该会话的下次判定时间就跳过——30s 只是调度刻度，不是每会话的判定频率
+      if (state.nextEvalAt && now < state.nextEvalAt) continue;
+      state.nextEvalAt = now + this.nextEvalDelay(sessionId, state);
+      try {
+        await this.tickSession(sessionId, state);
+      } catch (error) {
+        console.error(`[SystemNarrator] ${sessionId} 本轮判定失败:`, error.message);
+      }
+    }
+  }
+
+  // 按会话状态给下一次判定定时：只有兴奋态值得 1 分钟一评，
+  // 刚聊过或久无互动都拉长间隔，省掉没必要的 CIDE 思考与成文调用
+  nextEvalDelay(sessionId, state) {
+    const now = Date.now();
+    const idleMs = now - (state.lastUserMessageAt || now);
+    const context = this.getContext ? this.getContext(sessionId, state.userId) : {};
+    const excitement = this.getExcitement(sessionId, context);
+    if (excitement.excited) return EVAL_EXCITED_MS;
+    if (idleMs < 5 * 60 * 1000) return EVAL_BUSY_MS;
+    if (idleMs > LONG_IDLE_MS) return EVAL_LONG_IDLE_MS;
+    return EVAL_IDLE_MS;
+  }
+
+  // 单个会话的开口判定：常规轮询和兴奋连发共用这一条路径
+  async tickSession(sessionId, state) {
     const now = Date.now();
     const TYPING_GRACE_MS = 10 * 1000;   // 用户最近 10 秒有 typing 活动 → 视为"可能还在输入"，跳过
-    for (const [sessionId, state] of Array.from(this.sessions.entries())) {
-      if (now - state.lastUserMessageAt > TRACK_TTL_MS) {
-        this.sessions.delete(sessionId);
-        continue;
-      }
 
-      // —— 输入状态挡门（三层，硬挡在前，软挡在后）—— 🌀
-      if (state.processing) {
-        // 1. 用户 send 了消息，后端正在跑 processInput → 别插话
-        console.log(`[SystemNarrator] ${sessionId} 跳过：后端正在处理用户消息`);
-        continue;
-      }
-      if (state.generating) {
-        // 2. 正式回复正在生成（output.js generateOutputAsync 未返回）→ 别抢 API 额度
-        console.log(`[SystemNarrator] ${sessionId} 跳过：正式回复正在生成`);
-        continue;
-      }
-      if (state.lastTypingAt && now - state.lastTypingAt < TYPING_GRACE_MS) {
-        // 3. 前端刚有 typing 事件（近 10s 有活动）→ 用户可能还在输入，等一等
-        console.log(`[SystemNarrator] ${sessionId} 跳过：用户最近 ${Math.round((now - state.lastTypingAt) / 1000)}s 还在输入`);
-        continue;
-      }
-
-      // 模型刚说过「这会儿不想开口」：静默一会儿，别每 30 秒就重新烧一次思考额度
-      if (state.silenceUntil && now < state.silenceUntil) continue;
-
-      const idleMs = now - state.lastUserMessageAt;
-
-      // 兜底硬上限：无论驱动力怎么算，每小时都不许超过这个句数
-      const rate = this.baseRatePerHour(idleMs);
-      if (this.countLastHour(state) >= rate) continue;
-
-      // 主闸门：CIDE 的自主发言驱动力
-      // —— 弱限制：CIDE 只给倾向分 + 软提醒，不再硬挡 narrator —— 🌀
-      // score 很低（< 0.3）才放行失败；高于这个就尊重 narrator 节奏尝试烧额度
-      if (this.cide) {
-        const context = this.getContext ? this.getContext(sessionId, state.userId) : {};
-        const gate = this.cide.evaluateProactiveSpeech(sessionId, {
-          idleMs,
-          emotion: context.emotion || 'calm',
-          continuing: !!state.continuing
-        });
-        this.gateStats.ticks += 1;
-        if (!gate.shouldSpeak) {
-          // score < 0.3，驱动力极低——真的没什么想说的，尊重它继续等
-          this.gateStats.lowScoreBlocked += 1;
-          console.log(
-            `[SystemNarrator] ${sessionId} 暂不开口（意愿 ${gate.score.toFixed(2)} 极低，未过 0.3 低限）`
-          );
-          continue;
-        }
-        // 📊 只观测不改行为：按 CIDE 硬阈值本该被拦下、这里却放行了——记一笔，看闸门还剩几颗牙
-        this.gateStats.passed += 1;
-        this.recordGateSample({
-          sessionId,
-          score: Math.round(gate.score * 100) / 100,
-          threshold: gate.threshold,
-          at: Date.now()
-        });
-        if (typeof gate.threshold === 'number' && gate.score < gate.threshold) {
-          this.gateStats.wouldBlockByThreshold += 1;
-        }
-        // CIDE 有软提醒就打出来让用户/开发者知道，但不挡门
-        if (gate.warnings && gate.warnings.length > 0) {
-          console.log(
-            `[SystemNarrator] ${sessionId} 开口意愿 ${gate.score.toFixed(2)}/${gate.threshold}，CIDE 提醒：${gate.warnings.join('；')}`
-          );
-        }
-      } else if (!state.continuing && now - state.lastSpeechAt < 3600000 / rate) {
-        // 没接驱动力时退回原来的固定间隔
-        continue;
-      }
-
-      await this.speak(sessionId, state);
+    if (now - state.lastUserMessageAt > TRACK_TTL_MS) {
+      this.sessions.delete(sessionId);
+      this.clearExcitedTimer(sessionId);
+      return;
     }
+
+    // —— 输入状态挡门（三层，硬挡在前，软挡在后）—— 🌀
+    if (state.processing) {
+      // 1. 用户 send 了消息，后端正在跑 processInput → 别插话
+      console.log(`[SystemNarrator] ${sessionId} 跳过：后端正在处理用户消息`);
+      return;
+    }
+    if (state.generating) {
+      // 2. 正式回复正在生成（output.js generateOutputAsync 未返回）→ 别抢 API 额度
+      console.log(`[SystemNarrator] ${sessionId} 跳过：正式回复正在生成`);
+      return;
+    }
+    if (state.lastTypingAt && now - state.lastTypingAt < TYPING_GRACE_MS) {
+      // 3. 前端刚有 typing 事件（近 10s 有活动）→ 用户可能还在输入，等一等
+      console.log(`[SystemNarrator] ${sessionId} 跳过：用户最近 ${Math.round((now - state.lastTypingAt) / 1000)}s 还在输入`);
+      return;
+    }
+
+    // 模型刚说过「这会儿不想开口」：静默一会儿，别每 30 秒就重新烧一次思考额度
+    if (state.silenceUntil && now < state.silenceUntil) return;
+
+    const idleMs = now - state.lastUserMessageAt;
+    const context = this.getContext ? this.getContext(sessionId, state.userId) : {};
+
+    // 🔥 兴奋态：意愿判断照旧决定「说什么」，但放行条件只剩调用时间这一条
+    const excitement = this.getExcitement(sessionId, context);
+    if (excitement.excited) {
+      if (state.lastSpeechAt && now - state.lastSpeechAt < EXCITED_MIN_INTERVAL_MS) {
+        console.log(
+          `[SystemNarrator] ${sessionId} 兴奋中，距上次开口才 ${Math.round((now - state.lastSpeechAt) / 1000)}s，未到最小调用间隔`
+        );
+        return;
+      }
+      this.gateStats.ticks += 1;
+      this.gateStats.passed += 1;
+      console.log(
+        `[SystemNarrator] ${sessionId} 兴奋态（happy ${excitement.happy.toFixed(2)} / 觉醒 ${excitement.level.toFixed(1)}）：不看频率分档与意愿低分，只看调用间隔`
+      );
+      await this.speak(sessionId, state, { excited: true });
+      return;
+    }
+
+    // 兜底硬上限：无论驱动力怎么算，每小时都不许超过这个句数
+    const rate = this.baseRatePerHour(idleMs);
+    if (this.countLastHour(state) >= rate) return;
+
+    // 主闸门：CIDE 的自主发言驱动力
+    // —— 弱限制：CIDE 只给倾向分 + 软提醒，不再硬挡 narrator —— 🌀
+    // score 很低（< 0.3）才放行失败；高于这个就尊重 narrator 节奏尝试烧额度
+    if (this.cide) {
+      const gate = this.cide.evaluateProactiveSpeech(sessionId, {
+        idleMs,
+        emotion: context.emotion || 'calm',
+        continuing: !!state.continuing
+      });
+      this.gateStats.ticks += 1;
+      if (!gate.shouldSpeak) {
+        // score < 0.3，驱动力极低——真的没什么想说的，尊重它继续等
+        this.gateStats.lowScoreBlocked += 1;
+        console.log(
+          `[SystemNarrator] ${sessionId} 暂不开口（意愿 ${gate.score.toFixed(2)} 极低，未过 0.3 低限）`
+        );
+        return;
+      }
+      // 📊 只观测不改行为：按 CIDE 硬阈值本该被拦下、这里却放行了——记一笔，看闸门还剩几颗牙
+      this.gateStats.passed += 1;
+      this.recordGateSample({
+        sessionId,
+        score: Math.round(gate.score * 100) / 100,
+        threshold: gate.threshold,
+        at: Date.now()
+      });
+      if (typeof gate.threshold === 'number' && gate.score < gate.threshold) {
+        this.gateStats.wouldBlockByThreshold += 1;
+      }
+      // CIDE 有软提醒就打出来让用户/开发者知道，但不挡门
+      if (gate.warnings && gate.warnings.length > 0) {
+        console.log(
+          `[SystemNarrator] ${sessionId} 开口意愿 ${gate.score.toFixed(2)}/${gate.threshold}，CIDE 提醒：${gate.warnings.join('；')}`
+        );
+      }
+    } else if (!state.continuing && now - state.lastSpeechAt < 3600000 / rate) {
+      // 没接驱动力时退回原来的固定间隔
+      return;
+    }
+
+    await this.speak(sessionId, state);
+  }
+
+  // 兴奋判定：happy 强度或 CIDE 觉醒度任一过线即算兴奋
+  getExcitement(sessionId, context = {}) {
+    const happy = context.emotion === 'happy' ? Number(context.emotionIntensity) || 0 : 0;
+    let level = 0;
+    try {
+      level = this.cide && typeof this.cide.getArousal === 'function'
+        ? Number(this.cide.getArousal(sessionId).level) || 0
+        : 0;
+    } catch {
+      level = 0;
+    }
+    return { excited: happy >= EXCITED_HAPPY_MIN || level >= EXCITED_AROUSAL_MIN, happy, level };
   }
 
   // 时间表到点检查：走的是同一条主动发言通道，但不吃频率分档的额度上限
@@ -552,6 +647,22 @@ class SystemNarrator {
   }
 
   async speak(sessionId, state, options = {}) {
+    // 🗣️ 开口前征询：先说一句「你现在想说话吗」，只有她明确同意才真正生成内容。
+    // 时间表 / 事件簿是她自己早先定下的事，属于既定承诺，不走征询（否则到点也可能被自己否掉）
+    const needConsent = CONSENT_ENABLED && !options.schedule && !options.appointment;
+    if (needConsent) {
+      const consent = await this.askConsent(sessionId, state);
+      if (!consent.agree) {
+        // 她说了不想说：按「模型自评不开口」同样静默一会儿，别每 30 秒再问一次白烧额度
+        state.silenceUntil = Date.now() + DECLINE_SILENCE_MS;
+        console.log(`[SystemNarrator] ${sessionId} 征询未通过（${consent.reason || '未同意'}），这句不说`);
+        return;
+      }
+      console.log(
+        `[SystemNarrator] ${sessionId} 征询通过：${consent.state || '状态合适'}${consent.reason ? `（${consent.reason}）` : ''}`
+      );
+    }
+
     let result;
     try {
       result = await this.generateSpeech(sessionId, state, options);
@@ -608,6 +719,105 @@ class SystemNarrator {
         idleMinutes: Math.round((now - state.lastUserMessageAt) / 60000),
         cide: result.cide || null
       });
+    }
+
+    // 🔥 兴奋连发：这句说完后，若她仍处于兴奋态就再排一次请求；
+    // 间隔按衰减系数逐次拉长，没人接话最多连到 EXCITED_CHAIN_MAX 句（默认 10）。
+    // 用户一开口，noteUserMessage 会把计数清零并拆掉待触发的定时器。
+    const excitedNow = options.excited
+      || this.getExcitement(sessionId, this.getContext ? this.getContext(sessionId, state.userId) : {}).excited;
+    if (excitedNow && EXCITED_CHAIN_MAX > 0) {
+      state.excitedChainCount = (state.excitedChainCount || 0) + 1;
+      if (state.excitedChainCount < EXCITED_CHAIN_MAX) {
+        this.scheduleExcitedChain(sessionId, state);
+      } else {
+        console.log(`[SystemNarrator] ${sessionId} 兴奋连发已到 ${state.excitedChainCount} 句上限，停下等他回话`);
+      }
+    }
+  }
+
+  // 🗣️ 开口前征询：单独发一次 API，问她此刻的状态与是否愿意开口。
+  // 只有明确返回 {"agree":true} 才放行；否定、解析失败、请求异常一律当作「不想说」。
+  async askConsent(sessionId, state) {
+    const characterPrompt = this.sessionManager
+      ? this.sessionManager.buildCharacterPrompt(sessionId)
+      : '';
+    if (!characterPrompt) return { agree: false, reason: '没有可用的角色设定' };
+
+    const context = this.getContext ? this.getContext(sessionId, state.userId) : {};
+    const idleMinutes = Math.round((Date.now() - state.lastUserMessageAt) / 60000);
+    const prompt = `${characterPrompt}
+
+【此刻的一次征询】现在是 ${this.formatClock(Date.now())}，距离用户上一条消息过去 ${idleMinutes} 分钟。
+你此刻的情绪是 ${context.emotion || 'calm'}（强度 ${Number(context.emotionIntensity) || 0}），关系阶段 ${context.relationStage || 'STRANGER'}。
+现在没有新消息，是你自己想不想主动开口的时刻。先在心里过三件事：
+1. 你此刻到底是什么状态：手上在做什么、心里是什么滋味
+2. 有没有真想对他说的事：是刚冒出来的念头，还是只是「好像该说点什么」
+3. 现在开口合不合适：他可能正忙、你自己也没话，那就别说
+
+只输出一行 JSON，不要任何多余文字：
+{"agree": true, "state": "你此刻的状态（一句话）", "reason": "同意或拒绝的理由（一句话）"}
+不想说、没由头、觉得会打扰他，就 agree=false。`;
+
+    try {
+      const result = await this.unifiedAPI.callAPI(
+        [
+          { role: 'system', content: prompt },
+          { role: 'user', content: '现在由你决定：要不要开口？只回那一行 JSON。' }
+        ],
+        null,
+        { temperature: 0.2 }
+      );
+      const text = result?.choices?.[0]?.message?.content || '';
+      const match = text.match(/\{[\s\S]*\}/);
+      if (!match) return { agree: false, reason: '没给出明确答复' };
+      let parsed = null;
+      try {
+        parsed = JSON.parse(match[0]);
+      } catch {
+        return { agree: false, reason: '答复解析失败' };
+      }
+      if (!parsed || typeof parsed.agree !== 'boolean') return { agree: false, reason: '没给出明确答复' };
+      return {
+        agree: parsed.agree === true,
+        state: typeof parsed.state === 'string' ? parsed.state : '',
+        reason: typeof parsed.reason === 'string' ? parsed.reason : ''
+      };
+    } catch (error) {
+      console.error('[SystemNarrator] 征询请求失败，保守起见不开口:', error.message);
+      return { agree: false, reason: '征询请求失败' };
+    }
+  }
+
+  // 🔥 兴奋连发：排下一次请求，间隔 = 基础间隔 × 衰减系数^(已连发句数-1)
+  scheduleExcitedChain(sessionId, state) {
+    this.clearExcitedTimer(sessionId);
+    const count = state.excitedChainCount || 0;
+    if (count <= 0 || count >= EXCITED_CHAIN_MAX) return;
+
+    const delay = Math.round(EXCITED_CHAIN_BASE_MS * Math.pow(EXCITED_CHAIN_DECAY, count - 1));
+    const timer = setTimeout(async () => {
+      this.excitedTimers.delete(sessionId);
+      const live = this.sessions.get(sessionId);
+      if (!live || live !== state || !this.enabled || !this.hasClients()) return;
+      try {
+        await this.tickSession(sessionId, live);
+      } catch (error) {
+        console.error(`[SystemNarrator] ${sessionId} 兴奋连发判定失败:`, error.message);
+      }
+    }, delay);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.excitedTimers.set(sessionId, timer);
+    console.log(
+      `[SystemNarrator] ${sessionId} 兴奋连发第 ${count} 句已排期，${Math.round(delay / 1000)}s 后再问一次（上限 ${EXCITED_CHAIN_MAX}）`
+    );
+  }
+
+  clearExcitedTimer(sessionId) {
+    const timer = this.excitedTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.excitedTimers.delete(sessionId);
     }
   }
 
@@ -760,11 +970,30 @@ class SystemNarrator {
       ? Math.round((Date.now() - state.lastSpeechAt) / 60000)
       : null;
 
-    // —— 自主发言只读最近对话：不再从长期记忆召回，让模型只看最近几条谁和它说过啥 —— 🌀
-    // 避免翻"两个月前你说过你爱吃草莓"这种出戏的话头
+    // 自主发言既看最近对话，也接主对话记忆（见下），但不再像早期那样无脑翻旧账
     const context = this.getContext ? this.getContext(sessionId, state.userId) : {};
 
-    // RAG 检索层：先取出真实素材（对话/归档/记忆/书摘），后面只让模型基于这些素材转述
+    // 🧠 接入主对话记忆：与正式回复（output.generateOutputAsync）同一套召回路径——
+    // 同一个 scoped userId、同一个人设换代时间点、同一批长期记忆 / 语义记忆 / 自我模型。
+    // CIDE 的内部思考与最终成文都要看得到，否则自主发言会像个不记得事的陌生人。
+    const historyUserId = this.resolveUserId(sessionId, state);
+    const recentHistory = (this.sessionManager && historyUserId)
+      ? (this.sessionManager.getConversationHistory(sessionId, historyUserId, 4) || [])
+      : [];
+    // 召回 query 用最近一条用户消息；还没有用户消息（纯冷启动）就退化为空 query
+    const memoryQuery = (() => {
+      for (let i = recentHistory.length - 1; i >= 0; i--) {
+        const msg = recentHistory[i];
+        if (msg && msg.role === 'user' && typeof msg.content === 'string' && msg.content.trim()) {
+          return msg.content.trim().slice(0, 300);
+        }
+      }
+      return '';
+    })();
+    const memoryPrompt = await this.buildMainMemoryPrompt(sessionId, historyUserId, memoryQuery);
+    if (memoryPrompt) console.log(`[SystemNarrator] 已接入主对话记忆（${memoryPrompt.length} 字）`);
+
+    // RAG 检索层：先取出真实素材（对话/归档/书摘），后面只让模型基于这些素材转述
     const evidenceCards = await this.retrieveEvidence(sessionId, state);
 
     // 先由 CIDE 做一轮内部思考（无外部输入时的“自己想事情”），再把结论注入提示词
@@ -775,8 +1004,8 @@ class SystemNarrator {
       try {
         deliberation = await this.cide.deliberate({
           sessionId,
-          // —— 只传角色设定，不传长期记忆 —— 🌀
-          systemPrompt: characterPrompt,
+          // 角色设定 + 主对话记忆：让她「自己想的」也建立在真实记得的事上
+          systemPrompt: `${characterPrompt}${this.scenePrompt}${memoryPrompt}`,
           userInput: '',
           emotion: context.emotion || 'calm',
           relationStage: context.relationStage || 'STRANGER',
@@ -825,18 +1054,12 @@ class SystemNarrator {
       this.toolRegistry ? this.toolRegistry.describeCapabilities() : ''
     );
 
-    // 注入长期记忆：让自主发言也能想起此前记住的用户信息，而不是只看最近几条对话
     // 两种开口理由：自己排的时间表到点了，或者只是隔太久没聊想主动说话
-    // —— 注释保留，实际已砍（用户要求自主发言只读最近对话，不要翻长期记忆）—— 🌀
     const ownClock = sinceOwnMinutes === null
       ? '这是你第一次主动开口。'
       : `距离你自己上一次开口已经过去 ${sinceOwnMinutes} 分钟。`;
 
-    // 🍚 历史提前取：既用来算「她刚提过吃」的硬闸门，也直接喂给下面的 messages（避免查两次）
-    const historyUserId = this.resolveUserId(sessionId, state);
-    const recentHistory = (this.sessionManager && historyUserId)
-      ? (this.sessionManager.getConversationHistory(sessionId, historyUserId, 4) || [])
-      : [];
+    // 🍚 recentHistory 与 historyUserId 已在上面取好（供记忆召回与消息拼装共用）
     // 🍚 作息块：告诉她现在几点 + 饭点规则 + 她养成的作息习惯
     const daypartPrompt = this.buildDaypartPrompt(sessionId, recentHistory);
 
@@ -917,15 +1140,25 @@ class SystemNarrator {
 
     // 称呼是既定事实：主动开口也必须用同一个叫法。这里只读取已经定下来的称呼（认定走正式回复那条链路），
     // 否则正式回复里刚定下的叫法一到主动发言就漂成另一个
+    // 记忆档案键可能带人设世代后缀（换过不相干角色时天然进新档）
+    const scopedUserId = (historyUserId && this.sessionManager
+      && typeof this.sessionManager.getScopedUserId === 'function')
+      ? this.sessionManager.getScopedUserId(sessionId, historyUserId)
+      : historyUserId;
     const addressPrompt = this.outputModule && typeof this.outputModule.buildAddressPrompt === 'function'
-      ? this.outputModule.buildAddressPrompt(historyUserId)
+      ? this.outputModule.buildAddressPrompt(scopedUserId)
       : '';
 
     // 表达层纪律：和主对话链共用同一份「说话方式」约束 + 「你最近说过的话」回显。
     // 自主发言此前只给情境分档、不接表达层，历史又是平铺的——模型看不见自己在重复，
     // 「别重复」这条规则因此永远执行不了，才会滑向金句体/自我旁白 🌀
     const stylePrompt = this.outputModule && typeof this.outputModule.buildStylePrompt === 'function'
-      ? this.outputModule.buildStylePrompt()
+      ? this.outputModule.buildStylePrompt({
+          sessionId,
+          memoryUserId: scopedUserId,
+          historyUserId,
+          relationStage: context.relationStage
+        })
       : '';
     const recentSelfPrompt = this.outputModule && typeof this.outputModule.buildRecentSelfPromptFromHistory === 'function'
       ? this.outputModule.buildRecentSelfPromptFromHistory(sessionId, historyUserId)
@@ -941,7 +1174,7 @@ class SystemNarrator {
       ? this.cide.buildEvidenceInstruction(evidenceCards)
       : '';
 
-    const systemPrompt = `${identity}${characterPrompt}${relationPrompt}${stylePrompt}${recentSelfPrompt}${addressPrompt}${cideInstruction}
+    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${memoryPrompt}${relationPrompt}${stylePrompt}${recentSelfPrompt}${addressPrompt}${cideInstruction}
 ${situation}${daypartPrompt}${mindsetReminder}${evidenceInstruction}
 
 在正文最后另起一行，附加一个 JSON：{"continue": true} 或 {"continue": false}
@@ -983,7 +1216,10 @@ ${situation}${daypartPrompt}${mindsetReminder}${evidenceInstruction}
       const callOptions = {
         sessionId,
         userId: historyUserId,
+        memoryUserId: scopedUserId,
         includeAffectionTool: false,
+        // QQ 这条链路不下发框架工具（正式回复、群聊、自主发言统一口径）
+        ...(this.toolFilter ? { toolFilter: this.toolFilter } : {}),
         forceThinking: 'enabled',
         // 事实性发言照旧用低温，压缩随机发挥的空间
         temperature: PROACTIVE_TEMPERATURE
@@ -1046,24 +1282,33 @@ ${situation}${daypartPrompt}${mindsetReminder}${evidenceInstruction}
     return speech;
   }
 
-  // 从长期记忆里召回与该用户相关的内容，拼成可注入提示词的文本（无记忆时返回空串）
-  // 显式锁在角色态分档：自主发言注入的只该是日常互动记忆，不含 AI 态那档
-  buildMemoryPrompt(memoryUserId) {
-    if (!this.memoryModule || !memoryUserId) {
-      return '';
-    }
+  // 🧠 接入主对话记忆：与 output.generateOutputAsync 完全同一条召回路径。
+  // 同一个 scoped userId、同一个人设换代时间点（cutoverAt）、同一批长期/语义/自我模型记忆，
+  // 最终由 outputModule.buildMemoryPrompt 拼成统一格式——自主发言与正式回复看到的是同一份档案。
+  async buildMainMemoryPrompt(sessionId, userId, query = '') {
+    if (!this.memoryModule || !userId) return '';
+
+    const scopedUserId = (this.sessionManager && typeof this.sessionManager.getScopedUserId === 'function')
+      ? this.sessionManager.getScopedUserId(sessionId, userId)
+      : userId;
+    const persona = (this.sessionManager && typeof this.sessionManager.getPersona === 'function')
+      ? this.sessionManager.getPersona(sessionId)
+      : null;
+    const cutoverAt = persona && persona.founding === false ? (Number(persona.cutoverAt) || 0) : 0;
+
+    let preloaded = null;
     try {
-      const roleKey = this.memoryModule.normalizeScopeKey(memoryUserId, 'role');
-      const memories = this.memoryModule.getRelevantMemories(roleKey, '', 5);
-      if (!memories || memories.length === 0) {
-        return '';
-      }
-      const lines = memories.map((text) => `- ${text}`).join('\n');
-      console.log(`[SystemNarrator] 注入长期记忆 ${memories.length} 条`);
-      return `\n【关于这位用户的长期记忆】以下是你此前记住的关于这位用户的信息，自然地参考即可，不要直接复述：
-${lines}`;
+      preloaded = await this.memoryModule.retrieveMemories(scopedUserId, query, 5, { cutoverAt });
     } catch (error) {
       console.error('[SystemNarrator] 召回长期记忆失败:', error.message);
+      preloaded = null;
+    }
+
+    if (!this.outputModule || typeof this.outputModule.buildMemoryPrompt !== 'function') return '';
+    try {
+      return this.outputModule.buildMemoryPrompt(scopedUserId, query, preloaded, 'role', cutoverAt) || '';
+    } catch (error) {
+      console.error('[SystemNarrator] 组装记忆提示词失败:', error.message);
       return '';
     }
   }

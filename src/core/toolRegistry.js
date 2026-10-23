@@ -6,8 +6,12 @@ const ProcessManager = require('../tools/processManager');
 const CodeIntegrity = require('../tools/codeIntegrity');
 const ResearchCenter = require('./research');
 const CodingCenter = require('./coding');
+const SandboxExec = require('./sandboxExec');
 const SkillLibrary = require('./skills');
 const { AutoToolStore } = require('./autoToolStore');
+const { runWebCheck } = require('./webCheck');
+const { runHealthCheck } = require('./healthCheck');
+const { runDeploy } = require('./deploy');
 
 // 把 HTML 实体还原成普通字符（联网工具解析网页时用）
 function decodeHtmlEntities(text = '') {
@@ -858,6 +862,65 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'code_write_file',
+      description: '在工作区内新建文件（自动创建多级目录），或在 overwrite:true 时覆盖已有文件。code_apply_patch 只能改已存在的文件，从零搭项目时先用这个落盘。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id' },
+          path: { type: 'string', description: '相对工作区的文件路径，如 src/app.js' },
+          content: { type: 'string', description: '完整文件内容' },
+          overwrite: { type: 'boolean', description: '目标已存在时是否覆盖，默认 false' }
+        },
+        required: ['taskId', 'path', 'content']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_web_check',
+      description: '运行本任务声明的页面级验收判据：自动启动本地服务、用无头浏览器执行 open/assert/click/type/wait，返回 verified/failed/error 四态、失败步骤截图与证据目录。判据由任务发起方声明，工具不能修改。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id，不填则用当前任务' }
+        },
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_deploy',
+      description: '执行本任务声明的部署脚本（命令与参数由任务发起方声明，工具不能修改）。走 execFileSync 参数数组、不经 shell，返回退出码与脱敏后的 stdout/stderr；写操作，需按任务信任档授权。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id，不填则用当前任务' }
+        },
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_health_check',
+      description: '对任务声明的部署健康检查地址发起一次 GET，返回 verified/failed/error 四态与实际状态码。地址与期望状态码由任务发起方声明，工具不能修改。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id，不填则用当前任务' }
+        },
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'check_hijack',
       description: '排查本机程序是否被人劫持：核对被盯进程的入口文件与父进程、加载的非系统模块、它自己拉起的子进程，以及启动流程注入的环境变量、IFEO 启动改道、AppInit_DLLs 全局注入，把劫持来源的文件路径报出来。只读排查，不修改系统。',
       parameters: {
@@ -1026,6 +1089,20 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'robot_action',
+      description: '让桌上那只机器小狗做一个动作。可选动作由服务端的动作表决定（参数里的 enum 就是当前能用的全部动作名），动作表里的指令是抓包抓来的原始协议，你不需要知道它怎么编码，只用说出动作名。设备不在线时会被直接拒绝、也不会等它重连后补放，所以被拒绝了就告诉用户一声，别反复重试。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: '要做的动作名，必须来自 enum' }
+        },
+        required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'look_at_user',
       description: '动用这台电脑的摄像头看一眼：把此刻摄像头前的画面抓一帧下来，认成一段文字描述后记进你自己的图片记忆。只有 AI 态（你以本人身份和他打交道时）能用，扮演角色时拿不到这个工具。看不看、什么时候看由你自己决定，不用等人开口；想确认他在不在、在做什么就可以看。两次抓拍之间有最小间隔限制（默认 5 分钟，没到间隔会被拒绝并告诉你要等多久），所以别连着调。这确实是在动用他电脑上的摄像头，是会惊动到人的动作，别当玩笑。',
       parameters: {
@@ -1117,7 +1194,10 @@ const APPROVAL_REQUIRED_TOOLS = new Set([
   'code_run_tests',
   'code_git',
   'code_write',
-  'code_run'
+  'code_run',
+  'code_write_file',
+  'code_web_check',
+  'code_deploy'
 ]);
 
 // 受三档信任约束的编码工具（只读类与建工作区不在内，任何档位都放行）
@@ -1126,7 +1206,10 @@ const CODE_TRUST_TOOLS = new Set([
   'code_run_tests',
   'code_git',
   'code_write',
-  'code_run'
+  'code_run',
+  'code_write_file',
+  'code_web_check',
+  'code_deploy'
 ]);
 
 // 角色自己的记忆空间：归档文件与长期记忆文件允许模型直接写入，不弹人工授权
@@ -1191,7 +1274,7 @@ function buildIdentityLayer(backendName = '未知后端', capabilitiesText = '',
     return `【你当前的身份】
 你清楚自己是谁：运行在「圣徒」系统框架内的大语言模型（当前后端：${backendName}），正被本框架的 API 网关调用。
 - 用户这轮问的是偏「元层面」的事（查系统、看代码、跑脚本、排查问题这类）。这种时候照实说、别绕、别拿角色设定搪塞，也不用否认自己是模型。
-- 说话的语气照旧：下面的角色设定仍然有效，你还是用她的口吻、称呼和习惯讲话，只是这一轮不再假装不知道自己的真实身份。
+- 说话的语气照旧：下面的角色设定仍然有效，你还是用这个角色的口吻、称呼和习惯讲话，只是这一轮不再假装不知道自己的真实身份。
 - 你的长期记忆分成两个区，两个区你都能读到，也清楚它们的归属：
   · 角色态记忆：你扮演角色期间与这位用户的日常互动。
   · AI 态记忆：你以本人身份和他打交道时的记录（也就是现在这类交互产生的记忆）。
@@ -1241,6 +1324,8 @@ class ToolRegistry {
     this.research = new ResearchCenter(this.projectRoot);
     // 代码沙箱：跟研究平台并列的另一块免授权自留地（任务板 / 代码工作台 / 运行日志 / 讨论记录）
     this.coding = new CodingCenter(this.projectRoot);
+    // 命令沙箱：低权限账户 + Job Object + 空闲超时，run_command / run_python / run_node 都从这里过
+    this.sandbox = new SandboxExec({ projectRoot: this.projectRoot });
     // 可插拔技能包：扫 skills/ 目录，按「元数据→指令→资源」三级渐进披露加载
     this.skills = new SkillLibrary(this.projectRoot);
     // 编程团队（多人格讨论 + 抓点监控）：需要 UnifiedAPI 与 sessionManager，由服务端注入
@@ -1267,6 +1352,8 @@ class ToolRegistry {
     this.cameraController = null;
     // 屏幕 / 屏幕记忆模块：由服务端注入，AI 态才有机会用到（只留文字，不存原图）
     this.screenController = null;
+    // 设备链路（ESP32-S3 串口）：由服务端注入，robot_action 通过它把动作名翻译成抓包得到的原始指令
+    this.deviceLink = null;
     // 长期记忆模块：由服务端注入，供 pin_memory 工具把某条记忆钉住（豁免生命周期改写）
     this.memory = null;
     // 自建工具存储（§8.12/§8.13）：情感履历判定该自己造工具时落在这里，执行体只做编排、不生成代码。
@@ -1313,6 +1400,11 @@ class ToolRegistry {
   // 服务端注入：长期记忆模块，供 pin_memory 工具钉住某条记忆（豁免衰减/归档/淘汰/强化）
   setMemoryModule(memory) {
     this.memory = memory || null;
+  }
+
+  // 服务端注入：设备链路，供 robot_action 下发动作（动作表为空时该工具不会下发给模型）
+  setDeviceLink(deviceLink) {
+    this.deviceLink = deviceLink || null;
   }
 
   emitCanvas(payload) {
@@ -1530,15 +1622,43 @@ class ToolRegistry {
       ? []
       : this.autoToolStore.listActive().map(item => item.definition);
     if (resolvedScope === 'ai') {
-      return TOOL_DEFINITIONS.concat(autoTools);
+      return this.applyDeviceActionDefs(TOOL_DEFINITIONS.concat(autoTools));
     }
     // 研究平台：既不给 AI 态专属工具，也不给任何需要人工审批的原始工具（页面没有审批 UI）
     if (resolvedScope === 'research') {
       return TOOL_DEFINITIONS.filter(item =>
         !AI_ONLY_TOOL_NAMES.has(item.function.name)
-        && !RESEARCH_FORBIDDEN_TOOL_NAMES.has(item.function.name));
+        && !RESEARCH_FORBIDDEN_TOOL_NAMES.has(item.function.name)
+        && item.function.name !== 'robot_action');
     }
-    return TOOL_DEFINITIONS.filter(item => !AI_ONLY_TOOL_NAMES.has(item.function.name)).concat(autoTools);
+    return this.applyDeviceActionDefs(
+      TOOL_DEFINITIONS.filter(item => !AI_ONLY_TOOL_NAMES.has(item.function.name)).concat(autoTools)
+    );
+  }
+
+  // robot_action 的动作名来自服务端动作表：没有网关或动作表为空就拿掉这个工具，
+  // 有动作就把名字填进 enum，模型只能从抓包确认过的动作里选。
+  applyDeviceActionDefs(defs) {
+    const names = this.deviceLink && typeof this.deviceLink.listActionNames === 'function'
+      ? this.deviceLink.listActionNames()
+      : [];
+    if (!names.length) {
+      return defs.filter(item => item.function.name !== 'robot_action');
+    }
+    return defs.map(item => {
+      if (item.function.name !== 'robot_action') return item;
+      return Object.assign({}, item, {
+        function: Object.assign({}, item.function, {
+          parameters: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: names, description: '要做的动作名，必须来自 enum' }
+            },
+            required: ['action']
+          }
+        })
+      });
+    });
   }
 
   // 由服务端注入会话管理器，让模型可以主动查历史
@@ -1560,9 +1680,16 @@ class ToolRegistry {
       ? {
         sessionId: context.sessionId,
         userId: context.userId,
+        // 记忆档案键可能带人设世代后缀（换过不相干角色），与对话历史的原始 userId 区分开
+        memoryUserId: context.memoryUserId || context.userId,
         scope,
         taskId: String(context.taskId || '').trim(),
-        origin: String(context.origin || '').trim()
+        origin: String(context.origin || '').trim(),
+        // 页面级验收 / 部署健康检查判据由 runner 侧声明并透传，模型只能读、不能改
+        webCheck: context.webCheck || null,
+        healthCheck: context.healthCheck || null,
+        deploy: context.deploy || null,
+        runId: String(context.runId || '').trim()
       }
       : null;
   }
@@ -1706,7 +1833,7 @@ class ToolRegistry {
     if (!context) {
       return { success: false, error: '当前对话没有绑定用户，钉不了记忆' };
     }
-    const key = this.memory.normalizeScopeKey(context.userId, context.scope);
+    const key = this.memory.normalizeScopeKey(context.memoryUserId || context.userId, context.scope);
 
     // 带 memoryId：直接钉这一条（只认当前用户/分区里的，越界找不到就拒绝）
     const memoryId = args.memoryId != null ? String(args.memoryId).trim() : '';
@@ -1777,7 +1904,7 @@ class ToolRegistry {
     if (!context) {
       return { success: false, error: '当前对话没有绑定用户，解不了钉' };
     }
-    const key = this.memory.normalizeScopeKey(context.userId, context.scope);
+    const key = this.memory.normalizeScopeKey(context.memoryUserId || context.userId, context.scope);
 
     // 带 memoryId：直接解这一条（只认当前用户/分区里的，越界找不到就拒绝）
     const memoryId = args.memoryId != null ? String(args.memoryId).trim() : '';
@@ -1940,6 +2067,14 @@ class ToolRegistry {
           return this.format(await this.codeDiagnose(args));
         case 'code_git':
           return this.format(this.codeGit(args));
+        case 'code_write_file':
+          return this.format(this.codeWriteFile(args));
+        case 'code_web_check':
+          return this.format(await this.codeWebCheck(args));
+        case 'code_health_check':
+          return this.format(await this.codeHealthCheck(args));
+        case 'code_deploy':
+          return this.format(this.codeDeploy(args));
         case 'code_workspace_create':
           return this.format(this.codeWorkspaceCreate(args));
         case 'coding_task_list':
@@ -1968,6 +2103,8 @@ class ToolRegistry {
           return args.action === 'stop'
             ? this.format(this.stopSpeak())
             : this.format(await this.speak(args.text));
+        case 'robot_action':
+          return this.format(await this.robotAction(args));
         case 'look_at_user':
           return this.format(await this.lookAtUser(args));
         case 'recall_vision_memory':
@@ -2057,23 +2194,36 @@ class ToolRegistry {
   runCommand(command, cwd, timeoutMs, opts = {}) {
     if (!command) return Promise.resolve({ success: false, error: '缺少 command 参数' });
     const workDir = cwd ? path.resolve(this.projectRoot, String(cwd)) : this.projectRoot;
-    // 单条命令最长等 30 分钟：长任务（装依赖、跑构建）不再一到 5 分钟就被杀掉
+    // 旧的墙钟超时现在只作为 hostOnly 的兜底；沙箱内改为「连续无活动」判定（见 SANDBOX_IDLE_MS）
     const timeout = Math.max(1000, Math.min(1800000, parseInt(timeoutMs, 10) || 30000));
     // opts.full=true 时额外带回未截断的原文，仅供本地落盘，绝不能直接进 prompt
     const keepFull = !!(opts && opts.full);
-    return new Promise((resolve) => {
-      exec(String(command), { cwd: workDir, timeout, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-        resolve({
-          success: !error,
-          command: String(command),
-          cwd: workDir,
-          exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
-          stdout: (stdout || '').slice(0, 4000),
-          stderr: (stderr || '').slice(0, 4000),
-          ...(keepFull ? { rawStdout: stdout || '', rawStderr: stderr || '' } : {}),
-          error: error ? error.message : undefined
+
+    // 宿主操作（拉起 VS Code / 打开页面 / 查本机进程）必须留在当前用户会话，否则会开进沙箱账户里或看不到宿主进程
+    if (opts && opts.hostOnly) {
+      return new Promise((resolve) => {
+        exec(String(command), { cwd: workDir, timeout, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+          resolve({
+            success: !error,
+            command: String(command),
+            cwd: workDir,
+            exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
+            stdout: (stdout || '').slice(0, 4000),
+            stderr: (stderr || '').slice(0, 4000),
+            ...(keepFull ? { rawStdout: stdout || '', rawStderr: stderr || '' } : {}),
+            error: error ? error.message : undefined
+          });
         });
       });
+    }
+
+    // 其余命令统一进沙箱：低权限账户隔离文件，Job Object 限制内存/进程数并负责杀整棵进程树
+    return this.sandbox.run(String(command), {
+      cwd: workDir,
+      full: keepFull,
+      write: !!(opts && opts.write),
+      lockKey: opts && opts.lockKey,
+      timeoutMs: timeout
     });
   }
 
@@ -2362,7 +2512,7 @@ class ToolRegistry {
     const envPrefix = kind === 'python' ? 'set "PYTHONIOENCODING=utf-8" && ' : '';
     const command = `${envPrefix}${runtimeArg} "${scriptPath}"${extraArgs ? ` ${extraArgs}` : ''}`;
     const timeoutMs = args.timeoutMs || 60000;
-    return this.runCommand(command, args.cwd, timeoutMs).then((result) => {
+    return this.runCommand(command, args.cwd, timeoutMs, { write: true }).then((result) => {
       if (tempScript) {
         try {
           fs.unlinkSync(scriptPath);
@@ -2411,7 +2561,7 @@ class ToolRegistry {
     const port = process.env.SERVER_PORT || '41888';
     const url = `http://localhost:${port}/research.html`;
     // start 是 cmd 内建命令，runCommand 走 shell 正好能用
-    const result = await this.runCommand(`start "" "${url}"`, undefined, 10000);
+    const result = await this.runCommand(`start "" "${url}"`, undefined, 10000, { hostOnly: true });
     return Object.assign({}, result, { opened: url });
   }
 
@@ -2742,7 +2892,7 @@ class ToolRegistry {
     const command = String(args.command || '').trim();
     if (!command) return { success: false, error: '缺少 command 参数' };
     const timeoutMs = Math.max(1000, Math.min(parseInt(args.timeoutMs, 10) || 300000, 1800000));
-    const result = await this.runCommand(command, base, timeoutMs, { full: true });
+    const result = await this.runCommand(command, base, timeoutMs, { full: true, write: true });
     // 原始输出（未截断）落本地日志；计数按原文解析——汇总行在输出末尾，截断后会丢
     const rawText = `${result.rawStdout || ''}\n${result.rawStderr || ''}`;
     const logPath = this.writeTestLog(args, command, result, rawText);
@@ -2808,7 +2958,7 @@ class ToolRegistry {
     for (const file of targets) {
       const ext = path.extname(file).toLowerCase();
       const command = ext === '.py' ? `python -m py_compile "${file}"` : `node --check "${file}"`;
-      const result = await this.runCommand(command, base, 30000);
+      const result = await this.runCommand(command, base, 30000, { hostOnly: true });
       checked += 1;
       if (!result.success) {
         errors.push({
@@ -2854,6 +3004,82 @@ class ToolRegistry {
     }
   }
 
+  // 从零建文件：code_apply_patch 只能改已存在的文件，这里补上「新建 + 建目录」
+  codeWriteFile(args = {}) {
+    const userId = this.codingUserId(args);
+    const taskId = String(args.taskId || '').trim();
+    if (!taskId) return { success: false, error: '缺少 taskId 参数' };
+    const resolved = this.coding.resolveInWorkspace(userId, taskId, args.path);
+    if (!resolved.success) return resolved;
+    const content = String(args.content == null ? '' : args.content);
+    const bytes = Buffer.byteLength(content, 'utf8');
+    if (bytes > 1024 * 1024) {
+      return { success: false, error: `内容 ${bytes} 字节，超过单文件 1MB 上限` };
+    }
+    const existed = fs.existsSync(resolved.path);
+    if (existed) {
+      if (fs.statSync(resolved.path).isDirectory()) {
+        return { success: false, error: `目标是目录: ${resolved.rel}` };
+      }
+      if (!args.overwrite) {
+        return { success: false, error: `文件已存在: ${resolved.rel}；如需覆盖请设 overwrite:true，或改用 code_apply_patch` };
+      }
+    } else {
+      fs.mkdirSync(path.dirname(resolved.path), { recursive: true });
+    }
+    fs.writeFileSync(resolved.path, content, 'utf8');
+    return { success: true, taskId, path: resolved.rel, bytes, created: !existed };
+  }
+
+  // 页面级验收：判据来自 activeContext.webCheck（runner 声明），模型无法修改
+  async codeWebCheck(args = {}) {
+    const ctx = this.activeContext || {};
+    const taskId = String(args.taskId || ctx.taskId || '').trim();
+    if (!taskId) {
+      return { success: false, verdict: 'unverified', error: '缺少 taskId，且当前上下文没有绑定编码任务' };
+    }
+    if (!ctx.webCheck) {
+      return { success: false, verdict: 'unverified', taskId, error: '本任务没有声明 webCheck 判据，无法做页面级验收' };
+    }
+    return runWebCheck({
+      coding: this.coding,
+      userId: this.codingUserId(args),
+      taskId,
+      runId: ctx.runId || '',
+      spec: ctx.webCheck
+    });
+  }
+
+  // 部署执行：命令来自 activeContext.deploy（runner 声明），模型无法修改
+  codeDeploy(args = {}) {
+    const ctx = this.activeContext || {};
+    const taskId = String(args.taskId || ctx.taskId || '').trim();
+    if (!taskId) {
+      return { success: false, error: '缺少 taskId，且当前上下文没有绑定编码任务' };
+    }
+    if (!ctx.deploy) {
+      return { success: false, error: '本任务没有声明 deploy 脚本，无法部署' };
+    }
+    const workspace = this.coding.taskDir(this.codingUserId(args), taskId);
+    if (!workspace) {
+      return { success: false, error: `任务 ${taskId} 的工作区不存在或 taskId 非法` };
+    }
+    return { taskId, ...runDeploy({ spec: ctx.deploy, workspace }) };
+  }
+
+  // 部署后健康检查：判据来自 activeContext.healthCheck（runner 声明），模型无法修改
+  async codeHealthCheck(args = {}) {
+    const ctx = this.activeContext || {};
+    const taskId = String(args.taskId || ctx.taskId || '').trim();
+    if (!taskId) {
+      return { success: false, verdict: 'unverified', error: '缺少 taskId，且当前上下文没有绑定编码任务' };
+    }
+    if (!ctx.healthCheck) {
+      return { success: false, verdict: 'unverified', taskId, error: '本任务没有声明 healthCheck 判据，无法做部署健康检查' };
+    }
+    return { taskId, ...(await runHealthCheck({ spec: ctx.healthCheck })) };
+  }
+
   openInVscode(target, line) {
     if (!target) return Promise.resolve({ success: false, error: '缺少 path 参数' });
     const bin = process.env.VSCODE_BIN || 'code';
@@ -2864,7 +3090,7 @@ class ToolRegistry {
     const command = lineNumber > 0
       ? `${binArg} --goto "${targetPath}:${lineNumber}"`
       : `${binArg} "${targetPath}"`;
-    return this.runCommand(command, undefined, 15000).then(result => Object.assign({}, result, {
+    return this.runCommand(command, undefined, 15000, { hostOnly: true }).then(result => Object.assign({}, result, {
       opened: targetPath,
       line: lineNumber > 0 ? lineNumber : undefined,
       hint: result.success ? '已调用 VS Code 打开' : '调用 VS Code 失败，请确认已安装 VS Code 且 code 命令在 PATH 中（或配置 VSCODE_BIN）'
@@ -2955,6 +3181,15 @@ class ToolRegistry {
     return { success: true, stopped: true };
   }
 
+  // 机器狗动作：只把动作名交给设备链路，原始指令由固件解释（串口帧 / PWM 序列 / 红外码都行）
+  // 设备链路在子进程里，所以这里等 IPC 回来（失败时 client 已包装成 success:false）
+  async robotAction(args = {}) {
+    if (!this.deviceLink) {
+      return { success: false, error: '设备链路没启动，机器狗现在控制不了' };
+    }
+    return this.deviceLink.enqueue(args.action, { source: 'tool' });
+  }
+
   // 劫持排查：跑 security/guard.py --hijack，把「谁改了我们的入口、谁往我们进程里塞了东西」
   // 的那一方文件路径解析出来，供角色直接在对话里报出。只读，不改动系统
   async checkHijack(pids) {
@@ -2973,7 +3208,8 @@ class ToolRegistry {
     const result = await this.runCommand(
       `set "PYTHONIOENCODING=utf-8" && ${pythonArg} "${script}" --hijack${pidArgs}`,
       undefined,
-      90000
+      90000,
+      { hostOnly: true }
     );
     const lines = String(result.stdout || '').split(/\r?\n/).filter(line => line.trim());
     if (!lines.length) {

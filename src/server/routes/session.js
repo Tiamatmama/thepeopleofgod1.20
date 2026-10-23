@@ -10,7 +10,8 @@ function registerSessionRoutes(app, ctx) {
         authModule,
         sessionManager,
         outputModule,
-        canAccessCharacter
+        canAccessCharacter,
+        personaEvolution
     } = ctx;
 
     app.post('/api/session/create', requireHost, (req, res) => {
@@ -140,6 +141,56 @@ function registerSessionRoutes(app, ctx) {
                 characterPrompt: sessionManager.buildCharacterPrompt(req.params.sessionId),
                 systemPrompt: outputModule.buildSystemPrompt(req.params.sessionId)
             });
+        } catch (error) {
+            serverError(res, error);
+        }
+    });
+
+    // 让她基于最近的相处，自己写下下一版人设与一封信
+    app.post('/api/session/:sessionId/evolve', requireHost, async (req, res) => {
+        try {
+            const sessionId_header = req.headers['x-session-id'] || req.query.sessionId;
+            const loginSession = authModule.validateSession(sessionId_header);
+
+            if (!loginSession) {
+                return res.status(401).json({ success: false, message: '请先登录' });
+            }
+
+            const targetSessionId = req.params.sessionId;
+            const targetSession = sessionManager.getSession(targetSessionId);
+            if (!targetSession) {
+                return res.status(404).json({ success: false, message: '会话不存在' });
+            }
+
+            if (!authModule.isOwner(loginSession.username, targetSessionId) && loginSession.role !== 'admin') {
+                return res.status(403).json({ success: false, message: '无权修改此角色' });
+            }
+
+            if (!personaEvolution) {
+                return res.status(503).json({ success: false, message: '人设演化模块未装配' });
+            }
+
+            // 演化素材按「这个角色与这个登录用户」的相处记录取用
+            const userData = sessionManager.ensureSessionUser(targetSessionId, loginSession.username);
+            if (!userData) {
+                return res.status(500).json({ success: false, message: '创建会话用户失败' });
+            }
+
+            // 配了自己的 API 就用她自己的通道，否则回落到全局配置
+            const custom = authModule.getCustomApiConfigRaw(loginSession.username);
+            const userApiConfig = (custom && custom.enabled && custom.apiUrl) ? custom : null;
+            const instruction = typeof req.body?.instruction === 'string'
+                ? req.body.instruction.trim().slice(0, 600)
+                : '';
+
+            const result = await personaEvolution.evolve({
+                sessionId: targetSessionId,
+                userId: userData.userId,
+                userApiConfig,
+                instruction
+            });
+
+            res.json({ success: true, ...result });
         } catch (error) {
             serverError(res, error);
         }

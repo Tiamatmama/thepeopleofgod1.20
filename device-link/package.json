@@ -1,0 +1,10 @@
+{
+  "name": "pog-device-link",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ESP32-S3 USB 虚拟串口链路：主服务通过它下发机器狗动作、接收设备上行文本",
+  "main": "src/deviceSerial.js",
+  "dependencies": {
+    "serialport": "^13.0.0"
+  }
+}

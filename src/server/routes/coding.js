@@ -18,9 +18,56 @@ function registerCodingRoutes(app, ctx) {
         codingTeam,
         codingLoop,
         codingWorkers,
+        sandboxAgents,
         authModule,
+        createReadTools,
         serverError
     } = ctx;
+
+// 讨论/执行的对象工作区：优先用请求里选中的 taskId，解析出真实目录。
+// 解析不到（没选 / 名字非法 / 目录不存在）返回 null，调用方退回沙箱项目根。
+function resolveWorkspace(owner, taskId) {
+    const id = toolRegistry.coding.safeTaskId(taskId);
+    if (!id) return null;
+    const found = toolRegistry.coding.listWorkspaces(owner).find(w => w.taskId === id);
+    return found ? { taskId: found.taskId, dir: found.dir } : null;
+}
+
+// 讨论期只读工具的根必须跟着工作区走：否则团队读的是沙箱源码，
+// 结论里会写 src/core/coding.js，而 Claude Code 在 ChessMaidBot 里根本找不到这些文件。
+function readToolsFor(workspace) {
+    return (workspace && createReadTools) ? createReadTools({ root: workspace.dir }) : null;
+}
+
+// 项目记忆 ↔ 团队讨论：讨论前注入 project.json 的只读投影，讨论后把结论写回 lessons。
+// 这样团队开会时能看到闭环留下的进度/教训，闭环下一轮也能看到团队讨论的结论。
+function projectMemoryText(owner, workspace) {
+    if (!workspace) return '';
+    try {
+        return codingLoop.loadProjectMemory({ userId: owner, taskId: workspace.taskId });
+    } catch (error) {
+        console.error('[Coding] 读取项目记忆失败:', error.message);
+        return '';
+    }
+}
+
+function rememberDiscussion(owner, workspace, discussion) {
+    if (!workspace || !discussion) return;
+    try {
+        const structured = discussion.structured || {};
+        const consensus = Array.isArray(structured.consensus) ? structured.consensus : [];
+        const actions = Array.isArray(structured.actions) ? structured.actions : [];
+        const parts = [`【团队讨论】${String(discussion.topic || '').slice(0, 200)}`];
+        if (consensus.length) parts.push(`共识：${consensus.slice(0, 5).join('；')}`);
+        if (actions.length) parts.push(`动作：${actions.slice(0, 5).join('；')}`);
+        if (consensus.length === 0 && actions.length === 0 && discussion.synthesis) {
+            parts.push(`结论：${String(discussion.synthesis).slice(0, 600)}`);
+        }
+        codingLoop.appendProjectLesson({ userId: owner, taskId: workspace.taskId }, parts.join('\n'));
+    } catch (error) {
+        console.error('[Coding] 讨论结论写回项目记忆失败:', error.message);
+    }
+}
 
 // ===== 编程沙箱 + 编程团队（跟研究平台并列的自留地）=====
 // 门禁：requireCodingUser —— 默认「本机 + 需登录」，云端部署可设 CODING_ACCESS=cloud 放开来源限制。
@@ -134,17 +181,28 @@ app.post('/api/coding/discuss', requireCodingUser, async (req, res) => {
     const body = req.body || {};
     const token = normalizeProgressToken(body.clientToken);
     try {
+        // 选了工作区就以它为讨论对象（只读工具钉在该目录）；没选则维持原行为（讨论沙箱项目本身）。
+        const owner = codingOwner(req);
+        const workspace = resolveWorkspace(owner, body.taskId);
+        // 显式指定了工作区却解析不到：明确报错，绝不悄悄退回沙箱项目（否则结论又会落到别的工作区）。
+        if (body.taskId && !workspace) {
+            return res.status(400).json({ success: false, message: `工作区 ${body.taskId} 不存在或不可用，先刷新左侧列表` });
+        }
         const result = await codingTeam.discuss({
             topic: body.topic,
             context: body.context,
+            memory: projectMemoryText(owner, workspace),
             personaIds: body.personaIds,
             rounds: body.rounds,
             rebuttals: body.rebuttals,
             vote: body.vote,
             sessionId: body.sessionId,
+            readTools: readToolsFor(workspace),
+            workspace,
             onProgress: token ? (evt) => discussProgress.set(token, evt.phase) : null
         });
-        res.json({ success: true, discussion: result });
+        rememberDiscussion(owner, workspace, result);
+        res.json({ success: true, discussion: result, workspace });
     } catch (error) {
         serverError(res, error);
     } finally {
@@ -341,8 +399,9 @@ app.get('/api/coding/loop/status', requireCodingUser, (req, res) => {
     }
 });
 
-// 启动一次编码闭环：{ taskId, goal, passCommand?, model?, maxIterations?, timeoutMs?, sessionId? }
-// model 可选，白名单 qwen / deepseek / custom（默认 qwen），只影响本轮闭环。
+// 启动一次编码闭环：{ taskId, goal, passCommand?, model?, thinking?, maxIterations?, timeoutMs?, sessionId? }
+// model 可选，白名单 qwen / deepseek / custom（默认 deepseek = deepseek-flash），只影响本轮闭环。
+// thinking 可选 enabled / disabled（DeepSeek 两档；qwen 常开关不掉），默认 enabled。
 // custom 通道复用该登录用户在「自定义API配置」里保存的个人端点（编程页可直接填，两边同一份配置）。
 app.post('/api/coding/loop/start', requireCodingUser, async (req, res) => {
     try {
@@ -369,6 +428,21 @@ app.post('/api/coding/loop/stop', requireCodingUser, (req, res) => {
     }
 });
 
+// 回答开跑前的澄清问题：{ taskId, answers:[{ id, answer }] }
+// 答案会拼进后续 kickoff 作为硬约束，然后闭环继续跑；归属按登录用户校验。
+app.post('/api/coding/loop/answer', requireCodingUser, (req, res) => {
+    try {
+        const body = req.body || {};
+        res.json(codingLoop.answer({
+            taskId: body.taskId,
+            answers: body.answers,
+            userId: codingOwner(req)
+        }));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
 // 从任务板一键开跑：按任务 params.kind 分派（spike 候选 → spike；idea-promoted 候选 → 实现闭环）。
 // userId 一律服务端派生（codingOwner），不接受客户端传入，避免越权在别人工作区开跑。
 app.post('/api/coding/tasks/:id/start', requireCodingUser, async (req, res) => {
@@ -387,7 +461,12 @@ app.post('/api/coding/tasks/:id/start', requireCodingUser, async (req, res) => {
             sessionId: body.sessionId,
             model: body.model,
             maxIterations: body.maxIterations,
-            userApiConfig: body.userApiConfig
+            userApiConfig: body.userApiConfig,
+            webCheck: body.webCheck,
+            healthCheck: body.healthCheck,
+            stages: body.stages,
+            deploy: body.deploy,
+            plan: body.plan
         });
         // 按失败码映射 HTTP 状态；响应体补 message，供前端 api() 兜底显示人话
         if (result && result.success === false) {
@@ -395,6 +474,136 @@ app.post('/api/coding/tasks/:id/start', requireCodingUser, async (req, res) => {
             return res.status(status).json({ ...result, message: result.error });
         }
         res.json(result);
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// ===== 沙箱内的 Claude Code 执行器（多 Agent 联动）=====
+// 与编码闭环并列：codingLoop 用内置工具循环直连底模；这里把「真正改代码」交给本机的 Claude Code CLI，
+// cwd 锁在该用户的 git 工作区 data/coding/workspaces/<用户>/<taskId>/，模型请求统一走本地中转站（同端口 /relay）。
+// 运行事件经 WebSocket 以 {type:'coding-event', kind:'agent_*'} 广播，前端按 owner/taskId 过滤。
+
+// 当前用户的 Claude Code 运行记录（内存里保留最近 50 条）
+app.get('/api/coding/agents', requireCodingUser, (req, res) => {
+    try {
+        if (!sandboxAgents) return res.json({ success: false, error: 'Claude Code 执行器未启用' });
+        res.json({ success: true, runs: sandboxAgents.list(codingOwner(req)) });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 直接启动一次：{ taskId, prompt, model?, title? }；userId 一律服务端派生
+app.post('/api/coding/agents/start', requireCodingUser, (req, res) => {
+    try {
+        if (!sandboxAgents) return res.json({ success: false, error: 'Claude Code 执行器未启用' });
+        const body = req.body || {};
+        const result = sandboxAgents.start({
+            userId: codingOwner(req),
+            taskId: body.taskId,
+            prompt: body.prompt,
+            model: body.model,
+            title: body.title
+        });
+        if (result && result.success === false) {
+            const status = { conflict: 409, busy: 429 }[result.code] || 200;
+            return res.status(status).json({ ...result, message: result.error });
+        }
+        res.json(result);
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 先让多人格团队开会（共识 + 动作清单），再把结论交给 Claude Code 在工作区里落地。
+// body: { topic, context?, taskId, model?, personaIds?, rounds?, title? }
+app.post('/api/coding/agents/team', requireCodingUser, async (req, res) => {
+    const body = req.body || {};
+    const token = normalizeProgressToken(body.clientToken);
+    try {
+        if (!sandboxAgents) return res.json({ success: false, error: 'Claude Code 执行器未启用' });
+        const topic = String(body.topic || '').trim();
+        if (!topic) return res.json({ success: false, error: '缺少讨论议题 topic' });
+        // 执行必须有明确的工作区：讨论与执行都钉在同一个真实目录上。
+        const owner = codingOwner(req);
+        const workspace = resolveWorkspace(owner, body.taskId);
+        if (!workspace) return res.status(400).json({ success: false, message: `工作区 ${body.taskId || '（未选）'} 不存在或不可用，先刷新左侧列表` });
+
+        const discussion = await codingTeam.discuss({
+            topic,
+            context: body.context,
+            memory: projectMemoryText(owner, workspace),
+            personaIds: body.personaIds,
+            rounds: body.rounds,
+            sessionId: body.sessionId,
+            readTools: readToolsFor(workspace),
+            workspace,
+            onProgress: token ? (evt) => discussProgress.set(token, evt.phase) : null
+        });
+        rememberDiscussion(owner, workspace, discussion);
+
+        const structured = (discussion && discussion.structured) || {};
+        const consensus = Array.isArray(structured.consensus) ? structured.consensus : [];
+        const actions = Array.isArray(structured.actions) ? structured.actions : [];
+        const bullet = (items) => items.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
+
+        const parts = [
+            `你正在沙箱工作区里执行一个已经过多 Agent 讨论的需求。`,
+            `【目标工作区】${workspace.taskId}`,
+            `【工作区真实路径】${workspace.dir}`,
+            `【讨论主题】${topic}`
+        ];
+        if (body.context) parts.push(`【任务背景】${String(body.context).slice(0, 4000)}`);
+        if (consensus.length) parts.push(`【团队共识】\n${bullet(consensus)}`);
+        if (actions.length) parts.push(`【下一步动作】\n${bullet(actions)}`);
+        if (!consensus.length && !actions.length && discussion && discussion.synthesis) {
+            parts.push(`【团队结论】\n${String(discussion.synthesis).slice(0, 6000)}`);
+        }
+        parts.push([
+            '【执行要求】',
+            '- 只改当前工作目录（本任务工作区）内的文件，不要动工作区之外的内容。',
+            '- 当前工作目录里的实际文件是唯一事实来源；结论里提到的路径若在这里不存在，不要臆造，按实际结构落地或直接说明差异。',
+            '- 按「下一步动作」落地；动作与共识冲突时以共识为准。',
+            '- 完成后用一段话总结：改了哪些文件、怎么验证的、还有什么没做。'
+        ].join('\n'));
+
+        const result = sandboxAgents.start({
+            userId: codingOwner(req),
+            taskId: body.taskId,
+            prompt: parts.join('\n\n'),
+            model: body.model,
+            title: body.title || topic
+        });
+        if (result && result.success === false) {
+            const status = { conflict: 409, busy: 429 }[result.code] || 200;
+            return res.status(status).json({ success: false, ...result, discussion });
+        }
+        res.json({ success: true, discussion, workspace, run: result.run });
+    } catch (error) {
+        serverError(res, error);
+    } finally {
+        if (token) discussProgress.end(token);
+    }
+});
+
+// 单次运行详情（只允许看自己的）
+app.get('/api/coding/agents/:runId', requireCodingUser, (req, res) => {
+    try {
+        if (!sandboxAgents) return res.json({ success: false, error: 'Claude Code 执行器未启用' });
+        res.json(sandboxAgents.get(req.params.runId, codingOwner(req)));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 停止（Windows 下连子进程树一起结束）
+app.post('/api/coding/agents/:runId/stop', requireCodingUser, (req, res) => {
+    try {
+        if (!sandboxAgents) return res.json({ success: false, error: 'Claude Code 执行器未启用' });
+        const owned = sandboxAgents.get(req.params.runId, codingOwner(req));
+        if (!owned.success) return res.json(owned);
+        res.json(sandboxAgents.stop(req.params.runId));
     } catch (error) {
         serverError(res, error);
     }

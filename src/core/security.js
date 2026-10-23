@@ -203,12 +203,33 @@ class SecurityModule {
     }
 
     getSecurityHeaders() {
+        // CSP 白名单说明（不是随手写的，逐条对应现有页面）：
+        //   'unsafe-inline'  —— 全站页面都是内联 <style>/<script>，去掉会让所有页面失去样式与交互
+        //   cdn.jsdelivr.net —— live2d.html 的 pixi / pixi-live2d-display、continue.html 的 font-awesome
+        //   cubism.live2d.com —— live2d.html 的 Cubism Core SDK
+        //   cdn.tailwindcss.com —— continue.html 的 Tailwind Play CDN
+        //   media-src blob:  —— TTS 音频有走 object URL 的路径
+        //   connect-src ws:  —— 前端用 location.host 建 WebSocket，页面从 localhost/127.0.0.1 打开都要能连
+        // base-uri / form-action 才是真正防「登录页被改写提交目标」的两条，缺了它们 CSP 意义不大
         return {
             'X-Content-Type-Options': 'nosniff',
             'X-Frame-Options': 'DENY',
             'X-XSS-Protection': '1; mode=block',
             'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
-            'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+            'Content-Security-Policy': [
+                "default-src 'self'",
+                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cubism.live2d.com https://cdn.tailwindcss.com",
+                "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.tailwindcss.com",
+                "img-src 'self' data: blob: https://cdn.jsdelivr.net https://cubism.live2d.com",
+                "font-src 'self' data: https://cdn.jsdelivr.net",
+                "media-src 'self' blob: data:",
+                "connect-src 'self' ws: wss: http://localhost:* https://localhost:* https://cdn.jsdelivr.net",
+                "worker-src 'self' blob:",
+                "object-src 'none'",
+                "base-uri 'self'",
+                "form-action 'self'",
+                "frame-ancestors 'none'"
+            ].join('; '),
             'Referrer-Policy': 'strict-origin-when-cross-origin',
             'Permissions-Policy': 'geolocation=(), microphone=(), camera=(self)'
         };

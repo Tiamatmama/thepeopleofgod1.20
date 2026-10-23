@@ -19,9 +19,10 @@ const LOG_KEEP = 50;
 
 class WorkerPool {
   // coding: CodingCenter（任务板读写）；codingLoop: 编码闭环（唯一执行入口，不另开执行路径）
-  constructor({ coding, codingLoop, concurrency = DEFAULT_CONCURRENCY, maxAttempts = DEFAULT_MAX_ATTEMPTS, intervalMs = TICK_INTERVAL_MS } = {}) {
+  constructor({ coding, codingLoop, sandboxAgents = null, concurrency = DEFAULT_CONCURRENCY, maxAttempts = DEFAULT_MAX_ATTEMPTS, intervalMs = TICK_INTERVAL_MS } = {}) {
     this.coding = coding;
     this.codingLoop = codingLoop;
+    this.sandboxAgents = sandboxAgents;
     this.concurrency = Math.max(1, parseInt(concurrency, 10) || DEFAULT_CONCURRENCY);
     this.maxAttempts = Math.max(1, parseInt(maxAttempts, 10) || DEFAULT_MAX_ATTEMPTS);
     this.intervalMs = Math.max(1000, parseInt(intervalMs, 10) || TICK_INTERVAL_MS);
@@ -89,6 +90,14 @@ class WorkerPool {
     return `${String((task && task.title) || '').trim()}\n${String((task && task.desc) || '').trim()}`.trim();
   }
 
+  // 同一工作区是否正被沙箱里的 Claude Code 占用：占用了就不再派给编码闭环
+  claudeBusy(task) {
+    if (!this.sandboxAgents || typeof this.sandboxAgents.runningRuns !== 'function') return false;
+    const owner = String((task && task.createdBy) || '').trim();
+    const taskId = this.runTaskIdFor(task);
+    return this.sandboxAgents.runningRuns().some(run => run.owner === owner && run.taskId === taskId);
+  }
+
   // 可自动领单的任务清单：待办 + 有归属 + 可派 + 未在跑 + 重派未超限
   eligibleTasks() {
     let tasks;
@@ -103,6 +112,7 @@ class WorkerPool {
       const attempts = Number((t.params || {}).attempts) || 0;
       if (attempts >= this.maxAttempts) return false;       // 反打转：超限回落人工
       if (this.inflight.has(this.runTaskIdFor(t))) return false;
+      if (this.claudeBusy(t)) return false;
       return this.isDispatchable(t);
     });
   }
@@ -118,12 +128,17 @@ class WorkerPool {
     let res;
     try {
       res = candidate
-        ? await this.codingLoop.startFromTask({ taskId: task.id, userId })
+        ? await this.codingLoop.startFromTask({ taskId: task.id, userId, webCheck: p.webCheck, healthCheck: p.healthCheck, stages: p.stages, deploy: p.deploy, plan: p.plan })
         : await this.codingLoop.start({
             userId,
             taskId: this.runTaskIdFor(task),
             goal: this.buildGoal(task),
-            passCommand: String(p.passCommand || '').trim()
+            passCommand: String(p.passCommand || '').trim(),
+            webCheck: p.webCheck,
+            healthCheck: p.healthCheck,
+            stages: p.stages,
+            deploy: p.deploy,
+            plan: p.plan
           });
     } catch (error) {
       res = { success: false, error: error.message };

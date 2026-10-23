@@ -85,6 +85,13 @@ class MemoryModule {
     this.selfModels = {};
     this.selfModelDir = path.join(this.storagePath, 'self_model');
 
+    // 🫂 跨会话只读通道的本地索引权重：只在 QQ 引用他人消息时用到（见 server/qq/bridge.js）。
+    // 记「谁的记忆条目被引用时真的用上过几次」，落 data/peer_index.json；
+    // 不改写对方记忆的任何内容，只影响下次被引用时谁排前面
+    this.peerIndexPath = path.join(this.storagePath, 'peer_index.json');
+    this.peerIndex = this.loadPeerIndex();
+    this._peerFlushTimer = null;
+
     this.ensureStorageDir();
 
     // 启动自检：清掉上次崩溃可能残留的原子写临时文件，并把解析不动的记忆文件
@@ -738,14 +745,17 @@ class MemoryModule {
 
   // 🧠 语义记忆（学习产物）供提示词独立分区注入：按显著性/时间降序取前 limit 条纯文本。
   // 排除 REM 联想条（kind='association'）——联想只是弱猜测，不进正式注入，避免污染既有结论
-  getSemanticMemories(userId = 'default', limit = 5) {
+  getSemanticMemories(userId = 'default', limit = 5, opts = {}) {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
+    const cutoverAt = Number(opts && opts.cutoverAt) || 0;
     return userStore.memories
       .filter(memory => memory && memory.tier === 'semantic' && memory.kind !== 'association'
         && typeof memory.data === 'string' && memory.data.trim().length > 0)
       .sort((a, b) => {
-        const diff = memoryConsolidation.salienceOf(b) - memoryConsolidation.salienceOf(a);
+        // 旧人设时期沉淀的结论同样按世代权重折算，新相处里长出来的结论优先
+        const diff = memoryConsolidation.salienceOf(b) * this.personaWeight(b, cutoverAt)
+          - memoryConsolidation.salienceOf(a) * this.personaWeight(a, cutoverAt);
         if (diff !== 0) return diff;
         return (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0);
       })
@@ -1182,9 +1192,35 @@ class MemoryModule {
       .slice(-limit);
   }
 
+  // 改人设后的旧记忆降权：cutoverAt 之前的记忆从 0.35 起步，14 天内线性回到 1.0。
+  // 不删档、不改写原文——旧相处经验只是先从「主要依据」退成「底色」，再慢慢重新长回来
+  personaWeight(memory, cutoverAt) {
+    const cut = Number(cutoverAt) || 0;
+    if (!cut) return 1;
+    const ts = Number(memory && memory.timestamp) || 0;
+    if (ts >= cut) return 1;
+    const days = Math.max(0, (Date.now() - cut) / 86400000);
+    return Math.min(1, 0.35 + 0.65 * (days / 14));
+  }
+
+  // 「最近 N 条」兜底也按人设权重排：新世代的记忆优先，旧世代同权时再按时间倒序
+  pickRecentByWeight(items, limit, cutoverAt) {
+    return (Array.isArray(items) ? items : [])
+      .map((memory, index) => ({ memory, index }))
+      .sort((a, b) => {
+        const weightDiff = this.personaWeight(b.memory, cutoverAt) - this.personaWeight(a.memory, cutoverAt);
+        if (Math.abs(weightDiff) > 1e-9) return weightDiff;
+        return (Number(b.memory && b.memory.timestamp) || 0) - (Number(a.memory && a.memory.timestamp) || 0)
+          || b.index - a.index;
+      })
+      .slice(0, Math.max(0, limit))
+      .map(item => item.memory);
+  }
+
   // 召回与当前话题相关的长期记忆（返回纯文本数组），供正式回复与自主发言注入系统提示词
   // 有查询词时按字符片段重合度排序；没有命中或未提供查询词时退回最近的记忆
-  getRelevantMemories(userId = 'default', query = '', limit = 5) {
+  // opts.cutoverAt：人设切换时间，早于它的记忆按 personaWeight 降权
+  getRelevantMemories(userId = 'default', query = '', limit = 5, opts = {}) {
     const userStore = this.getUserMemoryStore(userId);
     // 语义记忆不混进通用召回池：它走独立分区注入（见 output.js buildSemanticSection），
     // 否则同一条既当「经历」又当「结论」被注入两次
@@ -1194,19 +1230,24 @@ class MemoryModule {
     );
     if (items.length === 0) return [];
 
+    const cutoverAt = Number(opts && opts.cutoverAt) || 0;
     const keyword = typeof query === 'string' ? query.trim() : '';
     let picked;
     let lexical = [];
     if (keyword) {
       const grams = this.toBigrams(keyword);
       lexical = items
-        .map(memory => ({ memory, score: this.scoreMemoryRelevance(memory, grams) }))
+        .map(memory => ({
+          memory,
+          // 旧人设时期的记忆按世代权重折算，字面再像也先退一位
+          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt)
+        }))
         .filter(item => item.score > 0)
         .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
       const hit = lexical.slice(0, limit).map(item => item.memory);
-      picked = hit.length > 0 ? hit : items.slice(-limit).reverse();
+      picked = hit.length > 0 ? hit : this.pickRecentByWeight(items, limit, cutoverAt);
     } else {
-      picked = items.slice(-limit).reverse();
+      picked = this.pickRecentByWeight(items, limit, cutoverAt);
     }
 
     const expanded = this.expandByTopic(userStore, picked, limit);
@@ -1384,13 +1425,14 @@ class MemoryModule {
   //  - query 为空：语义检索没有由头，直接退回「最近 N 条」（与老逻辑一致）
   //  - 云端不可用 / 检索异常：静默退回纯字面 bigram 召回，功能不中断
   //  - 向量命中必须在本地记忆里按 mid 校验得到：本地已删/被 1000 条上限挤出的，云端残留也召不回
-  async retrieveMemories(userId = 'default', query = '', limit = 5) {
+  async retrieveMemories(userId = 'default', query = '', limit = 5, opts = {}) {
     // 向量库按分档键写入（storeMemory 用的是规范化后的 key），这里必须同样规范化，
     // 否则裸 userId 去检索会一条都命中不了
     const key = this.normalizeScopeKey(userId);
     const keyword = typeof query === 'string' ? query.trim() : '';
+    const cutoverAt = Number(opts && opts.cutoverAt) || 0;
     if (!keyword || !this.vectorStore || !this.vectorStore.isEnabled()) {
-      return this.getRelevantMemories(key, keyword, limit);
+      return this.getRelevantMemories(key, keyword, limit, { cutoverAt });
     }
 
     const userStore = this.getUserMemoryStore(key);
@@ -1398,7 +1440,7 @@ class MemoryModule {
       const hits = await this.vectorStore.search(key, keyword, limit * 2);
       if (hits === null) {
         // null = 云端链路失败（不是"没命中"）；回退本地字面召回
-        return this.getRelevantMemories(userId, keyword, limit);
+        return this.getRelevantMemories(userId, keyword, limit, { cutoverAt });
       }
 
       const byMid = new Map(
@@ -1431,27 +1473,33 @@ class MemoryModule {
         }
       };
 
-      // 1) 向量召回优先（已按相似度排序 + 已在向量层过滤自命中/近期/短条目），逐条回本地校验
-      hits.forEach((hit) => {
-        const local = byMid.get(hit.mid);
-        if (local && eligible(local, { allowArchived: true })) pushOnce(local);
-      });
+      // 1) 向量召回优先（已按相似度排序 + 已在向量层过滤自命中/近期/短条目），逐条回本地校验；
+      //    旧人设时期的记忆按世代权重折算后再排序，相似度再高也先退一位
+      const vectorHits = hits
+        .map((hit) => {
+          const local = byMid.get(hit.mid);
+          if (!local || !eligible(local, { allowArchived: true })) return null;
+          return { memory: local, score: (Number(hit.score) || 0) * this.personaWeight(local, cutoverAt) };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score);
+      vectorHits.forEach((item) => pushOnce(item.memory));
 
       // 2) 字面 bigram 补充：向量可能漏掉「用词不同但字眼重合」的强匹配
       const grams = this.toBigrams(keyword);
       const lexical = userStore.memories
         .filter((m) => eligible(m))
-        .map((memory) => ({ memory, score: this.scoreMemoryRelevance(memory, grams) }))
+        .map((memory) => ({
+          memory,
+          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt)
+        }))
         .filter((item) => item.score > 0)
         .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
       lexical.slice(0, limit).forEach((item) => pushOnce(item.memory));
 
-      // 3) 还不够 limit 条就补最近的记忆，保证总有素材可用
+      // 3) 还不够 limit 条就补最近的记忆（新世代优先），保证总有素材可用
       if (picked.length < limit) {
-        userStore.memories
-          .filter((m) => eligible(m))
-          .slice(-limit)
-          .reverse()
+        this.pickRecentByWeight(userStore.memories.filter((m) => eligible(m)), limit, cutoverAt)
           .forEach((memory) => pushOnce(memory));
       }
 
@@ -1476,26 +1524,110 @@ class MemoryModule {
         .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
     } catch (error) {
       console.warn('[Memory] 向量召回异常，退回字面召回:', error.message);
-      return this.getRelevantMemories(userId, keyword, limit);
+      return this.getRelevantMemories(userId, keyword, limit, { cutoverAt });
     }
   }
 
   // AI 态：按记忆分区分别召回，返回 { ai: [...], role: [...] }
   // 分成两块而不是混成一坨，是为了让提示词能标明每条记忆来自哪个区（AI 人格知道人格分类）
-  async retrieveMemoriesByScopes(baseUserId, query = '', limit = 5, scopes = ['ai', 'role']) {
+  async retrieveMemoriesByScopes(baseUserId, query = '', limit = 5, scopes = ['ai', 'role'], opts = {}) {
     const result = {};
     for (const scope of scopes) {
       const key = this.normalizeScopeKey(baseUserId, scope);
       let list = [];
       try {
-        list = await this.retrieveMemories(key, query, limit);
+        list = await this.retrieveMemories(key, query, limit, opts);
       } catch (error) {
         console.warn(`[Memory] 分档 ${key} 召回失败，改走字面召回:`, error.message);
-        list = this.getRelevantMemories(key, query, limit);
+        list = this.getRelevantMemories(key, query, limit, opts);
       }
       result[scope] = Array.isArray(list) ? list : [];
     }
     return result;
+  }
+
+  // 🫂 引用索引：加载/落盘都 best-effort，坏了按空表重建（只影响排序，不影响召回是否发生）
+  loadPeerIndex() {
+    try {
+      if (!fs.existsSync(this.peerIndexPath)) return {};
+      const raw = JSON.parse(fs.readFileSync(this.peerIndexPath, 'utf8'));
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch (error) {
+      console.warn('[Memory] 引用索引读取失败，按空表处理:', error.message);
+      return {};
+    }
+  }
+
+  savePeerIndex() {
+    try {
+      writeJsonAtomicSync(this.peerIndexPath, this.peerIndex);
+      return true;
+    } catch (error) {
+      console.warn('[Memory] 引用索引落盘失败:', error.message);
+      return false;
+    }
+  }
+
+  // 引用索引加成：被引用时真的调用过的条目，下次优先（对数封顶，别让一次热闹永久霸榜）
+  peerIndexBoost(targetKey, memory) {
+    const bucket = this.peerIndex[this.normalizeScopeKey(targetKey)];
+    const used = bucket ? Number(bucket[String(memory && memory.id)]) || 0 : 0;
+    return 1 + Math.log1p(Math.min(used, 10));
+  }
+
+  // 本地索引权重累加：只记「哪条被引用调用过」，30s 合并落盘，不阻塞回复链路
+  bumpPeerIndexWeights(targetKey, memories) {
+    const key = this.normalizeScopeKey(targetKey);
+    if (!this.peerIndex[key]) this.peerIndex[key] = {};
+    const bucket = this.peerIndex[key];
+    let changed = 0;
+    for (const memory of Array.isArray(memories) ? memories : []) {
+      const id = String((memory && memory.id) || '');
+      if (!id) continue;
+      bucket[id] = (Number(bucket[id]) || 0) + 1;
+      changed++;
+    }
+    if (changed > 0 && !this._peerFlushTimer) {
+      this._peerFlushTimer = setTimeout(() => {
+        this._peerFlushTimer = null;
+        this.savePeerIndex();
+      }, this._flushDelayMs);
+      if (this._peerFlushTimer && typeof this._peerFlushTimer.unref === 'function') this._peerFlushTimer.unref();
+    }
+    return changed;
+  }
+
+  // 🫂 跨会话只读记忆通道：只在「QQ 里引用别人的消息」时由 bridge 调用。
+  //  - 只读：不加 recallCount、不写对方 store、不同步向量库——被引用不等于被改写
+  //  - 不建空档：没聊过的人不会因为被引用一次就多出一份空记忆文件
+  //  - 本地只调「引用索引权重」，让这次真正用上的条目下次更靠前
+  retrievePeerMemories(userId = 'default', query = '', limit = 3) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.userMemories[key];
+    if (!userStore || !Array.isArray(userStore.memories) || userStore.memories.length === 0) return [];
+    const keyword = typeof query === 'string' ? query.trim() : '';
+    const grams = keyword ? this.toBigrams(keyword) : null;
+    const items = userStore.memories.filter(memory => memory
+      && typeof memory.data === 'string' && memory.data.trim().length > 0
+      && (memory.tier || 'episodic') !== 'semantic'
+      && memory.tier !== 'archived'
+      && !memory.data.startsWith('【'));
+    if (items.length === 0) return [];
+
+    const scored = items.map(memory => ({
+      memory,
+      score: (grams ? this.scoreMemoryRelevance(memory, grams) : 0) * this.peerIndexBoost(key, memory)
+    }));
+    // 有字面线索先按相关性；一条都不沾边就按「本地索引权重 + 新近」兜底，别交白卷
+    let picked = scored.filter(item => item.score > 0).sort((a, b) => b.score - a.score);
+    if (picked.length === 0) {
+      picked = scored.sort((a, b) => b.score - a.score
+        || (Number(b.memory.timestamp) || 0) - (Number(a.memory.timestamp) || 0));
+    }
+    const max = Math.max(1, Math.min(10, Number(limit) || 3));
+    const chosen = picked.slice(0, max).map(item => item.memory);
+    this.bumpPeerIndexWeights(key, chosen);
+    return chosen.map(memory => String(memory.data || '').trim()).filter(Boolean);
   }
 
   getRelationshipScore(userId = 'default') {
