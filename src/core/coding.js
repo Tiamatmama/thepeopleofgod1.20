@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
@@ -471,6 +472,8 @@ class CodingCenter {
 
   // 工作区内路径解析：base 固定为 <workspaces>/<userKey>/<taskId>，目标必须落在 base 之内。
   // startsWith(base + path.sep) 是替换旧 basename 剪路径的穿越防护，这一行不能省。
+  // 但词法校验挡不住符号链接/junction：路径长得像在工作区内，实际可能指向 C:\Windows。
+  // 所以再比一次 realpath——真实位置也必须落在工作区的真实位置之内。
   resolveInWorkspace(userId, taskId, relPath) {
     const base = this.taskDir(userId, taskId);
     if (!base) return { success: false, error: 'taskId 或用户身份非法' };
@@ -481,7 +484,55 @@ class CodingCenter {
     if (target !== base && !target.startsWith(base + path.sep)) {
       return { success: false, error: '只允许访问工作区内的路径（越界被拒）' };
     }
+    const baseReal = this.realPathOf(base);
+    const targetReal = this.realPathOf(target);
+    const isWin = process.platform === 'win32';
+    const a = isWin ? targetReal.toLowerCase() : targetReal;
+    const b = isWin ? baseReal.toLowerCase() : baseReal;
+    if (a !== b && !a.startsWith(b + path.sep)) {
+      return { success: false, error: '路径的真实位置在工作区之外（符号链接/junction 越界被拒）' };
+    }
     return { success: true, taskId: String(taskId), base, path: target, rel: path.relative(base, target) };
+  }
+
+  // realpath 的容错版：目标还不存在（新建文件）时，取最近的已存在祖先解析，再把剩下的路径段拼回去。
+  realPathOf(p) {
+    let cur = path.resolve(p);
+    const rest = [];
+    while (!fs.existsSync(cur)) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      rest.unshift(path.basename(cur));
+      cur = parent;
+    }
+    let real = cur;
+    try { real = fs.realpathSync.native ? fs.realpathSync.native(cur) : fs.realpathSync(cur); } catch (e) { real = cur; }
+    return rest.length ? path.join(real, ...rest) : real;
+  }
+
+  // 导入源黑名单：系统目录、用户主目录根、磁盘根、本项目自己。
+  // 这些位置一旦被 junction 进工作区，等于把整块系统/项目交给编码 Agent 直接改。
+  blockedImportReason(realSrc) {
+    const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+    const src = norm(realSrc);
+    if (path.parse(realSrc).root === realSrc) return '不允许导入磁盘根目录';
+    const systemRoots = [
+      process.env.SystemRoot, process.env.windir,
+      process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData
+    ].filter(Boolean);
+    for (const root of systemRoots) {
+      let real = root;
+      try { real = fs.realpathSync(root); } catch (e) { /* 保留原值 */ }
+      if (src === norm(real)) return `不允许导入系统目录: ${root}`;
+    }
+    let home = os.homedir();
+    try { home = fs.realpathSync(home); } catch (e) { /* 保留原值 */ }
+    if (src === norm(home)) return '不允许导入用户主目录';
+    let project = path.resolve(this.projectRoot);
+    try { project = fs.realpathSync(project); } catch (e) { /* 保留原值 */ }
+    const projectNorm = norm(project);
+    if (src === projectNorm || src.startsWith(projectNorm + path.sep)) return '不允许导入本项目目录';
+    return '';
   }
 
   // M2 留痕：把 spike 结论写进该 spike 工作区根 VERDICT.md（best-effort，写失败返回 success:false，由调用方忽略）。
@@ -732,6 +783,12 @@ class CodingCenter {
     if (!src || !fs.existsSync(src)) return { success: false, error: '源目录不存在' };
     const srcStat = fs.statSync(src);
     if (!srcStat.isDirectory()) return { success: false, error: '源路径不是目录' };
+    // junction 建好之后，工作区在物理上就是源目录本身，写进去等于直接改外部文件。
+    // 所以在入口就把系统目录、用户主目录根、磁盘根和本项目自身挡掉。
+    let realSrc = path.resolve(src);
+    try { realSrc = fs.realpathSync(src); } catch (e) { /* 保留 resolve 结果 */ }
+    const blocked = this.blockedImportReason(realSrc);
+    if (blocked) return { success: false, error: blocked };
     // 工作区名可留空：留空就按源目录名自动派生；显式传入但非法才报错
     const rawTaskId = String(taskId || '').trim();
     let id;

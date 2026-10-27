@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿# 沙箱监督进程：把一条命令放进 Job Object 里跑，按「是否有活动」判超时，超时连整棵进程树一起杀。
+﻿# 沙箱监督进程：把一条命令放进 Job Object 里跑，按「是否有活动」判超时，超时连整棵进程树一起杀。
 # 由 src/core/sandboxExec.js 调用，不要手工执行。
 param(
   [Parameter(Mandatory = $true)][string]$BatPath,

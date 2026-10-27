@@ -123,8 +123,8 @@ class SandboxExec {
 
   /**
    * 统一执行入口，返回结构与 ToolRegistry.runCommand 一致。
-   * options: { cwd, full, write, lockKey }
-   * 旧的 timeoutMs 不再作为墙钟上限：改由「连续 IdleMs 无活动」判定（见 .env SANDBOX_IDLE_MS）
+   * options: { cwd, full, write, lockKey, timeoutMs }
+   * 两道闸：IdleMs 判「没活动」（默认 10 分钟），timeoutMs 判「跑太久」（与 SANDBOX_MAX_RUNTIME_MS 取小）
    */
   async run(command, options = {}) {
     if (!command) return { success: false, error: '缺少 command 参数' };
@@ -215,6 +215,15 @@ class SandboxExec {
     return lines.join('\r\n') + '\r\n';
   }
 
+  // 调用方的 timeoutMs 是「这次最多跑多久」，SANDBOX_MAX_RUNTIME_MS 是「最长能跑多久」，
+  // 两者都为正时取小值；只要有一个为正就封顶，都为 0 才表示不限
+  effectiveMaxRuntimeMs(config, timeoutMs) {
+    const requested = Math.max(0, parseInt(timeoutMs, 10) || 0);
+    const global = Math.max(0, config.maxRuntimeMs || 0);
+    if (requested > 0 && global > 0) return Math.min(requested, global);
+    return requested || global;
+  }
+
   execOnce(command, workDir, config, options) {
     const token = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -242,7 +251,7 @@ class SandboxExec {
       '-ResultPath', resultPath,
       '-WorkBase', this.tmpDir,
       '-IdleMs', String(config.idleMs),
-      '-MaxRuntimeMs', String(config.maxRuntimeMs),
+      '-MaxRuntimeMs', String(this.effectiveMaxRuntimeMs(config, options.timeoutMs)),
       '-MaxMemoryMB', String(config.maxMemoryMB),
       '-MaxProcesses', String(config.maxProcesses),
       '-CpuLimitMs', String(config.cpuLimitMs),

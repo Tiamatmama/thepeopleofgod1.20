@@ -6,6 +6,7 @@ const ProcessManager = require('../tools/processManager');
 const CodeIntegrity = require('../tools/codeIntegrity');
 const ResearchCenter = require('./research');
 const CodingCenter = require('./coding');
+const CodeIndex = require('./codeIndex');
 const SandboxExec = require('./sandboxExec');
 const SkillLibrary = require('./skills');
 const { AutoToolStore } = require('./autoToolStore');
@@ -786,6 +787,59 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'code_find_symbol',
+      description: '按名字在工作区里找「定义」（函数/类/方法/类型/常量）。用 tree-sitter 解析语法树，只认真正的定义，不会像正则那样命中注释和字符串。返回文件、行号、种类与所属容器，适合先定位再 code_read_range。只读，免授权。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id' },
+          name: { type: 'string', description: '符号名；可写 Class.method 限定' },
+          path: { type: 'string', description: '限定子目录/文件，默认全仓' },
+          maxResults: { type: 'integer', description: '最多返回条数，默认 30，最大 100' },
+          maxFiles: { type: 'integer', description: '单次扫描的文件数上限，默认 3000，最大 8000；调小更快，调大覆盖更全' }
+        },
+        required: ['taskId', 'name']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_find_refs',
+      description: '查某个符号在工作区里的所有引用/调用点（排除定义本身），返回文件、行号、列与所在行原文。比 code_search 准：注释和字符串里的同名文字不算。只读，免授权。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id' },
+          name: { type: 'string', description: '符号名（大小写敏感，需与定义一致）' },
+          path: { type: 'string', description: '限定子目录/文件，默认全仓' },
+          maxResults: { type: 'integer', description: '最多返回条数，默认 50，最大 200' },
+          maxFiles: { type: 'integer', description: '单次扫描的文件数上限，默认 3000，最大 8000；调小更快，调大覆盖更全' }
+        },
+        required: ['taskId', 'name']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_repo_map',
+      description: '生成仓库地图：按文件间依赖关系做 PageRank，优先列出「被依赖最多」的文件及其定义符号（名字@行号），适合在不熟悉的项目里先建立全局认识、再决定读哪几个文件。输出受 token 预算限制，超出部分标记 truncated。只读，免授权。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id' },
+          path: { type: 'string', description: '限定子目录/文件，默认全仓' },
+          maxTokens: { type: 'integer', description: '地图的 token 预算，默认 700，最大 900' },
+          maxFiles: { type: 'integer', description: '单次扫描的文件数上限，默认 3000，最大 8000；调小更快，调大覆盖更全' }
+        },
+        required: ['taskId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'code_apply_patch',
       description: '在工作区内做多块「search/replace」精确编辑（替代整文件覆盖，Claude Code 强的正是这种 diff 语义）。每块给 oldText 与 newText，oldText 需在文件中唯一命中。任务级授权后免逐次确认。',
       parameters: {
@@ -1320,6 +1374,8 @@ class ToolRegistry {
     this.research = new ResearchCenter(this.projectRoot);
     // 代码沙箱：跟研究平台并列的另一块免授权自留地（任务板 / 代码工作台 / 运行日志 / 讨论记录）
     this.coding = new CodingCenter(this.projectRoot);
+    // 代码符号索引：按需 tree-sitter 解析，给 code_find_symbol / code_find_refs 用
+    this.codeIndex = new CodeIndex();
     // 命令沙箱：低权限账户 + Job Object + 空闲超时，run_command / run_python / run_node 都从这里过
     this.sandbox = new SandboxExec({ projectRoot: this.projectRoot });
     // 可插拔技能包：扫 skills/ 目录，按「元数据→指令→资源」三级渐进披露加载
@@ -2055,6 +2111,12 @@ class ToolRegistry {
           return this.format(this.codeReadRange(args));
         case 'code_search':
           return this.format(this.codeSearch(args));
+        case 'code_find_symbol':
+          return this.format(await this.codeFindSymbol(args));
+        case 'code_find_refs':
+          return this.format(await this.codeFindRefs(args));
+        case 'code_repo_map':
+          return this.format(await this.codeRepoMap(args));
         case 'code_apply_patch':
           return this.format(this.codeApplyPatch(args));
         case 'code_run_tests':
@@ -2190,7 +2252,7 @@ class ToolRegistry {
   runCommand(command, cwd, timeoutMs, opts = {}) {
     if (!command) return Promise.resolve({ success: false, error: '缺少 command 参数' });
     const workDir = cwd ? path.resolve(this.projectRoot, String(cwd)) : this.projectRoot;
-    // 旧的墙钟超时现在只作为 hostOnly 的兜底；沙箱内改为「连续无活动」判定（见 SANDBOX_IDLE_MS）
+    // timeout 同时传给沙箱作为单次墙钟上限；再叠加「连续无活动」判定（见 SANDBOX_IDLE_MS）
     const timeout = Math.max(1000, Math.min(1800000, parseInt(timeoutMs, 10) || 30000));
     // opts.full=true 时额外带回未截断的原文，仅供本地落盘，绝不能直接进 prompt
     const keepFull = !!(opts && opts.full);
@@ -2791,6 +2853,78 @@ class ToolRegistry {
     try { stat = fs.statSync(origin.path); } catch (error) { return { success: false, error: '搜索起点不存在' }; }
     if (stat.isDirectory()) walk(origin.path); else searchFile(origin.path);
     return { success: true, taskId: String(taskId), pattern, matchCount: results.length, truncated, results };
+  }
+
+  // 符号索引的公共入口：解析工作区 + 限定查询起点，真正的扫描交给 CodeIndex
+  codeIndexRoot(args = {}, label) {
+    const userId = this.codingUserId(args);
+    const taskId = String(args.taskId || '');
+    const base = this.coding.taskDir(userId, taskId);
+    if (!base || !fs.existsSync(base)) {
+      return { error: { success: false, error: `工作区不存在: ${taskId}` } };
+    }
+    const want = String(args[label] || '').trim();
+    if (!want) return { error: { success: false, error: `缺少 ${label} 参数` } };
+    let root = base;
+    if (args.path) {
+      const resolved = this.coding.resolveInWorkspace(userId, taskId, args.path);
+      if (!resolved.success) return { error: resolved };
+      root = resolved.path;
+    }
+    return { taskId, base, root, want };
+  }
+
+  // 扫描上限：默认 3000，夹在 50–8000 之间，防止一次调用把巨型仓库全量解析
+  clampMaxFiles(value) {
+    const parsed = parseInt(value, 10);
+    const fallback = CodeIndex.DEFAULT_MAX_FILES;
+    return Math.max(50, Math.min(Number.isFinite(parsed) ? parsed : fallback, 8000));
+  }
+
+  async codeFindSymbol(args = {}) {
+    const ctx = this.codeIndexRoot(args, 'name');
+    if (ctx.error) return ctx.error;
+    const limit = Math.max(1, Math.min(parseInt(args.maxResults, 10) || 30, 100));
+    try {
+      const result = await this.codeIndex.findSymbols({
+        root: ctx.root, base: ctx.base, query: ctx.want, limit,
+        maxFiles: this.clampMaxFiles(args.maxFiles)
+      });
+      return Object.assign({ success: true, taskId: ctx.taskId }, result);
+    } catch (error) {
+      return { success: false, error: `符号索引失败: ${error.message}` };
+    }
+  }
+
+  async codeFindRefs(args = {}) {
+    const ctx = this.codeIndexRoot(args, 'name');
+    if (ctx.error) return ctx.error;
+    const limit = Math.max(1, Math.min(parseInt(args.maxResults, 10) || 50, 200));
+    try {
+      const result = await this.codeIndex.findRefs({
+        root: ctx.root, base: ctx.base, name: ctx.want, limit,
+        maxFiles: this.clampMaxFiles(args.maxFiles)
+      });
+      return Object.assign({ success: true, taskId: ctx.taskId }, result);
+    } catch (error) {
+      return { success: false, error: `引用索引失败: ${error.message}` };
+    }
+  }
+
+  async codeRepoMap(args = {}) {
+    // 没有查询词，仍然走同一个入口拿工作区根；label 用 taskId 只是复用已有校验
+    const ctx = this.codeIndexRoot(args, 'taskId');
+    if (ctx.error) return ctx.error;
+    const maxTokens = Math.max(200, Math.min(parseInt(args.maxTokens, 10) || 700, 900));
+    try {
+      const result = await this.codeIndex.repoMap({
+        root: ctx.root, base: ctx.base, maxTokens,
+        maxFiles: this.clampMaxFiles(args.maxFiles)
+      });
+      return Object.assign({ success: true, taskId: ctx.taskId }, result);
+    } catch (error) {
+      return { success: false, error: `仓库地图失败: ${error.message}` };
+    }
   }
 
   codeApplyPatch(args = {}) {
