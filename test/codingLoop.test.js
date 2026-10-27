@@ -2,7 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const os = require('os');
+const path = require('path');
 
 const CodingLoop = require('../src/core/codingLoop');
 const { parseTestOutput } = require('../src/core/toolRegistry');
@@ -194,4 +196,256 @@ test('buildRetryPrompt：无失败详情时不出现空数据栅栏', () => {
   const loop = makeLoop({});
   const retry = loop.buildRetryPrompt({ ok: false, errorKind: 'noTests', reason: 'ran=0', failures: [] }, 2, { maxIterations: 12 });
   assert.ok(!retry.includes('<test-output-data>'));
+});
+
+test('drive：token 预算在轮内用尽即刻熔断，不跑验收也不进下一轮', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-cut-'));
+  let calls = 0;
+  const stops = [];
+  const outputModule = {
+    // 复刻真实 callWithTools 的契约：一次调用内部会连续多次问模型，每次返回后都上报 usage
+    callWithTools: async (messages, options) => {
+      calls++;
+      options.onUsage({ prompt_tokens: 18000, completion_tokens: 0, total_tokens: 18000 });
+      stops.push(options.shouldStop()); // 20k/30k：没超，继续跑
+      if (options.shouldStop()) return { choices: [{ message: { content: '' } }] };
+      options.onUsage({ prompt_tokens: 16000, completion_tokens: 0, total_tokens: 16000 });
+      stops.push(options.shouldStop()); // 36k/30k：轮内就该叫停
+      return { choices: [{ message: { content: '改了登录页' } }] };
+    }
+  };
+  const toolRegistry = {
+    codeDiagnose: async () => { throw new Error('轮内超预算后不应再跑验收'); },
+    codeRunTests: async () => { throw new Error('轮内超预算后不应再跑测试'); }
+  };
+  const coding = {
+    dir,
+    userKey: () => 'u_budget_hash',
+    taskDir: () => '',
+    getTrustLevel: () => 'auto',
+    git: () => ({ success: true, output: '' }),
+    gitCommit: () => ({ success: true })
+  };
+  const loop = new CodingLoop({ coding, outputModule, toolRegistry });
+  const run = {
+    id: 'r_budget',
+    taskId: 't_budget',
+    userId: 'u_budget',
+    goal: '把登录页做到上线',
+    status: 'running',
+    tokenBudget: 30000,
+    tokenUsage: { prompt: 0, completion: 0, total: 0 },
+    maxIterations: 5,
+    model: 'qwen',
+    iterations: [],
+    lastGreen: null,
+    result: '',
+    error: ''
+  };
+  const ctx = {
+    userId: 'u_budget',
+    taskId: 't_budget',
+    sessionId: 's_budget',
+    goal: '把登录页做到上线',
+    passCommand: '',
+    model: 'qwen',
+    maxIterations: 5,
+    timeoutMs: 60000,
+    stallK: 99,
+    userApiConfig: null,
+    webCheck: null,
+    healthCheck: null,
+    stages: []
+  };
+
+  await loop.drive(run, ctx, Date.now() + 60000);
+
+  assert.deepEqual(stops, [false, true], '第一处复查不该停，超预算后的复查必须停');
+  assert.equal(calls, 1, '预算熔断后不应再进下一轮');
+  assert.equal(run.status, 'budget_exhausted');
+  assert.equal(run.tokenUsage.total, 34000);
+  assert.ok(run.error.includes('轮内熔断'));
+});
+
+test('drive：单次生成上限按剩余预算下发，轮内每次请求都重算', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-cap-'));
+  const caps = [];
+  const outputModule = {
+    callWithTools: async (messages, options) => {
+      caps.push(options.maxTokens());
+      options.onUsage({ prompt_tokens: 10000, completion_tokens: 0, total_tokens: 10000 });
+      caps.push(options.maxTokens());
+      return { choices: [{ message: { content: '改了登录页' } }] };
+    }
+  };
+  const toolRegistry = { codeDiagnose: async () => ({ success: true, output: '' }), codeRunTests: async () => ({ success: true }) };
+  const coding = {
+    dir,
+    userKey: () => 'u_cap_hash',
+    taskDir: () => '',
+    getTrustLevel: () => 'auto',
+    git: () => ({ success: true, output: '' }),
+    gitCommit: () => ({ success: true })
+  };
+  const loop = new CodingLoop({ coding, outputModule, toolRegistry });
+  const run = {
+    id: 'r_cap',
+    taskId: 't_cap',
+    userId: 'u_cap',
+    goal: '把登录页做到上线',
+    status: 'running',
+    tokenBudget: 30000,
+    tokenUsage: { prompt: 0, completion: 0, total: 0 },
+    maxIterations: 1,
+    model: 'qwen',
+    iterations: [],
+    lastGreen: null,
+    result: '',
+    error: ''
+  };
+  const ctx = {
+    userId: 'u_cap',
+    taskId: 't_cap',
+    sessionId: 's_cap',
+    goal: '把登录页做到上线',
+    passCommand: '',
+    model: 'qwen',
+    maxIterations: 1,
+    timeoutMs: 60000,
+    stallK: 99,
+    userApiConfig: null,
+    webCheck: null,
+    healthCheck: null,
+    stages: []
+  };
+
+  await loop.drive(run, ctx, Date.now() + 60000);
+
+  // 首次请求前剩 30000；用掉 10000 后再问必须只剩 20000，而不是一直用同一个固定上限
+  assert.deepEqual(caps, [30000, 20000]);
+});
+
+test('drive：空回复且零工具调用 → 立即判失败，不陪跑到轮数上限', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'empty-reply-'));
+  let calls = 0;
+  const outputModule = {
+    callWithTools: async () => {
+      calls++;
+      return { choices: [{ message: { content: '' } }] };
+    }
+  };
+  const toolRegistry = {
+    codeDiagnose: async () => { throw new Error('空回复轮不应跑验收'); },
+    codeRunTests: async () => { throw new Error('空回复轮不应跑测试'); }
+  };
+  const coding = {
+    dir,
+    userKey: () => 'u_empty_hash',
+    taskDir: () => '',
+    getTrustLevel: () => 'auto',
+    git: () => ({ success: true, output: '' }),
+    gitCommit: () => ({ success: true })
+  };
+  const loop = new CodingLoop({ coding, outputModule, toolRegistry });
+  const run = {
+    id: 'r_empty',
+    taskId: 't_empty',
+    userId: 'u_empty',
+    goal: '把登录页做到上线',
+    status: 'running',
+    tokenBudget: 0,
+    tokenUsage: { prompt: 0, completion: 0, total: 0 },
+    maxIterations: 5,
+    model: 'deepseek',
+    iterations: [],
+    lastGreen: null,
+    result: '',
+    error: ''
+  };
+  const ctx = {
+    userId: 'u_empty',
+    taskId: 't_empty',
+    sessionId: 's_empty',
+    goal: '把登录页做到上线',
+    passCommand: '',
+    model: 'deepseek',
+    maxIterations: 5,
+    timeoutMs: 60000,
+    stallK: 99,
+    userApiConfig: null,
+    webCheck: null,
+    healthCheck: null,
+    stages: []
+  };
+
+  await loop.drive(run, ctx, Date.now() + 60000);
+
+  assert.equal(calls, 1, '第一轮空转就该中止，不能等连续 3 轮同一失败签名');
+  assert.equal(run.status, 'failed');
+  assert.ok(run.error.includes('空回复'));
+  assert.equal(run.iterations.length, 1);
+});
+
+test('drive：重复工具调用熔断标记 → 直接判失败，不再跑验收', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'repeat-calls-'));
+  let calls = 0;
+  const outputModule = {
+    callWithTools: async () => {
+      calls++;
+      return {
+        choices: [{ message: { content: '' } }],
+        repeatedToolCalls: { rounds: 3, batch: 'code_run_tests({"command":"npm test"})' }
+      };
+    }
+  };
+  const toolRegistry = {
+    codeDiagnose: async () => { throw new Error('熔断轮不应跑验收'); },
+    codeRunTests: async () => { throw new Error('熔断轮不应跑测试'); }
+  };
+  const coding = {
+    dir,
+    userKey: () => 'u_repeat_hash',
+    taskDir: () => '',
+    getTrustLevel: () => 'auto',
+    git: () => ({ success: true, output: '' }),
+    gitCommit: () => ({ success: true })
+  };
+  const loop = new CodingLoop({ coding, outputModule, toolRegistry });
+  const run = {
+    id: 'r_repeat',
+    taskId: 't_repeat',
+    userId: 'u_repeat',
+    goal: '把登录页做到上线',
+    status: 'running',
+    tokenBudget: 0,
+    tokenUsage: { prompt: 0, completion: 0, total: 0 },
+    maxIterations: 5,
+    model: 'deepseek',
+    iterations: [],
+    lastGreen: null,
+    result: '',
+    error: ''
+  };
+  const ctx = {
+    userId: 'u_repeat',
+    taskId: 't_repeat',
+    sessionId: 's_repeat',
+    goal: '把登录页做到上线',
+    passCommand: '',
+    model: 'deepseek',
+    maxIterations: 5,
+    timeoutMs: 60000,
+    stallK: 99,
+    userApiConfig: null,
+    webCheck: null,
+    healthCheck: null,
+    stages: []
+  };
+
+  await loop.drive(run, ctx, Date.now() + 60000);
+
+  assert.equal(calls, 1, '熔断标记一出现就该收尾');
+  assert.equal(run.status, 'failed');
+  assert.ok(run.error.includes('死循环'));
+  assert.ok(run.error.includes('code_run_tests'));
 });

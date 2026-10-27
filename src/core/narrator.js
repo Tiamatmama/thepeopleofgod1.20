@@ -4,7 +4,7 @@ const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer } = require('./toolRegistry');
 const ScheduleStore = require('./schedule');
 // 内部思考块剥离器与主对话链（output.parseAffectionChange）共用同一份，两条正文化链口径一致
-const { stripInternalBlocks } = require('./output');
+const { stripInternalBlocks, FACT_GROUNDING_INSTRUCTION } = require('./output');
 
 // 自主发言频率分档（按“距上次用户消息”的时长动态调节，每个会话独立计时）
 // 这里只是兜底的“每小时最多几句话”硬上限；真正决定「这会儿到底该不该开口」的是
@@ -1174,8 +1174,10 @@ class SystemNarrator {
       ? this.cide.buildEvidenceInstruction(evidenceCards)
       : '';
 
-    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${memoryPrompt}${relationPrompt}${stylePrompt}${recentSelfPrompt}${addressPrompt}${cideInstruction}
-${situation}${daypartPrompt}${mindsetReminder}${evidenceInstruction}
+    // 稳定段在前、易变段在后：前缀缓存只认逐字节相同的前缀，
+    // 记忆 / 最近说过的话 / 思考策略 / 素材 / 情境 / 作息时间 这些每轮都变的内容一律压到末尾
+    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
+${situation}${daypartPrompt}
 
 在正文最后另起一行，附加一个 JSON：{"continue": true} 或 {"continue": false}
    - 你说完了就返回 false（默认。人不是每次开口都要连着讲好几轮）

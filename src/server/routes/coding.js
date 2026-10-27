@@ -18,6 +18,7 @@ function registerCodingRoutes(app, ctx) {
         codingTeam,
         codingLoop,
         codingWorkers,
+        codingCompetition,
         sandboxAgents,
         authModule,
         createReadTools,
@@ -640,6 +641,61 @@ app.post('/api/coding/workers/auto', requireCodingUser, (req, res) => {
         const enabled = !!(req.body || {}).enabled;
         const snap = enabled ? codingWorkers.start() : codingWorkers.stop();
         res.json({ success: true, ...snap });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// ===== 编程竞赛（竞技场）：同一目标 + 同一份初始工作区 + 有限 token 预算，多候选竞争 =====
+// 与工人池的关系：工人池各领各的任务；竞技场是多个工人抢同一道题，跑完按硬指标排名。
+// 三个接口都只压在 requireCodingUser 后面，owner 由 codingOwner 解析，默认只能看见自己的竞赛。
+
+// 开赛：{ goal, candidates?: 3 | [{name, model}], tokenBudget?, maxIterations?, baseTaskId?, concurrency? }
+app.post('/api/coding/compete/start', requireCodingUser, (req, res) => {
+    try {
+        if (!codingCompetition) return res.json({ success: false, error: '竞赛模块未启用' });
+        const body = req.body || {};
+        res.json(codingCompetition.start({
+            userId: codingOwner(req),
+            goal: body.goal,
+            candidates: body.candidates,
+            tokenBudget: body.tokenBudget,
+            maxIterations: body.maxIterations,
+            baseTaskId: body.baseTaskId,
+            model: body.model,
+            concurrency: body.concurrency
+        }));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 查赛况：/api/coding/compete/status?id=<竞赛 id>
+app.get('/api/coding/compete/status', requireCodingUser, (req, res) => {
+    try {
+        if (!codingCompetition) return res.json({ success: false, error: '竞赛模块未启用' });
+        res.json(codingCompetition.status(req.query.id, codingOwner(req)));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 历史竞赛：只返回当前用户（admin 可带 ?owner=）的最近 30 场
+app.get('/api/coding/compete/list', requireCodingUser, (req, res) => {
+    try {
+        if (!codingCompetition) return res.json({ success: false, error: '竞赛模块未启用' });
+        res.json(codingCompetition.list(codingOwner(req)));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 叫停：把所有还在跑的候选停掉，已跑完的保留结果
+app.post('/api/coding/compete/stop', requireCodingUser, (req, res) => {
+    try {
+        if (!codingCompetition) return res.json({ success: false, error: '竞赛模块未启用' });
+        const id = (req.body || {}).id;
+        res.json(codingCompetition.stop(id, codingOwner(req)));
     } catch (error) {
         serverError(res, error);
     }

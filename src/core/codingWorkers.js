@@ -125,6 +125,15 @@ class WorkerPool {
     const p = (task && task.params) || {};
     const kind = String(p.kind || '');
     const candidate = (kind === 'spike' || kind === 'idea-promoted');
+    // 工人池是无人值守自动派单：不设 auto，写文件会等 120s 授权后自动拒绝，
+    // 每个工人都只能空转烧 token（实测连跑两轮零产出）。与竞技场同一个处理。
+    try {
+      if (this.coding && typeof this.coding.setTrustLevel === 'function') {
+        this.coding.setTrustLevel(userId, this.runTaskIdFor(task), 'auto');
+      }
+    } catch (error) {
+      // 信任档设不上不算致命：失败原因会落进任务 result，面板能看见
+    }
     let res;
     try {
       res = candidate

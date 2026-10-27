@@ -200,15 +200,15 @@ class SandboxExec {
     });
   }
 
-  // 命令落成 .cmd，避免 cmd.exe 的多层引号转义问题；PATH 显式注入，保证低权限账户也能找到 python/node
+  // 命令落成 .cmd，避免 cmd.exe 的多层引号转义问题。
+  // PATH 不在这里注入：sandbox-run.ps1 会合并注册表里的机器级/用户级 PATH，
+  // 这里再 set 一次会把父进程继承来的旧 PATH 覆盖回去（服务在装 node 之前启动时就会漏掉）
   buildBatch(command) {
-    const parentPath = String(process.env.PATH || '').replace(/[\r\n]+/g, '');
     const lines = [
       '@echo off',
       'chcp 65001 >nul',
       'set "PYTHONIOENCODING=utf-8"',
       'set "PYTHONUTF8=1"',
-      `set "PATH=${parentPath}"`,
       String(command),
       'exit /b %ERRORLEVEL%'
     ];

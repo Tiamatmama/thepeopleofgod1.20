@@ -149,6 +149,8 @@ const MemoryModule = require('../core/memory');
 const { writeServerLock, clearServerLock } = require('../storage/writeLock');
 const EmotionModule = require('../core/emotion');
 const EmotionLedger = require('../core/emotionLedger');
+// 表情投影层：情绪快照 → VAD / 表情 / 分层动作（纯函数，单向依赖，不回写情绪）
+const expressionProjection = require('../core/expressionProjection');
 const GalgameModule = require('../core/galgame');
 const OutputModule = require('../core/output');
 const SystemNarrator = require('../core/narrator');
@@ -159,9 +161,11 @@ const DeveloperTool = require('../tools/developerTool');
 const ProcessManager = require('../tools/processManager');
 const { ToolRegistry } = require('../core/toolRegistry');
 const ResearchAgent = require('../core/researchAgent');
+const SocialPlaza = require('../core/socialPlaza');
 const CodingTeam = require('../core/codingTeam');
 const CodingLoop = require('../core/codingLoop');
 const WorkerPool = require('../core/codingWorkers');
+const CodingCompetition = require('../core/codingCompetition');
 const { SandboxAgents } = require('../core/sandboxAgents');
 const { EvolutionGate } = require('../core/evolutionGate');
 const evolutionParams = require('../core/evolutionParams').instance;
@@ -193,6 +197,13 @@ const cideEngine = new CIDEEngine();
 // 📅 事件簿：从聊天里提取约定/日程，到点前叮嘱、过点后追问；挂在正式回复与自主发言两条链路上
 const appointmentBook = new AppointmentBook();
 const outputModule = new OutputModule(memoryModule, sessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
+// 📱 社交平台（网页端限定的群聊大厅）：让不同角色在一起闲聊。
+// 与 QQ / B 站链路完全无关，也不读写任何长期记忆或会话历史，只落 data/social_plaza/。
+const socialPlaza = new SocialPlaza({
+    api: outputModule.unifiedAPI,
+    sessionManager,
+    onMessage: (payload) => broadcastSocial(payload)
+});
 // 角色自写新版人设：走 updateSession 落库，同名/近名视为演化（旧记忆降权），完全不同名才换代隔离
 const personaEvolution = new PersonaEvolution({ sessionManager, memoryModule, outputModule });
 // 让「查历史」工具能读到当前会话的在场记录与归档原文
@@ -231,6 +242,13 @@ const sandboxAgents = new SandboxAgents({
 });
 // 工人池与 Claude Code 共用同一批工作区：让工人池领单时排除 Claude Code 正在跑的任务
 codingWorkers.sandboxAgents = sandboxAgents;
+// 编程竞赛（竞技场）：多个候选在同一份初始工作区副本上抢同一道题，token 预算相同，跑完按硬指标排名。
+// 评委走 outputModule 的一次性调用通道；评委不可用或调用失败时自动退回纯硬指标排序。
+const codingCompetition = new CodingCompetition({
+    coding: toolRegistry.coding,
+    codingLoop,
+    judge: CodingCompetition.createModelJudge({ outputModule, model: 'deepseek' })
+});
 // 沙箱进化闸：只有白名单模块 + 已钉基线才允许自动进化；参数档过闸自动生效，
 // 工具档过闸只落待审等人拍板。默认关（data/evolution/gate.json 的 enabled）。
 const evolutionGate = new EvolutionGate({
@@ -319,6 +337,8 @@ const codingTeam = new CodingTeam({
     readTools: createReadTools({ root: path.join(__dirname, '../..') })
 });
 toolRegistry.setCodingTeam(codingTeam);
+// 闭环硬门禁：判通过前强制让安全审查看一遍本轮改动，与上面供模型主动调用的 discuss 是两回事
+codingLoop.setCodingTeam(codingTeam);
 // 自动巡检：默认 10 分钟看一次运行日志，有失败才拉相关人格做 log 抓点并留告警
 codingTeam.startPatrol({ sessionId: '' });
 // 讨论/评审的步进进度（深化十）：客户端带 clientToken 上行，前端轮询 status 回读。
@@ -931,6 +951,17 @@ function broadcastOutput(output) {
     });
 }
 
+// 社交平台的独立广播通道：type 与正式对话区分开，
+// 主控制台页面即使同时开着也不会把大厅发言渲染成当前角色的回复
+function broadcastSocial(payload) {
+    const message = JSON.stringify({ type: 'social-message', payload });
+    clients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) {
+            client.send(message);
+        }
+    });
+}
+
 // 角色自主发言回调：由 SystemNarrator 按会话独立调度、判定后调用
 function handleProactiveSpeech({ sessionId, userId, text, shouldContinue, idleMinutes }) {
     if (!text) return;
@@ -974,7 +1005,7 @@ require('./routes/input')(app, {
 });
 
 // 状态 / 记忆概览与记忆维护（已抽到 ./routes/status，依赖经 ctx 注入）
-require('./routes/status')(app, { requireLogin, serverError, emotionModule, galgameModule, memoryModule, systemNarrator });
+require('./routes/status')(app, { requireLogin, serverError, emotionModule, galgameModule, memoryModule, systemNarrator, expressionProjection, deviceLink });
 
 // 摄像头 / 屏幕（已抽到 ./routes/capture，依赖经 ctx 注入）
 require('./routes/capture')(app, { serverError, cameraModule, screenModule });
@@ -986,7 +1017,7 @@ require('./routes/aiConfig')(app, { requireHost, serverError, inputModule, outpu
 require('./routes/research')(app, { requireHost, serverError, toolRegistry, researchAgent });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
-require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, sandboxAgents, authModule, createReadTools });
+require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, authModule, createReadTools });
 
 // 沙箱进化闸（参数外置层 + 进化闸门，管理端专属；已抽到 ./routes/evolution，依赖经 ctx 注入）
 require('./routes/evolution')(app, { requireAdmin, serverError, evolutionGate, evolutionParams });
@@ -998,6 +1029,9 @@ require('./routes/ops')(app, { requireAdmin, requireHost, serverError, galgameMo
 require('./routes/session')(app, {
     requireHost, serverError, authModule, sessionManager, outputModule, canAccessCharacter, personaEvolution
 });
+
+// 社交平台（网页端群聊大厅；QQ / B 站链路不引用）
+require('./routes/social')(app, { requireLogin, serverError, socialPlaza });
 
 // 中转站：OpenAI / Anthropic 兼容入口 + 管理接口（已抽到 ./routes/relay，依赖经 ctx 注入）
 require('./routes/relay')(app, { requireLogin, serverError, relayHub, isHostRequest });

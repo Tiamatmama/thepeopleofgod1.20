@@ -107,7 +107,7 @@ class InputModule {
         systemPrompt
       );
     } else {
-      const result = await this.unifiedAPI.callAPI(messages);
+      const result = await this.unifiedAPI.callAPI(messages, null, { callSite: 'semanticParse' });
       content = result?.choices?.[0]?.message?.content;
     }
     return this.parseJsonResponse(content);

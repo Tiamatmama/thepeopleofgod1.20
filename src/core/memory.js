@@ -237,6 +237,109 @@ class MemoryModule {
     }
   }
 
+  // 角色改名归并：QQ 端的记忆键里带角色名（qq_<号>_<角色名>__role），改一次名，
+  // 同一个人的记忆就裂成两份、旧的再也读不到。这里按「曾用名」把旧档并进新档。
+  // aliases: { '<旧键不含后缀>': '<新键不含后缀>' }，如 { 'qq_123_旧名': 'qq_123_新名' }
+  // 只并档案不删数据：旧档改名成 *.merged-<时间>.bak，loadAllUserMemories 会跳过
+  mergeAliasedMemories(aliases) {
+    const userMemDir = path.join(this.storagePath, 'user_memories');
+    if (!fs.existsSync(userMemDir) || !aliases || typeof aliases !== 'object') return [];
+
+    const report = [];
+    Object.entries(aliases).forEach(([fromBase, toBase]) => {
+      if (!fromBase || !toBase || fromBase === toBase) return;
+      ['role', 'ai'].forEach(scope => {
+        const fromKey = `${fromBase}__${scope}`;
+        const toKey = `${toBase}__${scope}`;
+        const fromFile = path.join(userMemDir, `${fromKey}.json`);
+        const toFile = path.join(userMemDir, `${toKey}.json`);
+        if (!fs.existsSync(fromFile)) return;
+
+        try {
+          // 目标档还不存在：直接改名，等于把旧记忆挪过去
+          if (!fs.existsSync(toFile)) {
+            fs.renameSync(fromFile, toFile);
+            delete this.userMemories[fromKey];
+            this.loadUserMemories(toKey);
+            report.push({ from: fromKey, to: toKey, mode: 'moved' });
+            return;
+          }
+
+          const fromStore = this.readMemoryFile(fromFile);
+          const toStore = this.readMemoryFile(toFile);
+          if (!fromStore || !toStore) return;
+          const merged = this.mergeMemoryFileData(toStore, fromStore);
+          withFileLock(toFile, () => {
+            writeJsonAtomicSync(toFile, storeSchema.stampVersion(merged, storeSchema.CURRENT_VERSIONS.userMemory));
+          });
+          fs.renameSync(fromFile, `${fromFile}.merged-${Date.now()}.bak`);
+          delete this.userMemories[fromKey];
+          this.loadUserMemories(toKey);
+          report.push({ from: fromKey, to: toKey, mode: 'merged', memories: merged.memories.length });
+        } catch (error) {
+          console.warn(`[Memory] 角色改名归并失败（保持原样）: ${maskKey(fromKey)}`, error.message);
+        }
+      });
+    });
+
+    if (report.length > 0) {
+      console.log(`[Memory] 角色改名归并完成：${report.map(r => `${maskKey(r.from)}→${maskKey(r.to)}(${r.mode})`).join('，')}`);
+    }
+    return report;
+  }
+
+  readMemoryFile(filePath) {
+    try {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch (error) {
+      console.warn(`[Memory] 读取记忆档失败，跳过归并: ${path.basename(filePath)}`, error.message);
+      return null;
+    }
+  }
+
+  // 合并两份记忆档：情景条目按 id（无 id 时按内容+时间）去重取并集，
+  // 滚动摘要只留一条（新档优先，旧档补位），其余计数类字段取较大/较新的一方
+  mergeMemoryFileData(toStore, fromStore) {
+    const isSummary = (m) => m && typeof m.data === 'string' && m.data.startsWith(ARCHIVE_SUMMARY_PREFIX);
+    const pickSummary = (list) => (Array.isArray(list) ? list.filter(isSummary) : []).pop() || null;
+    const toSummary = pickSummary(toStore.memories);
+    const fromSummary = pickSummary(fromStore.memories);
+
+    const keyOf = (m) => (m.id !== undefined && m.id !== null ? `id:${m.id}` : `d:${m.data}|${m.timestamp || ''}`);
+    const byKey = new Map();
+    // 先旧后新：同一 id 以新档为准
+    [...(Array.isArray(fromStore.memories) ? fromStore.memories : []),
+      ...(Array.isArray(toStore.memories) ? toStore.memories : [])].forEach(m => {
+      if (!m || typeof m !== 'object' || isSummary(m)) return;
+      byKey.set(keyOf(m), m);
+    });
+    const memories = [...byKey.values()].sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+    const summary = toSummary || fromSummary;
+    if (summary) memories.push(summary);
+
+    const dedupeConcat = (a, b) => {
+      const seen = new Set();
+      return [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(item => {
+        const key = JSON.stringify(item);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    };
+
+    return {
+      memories,
+      relationshipScore: Math.max(Number(toStore.relationshipScore) || 0, Number(fromStore.relationshipScore) || 0),
+      summaryMemory: dedupeConcat(toStore.summaryMemory, fromStore.summaryMemory),
+      tombstones: dedupeConcat(toStore.tombstones, fromStore.tombstones),
+      lastSummaryTime: Math.max(Number(toStore.lastSummaryTime) || 0, Number(fromStore.lastSummaryTime) || 0),
+      eventsSinceLastSummary: Math.max(Number(toStore.eventsSinceLastSummary) || 0, Number(fromStore.eventsSinceLastSummary) || 0),
+      emotionHistory: [...(Array.isArray(fromStore.emotionHistory) ? fromStore.emotionHistory : []),
+        ...(Array.isArray(toStore.emotionHistory) ? toStore.emotionHistory : [])].slice(-2000),
+      address: toStore.address || fromStore.address || this.normalizeAddress(null)
+    };
+  }
+
   createUserMemoryStore(userId) {
     userId = this.normalizeScopeKey(userId);
 

@@ -1016,7 +1016,7 @@ class CIDEEngine {
             { thinking: 'enabled' }
           );
         } else {
-          const result = await this.unifiedAPI.callAPI(messages, null, { thinking: 'enabled' });
+          const result = await this.unifiedAPI.callAPI(messages, null, { thinking: 'enabled', callSite: 'cideThink' });
           content = result?.choices?.[0]?.message?.content || '';
         }
         verdict = parseVerdict(content);

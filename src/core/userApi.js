@@ -2,6 +2,17 @@ const http = require('http');
 const https = require('https');
 const url = require('url');
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+// 公网地址一律要求 https：填成 http 时 apiKey 和整段对话都会以明文经过链路，
+// 中间任何一跳都能读到。本机自建服务（Ollama、vLLM 之类）才放行 http。
+function assertSecureUrl(parsedUrl, targetUrl) {
+    if (parsedUrl.protocol === 'https:') return;
+    const host = String(parsedUrl.hostname || '').replace(/^\[|\]$/g, '');
+    if (parsedUrl.protocol === 'http:' && LOCAL_HOSTS.has(host)) return;
+    throw new Error(`拒绝明文请求：${targetUrl}（公网 API 必须使用 https）`);
+}
+
 class UserApiClient {
     constructor() {
         this.timeout = 30000;
@@ -97,6 +108,7 @@ class UserApiClient {
         if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
             throw new Error('API地址必须以 http:// 或 https:// 开头');
         }
+        assertSecureUrl(parsedUrl, targetUrl);
 
         const isHttps = parsedUrl.protocol === 'https:';
         const client = isHttps ? https : http;
@@ -192,7 +204,10 @@ class UserApiClient {
         const payload = {
             model: config.model || 'gpt-3.5-turbo',
             messages: allMessages,
-            max_tokens: config.maxTokens || 2048,
+            // 单次生成上限：调用方给了就取更小的那个，避免一次回复把 token 预算冲爆
+            max_tokens: (Number(options.maxTokens) > 0)
+                ? Math.min(config.maxTokens || 2048, Number(options.maxTokens))
+                : (config.maxTokens || 2048),
             temperature: config.temperature || 0.7
         };
 
@@ -251,6 +266,12 @@ class UserApiClient {
 
         if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
             return Promise.resolve({ success: false, message: 'API地址必须以 http:// 或 https:// 开头' });
+        }
+
+        try {
+            assertSecureUrl(parsedUrl, targetUrl);
+        } catch (error) {
+            return Promise.resolve({ success: false, message: error.message });
         }
 
         const isHttps = parsedUrl.protocol === 'https:';

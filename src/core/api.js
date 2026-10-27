@@ -1,8 +1,50 @@
 const https = require('https');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const globalConfig = require('./globalConfig');
 const { buildThinkingPayload } = require('./thinkingMap');
 const { summarizeUsage, formatHitRate } = require('./usageStats');
+
+// 📊 缓存埋点：命中率是全局平均值，掺进意愿判断、意图识别这类每轮都不同的小请求后会被稀释，
+// 所以按调用点（call-site）分账记，才能看出到底是谁在拖低。
+// 同时给每次请求算一个 prefixDigest（模型 + system 全文 + 工具名及顺序的指纹）：
+// 它不变说明我们组出了同一段前缀，命中率却掉了，那就是缓存端的事，不是我们改坏了顺序。
+const cacheCallStats = new Map();   // callSite -> { calls, hit, miss }
+const cacheMissingWarned = new Set();  // 已提示过「通道不返回缓存字段」的 callSite
+const CACHE_SUMMARY_EVERY = 20;
+
+function buildPrefixDigest(model, messages, tools) {
+    const systems = (Array.isArray(messages) ? messages : [])
+        .filter(msg => msg && msg.role === 'system')
+        .map(msg => String(msg.content || ''))
+        .join('\u0000');
+    const toolNames = Array.isArray(tools)
+        ? tools.map(tool => (tool && tool.function && tool.function.name) || '')
+        : [];
+    return crypto.createHash('sha1')
+        .update(JSON.stringify({ model, systems, toolNames }))
+        .digest('hex')
+        .slice(0, 8);
+}
+
+// 控制台日志出了终端就看不到了，缓存命中要复盘只能靠落盘。
+// 只记缓存这一行（不含对话内容），超过 1MB 时保留最后 500 行再续写。
+const CACHE_LOG_PATH = path.join(__dirname, '../../data/api_cache.log');
+const CACHE_LOG_MAX_BYTES = 1024 * 1024;
+
+function appendCacheLog(line) {
+    try {
+        if (fs.existsSync(CACHE_LOG_PATH) && fs.statSync(CACHE_LOG_PATH).size > CACHE_LOG_MAX_BYTES) {
+            const kept = fs.readFileSync(CACHE_LOG_PATH, 'utf8').split('\n').slice(-500).join('\n');
+            fs.writeFileSync(CACHE_LOG_PATH, kept);
+        }
+        fs.appendFileSync(CACHE_LOG_PATH, `${new Date().toISOString()} ${line}\n`);
+    } catch (error) {
+        // 落盘失败不影响主链路
+    }
+}
 
 // 让 data/globalConfig.json（网页「全局服务配置」里保存的默认API密钥）对所有调用方生效
 if (!global.API_CONFIG) {
@@ -128,11 +170,16 @@ class UnifiedAPI {
     // 上限来自实测：豆包返回 expected a value <= 12288；DeepSeek 返回 valid range [1, 393216]；
     // Qwen3.8-Max 官方 Max Output 131072（128K，思考模式下同为 131072）
     // 超上限的值服务端会直接 400 拒掉，所以一律夹到该通道上限内
-    resolveMaxTokens(currentAPI) {
+    // override：调用方按剩余预算下发的单次生成上限（编码竞赛的轮内熔断用）。
+    // 它只能把上限压小，不能突破通道硬上限，否则服务端直接 400。
+    resolveMaxTokens(currentAPI, override = null) {
         const caps = { doubao: 12288, deepseek: 393216, qwen: 131072 };
         const cap = caps[currentAPI] || 4096;
-        const wanted = parseInt(process.env.MAX_TOKENS, 10);
-        return Number.isFinite(wanted) && wanted > 0 ? Math.min(wanted, cap) : cap;
+        const wanted = Number.isFinite(Number(override)) && Number(override) > 0
+            ? Number(override)
+            : parseInt(process.env.MAX_TOKENS, 10);
+        const bounded = Number.isFinite(wanted) && wanted > 0 ? Math.min(wanted, cap) : cap;
+        return Math.max(1, Math.floor(bounded));
     }
 
     async callAPI(messages, customConfig = null, options = {}) {
@@ -160,7 +207,7 @@ class UnifiedAPI {
         const payload = {
             model: config.modelId,
             messages: messages,
-            max_tokens: this.resolveMaxTokens(currentAPI),
+            max_tokens: this.resolveMaxTokens(currentAPI, options.maxTokens),
             // 事实性发言（如自主发言走 RAG）可传低温压缩自由发挥，默认仍是 0.7
             temperature: Number.isFinite(options.temperature) ? options.temperature : 0.7,
             stream: useStream
@@ -200,7 +247,32 @@ class UnifiedAPI {
                 // 缓存命中只做观测：字段缺失时打「—」，不按 0 处理
                 const cache = summarizeUsage(result && result.usage);
                 if (cache && (cache.hit !== null || cache.miss !== null)) {
-                    console.log(`[API缓存] ${currentAPI} 命中 ${cache.hit ?? '—'} / 未命中 ${cache.miss ?? '—'}（命中率 ${formatHitRate(cache.hitRate)}）`);
+                    const callSite = options.callSite || 'other';
+                    const digest = buildPrefixDigest(config.modelId, messages, tools);
+                    const cacheLine = `[API缓存] ${callSite} ${currentAPI} digest=${digest} 命中 ${cache.hit ?? '—'} / 未命中 ${cache.miss ?? '—'}（命中率 ${formatHitRate(cache.hitRate)}）`;
+                    console.log(cacheLine);
+                    appendCacheLog(cacheLine);
+                    const stat = cacheCallStats.get(callSite) || { calls: 0, hit: 0, miss: 0 };
+                    stat.calls += 1;
+                    stat.hit += cache.hit || 0;
+                    stat.miss += cache.miss || 0;
+                    cacheCallStats.set(callSite, stat);
+                    if (stat.calls % CACHE_SUMMARY_EVERY === 0) {
+                        const total = stat.hit + stat.miss;
+                        const rate = total > 0 ? formatHitRate(stat.hit / total) : '—';
+                        const summaryLine = `[API缓存汇总] ${callSite} 调用 ${stat.calls} 次，累计命中 ${stat.hit} / 未命中 ${stat.miss}（命中率 ${rate}）`;
+                        console.log(summaryLine);
+                        appendCacheLog(summaryLine);
+                    }
+                } else {
+                    // 通道不返回缓存字段时一行都不打，会误以为埋点没生效。
+                    // 每个调用点只提示一次，并带上 usage 的实际字段，便于判断是哪个通道缺字段。
+                    const callSite = options.callSite || 'other';
+                    if (!cacheMissingWarned.has(callSite)) {
+                        cacheMissingWarned.add(callSite);
+                        const fields = result && result.usage ? Object.keys(result.usage).join(',') : '无 usage';
+                        appendCacheLog(`[API缓存缺失] ${callSite} ${currentAPI} 响应未带缓存字段（usage: ${fields}）`);
+                    }
                 }
                 return result;
             } catch (error) {

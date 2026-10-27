@@ -368,7 +368,7 @@ class EmotionLedger {
       }
     ];
     try {
-      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.1 });
+      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.1, callSite: 'emotionNeed' });
       const need = String(result?.choices?.[0]?.message?.content || '')
         .replace(/[\s"'“”]/g, '')
         .slice(0, 40);
@@ -396,7 +396,7 @@ class EmotionLedger {
       }
     ];
     try {
-      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.4 });
+      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.4, callSite: 'emotionTrait' });
       const trait = String(result?.choices?.[0]?.message?.content || '')
         .replace(/[\s"'“”]/g, '')
         .slice(0, 60);
@@ -494,7 +494,7 @@ class EmotionLedger {
     ];
 
     try {
-      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.1 });
+      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.1, callSite: 'emotionNecessity' });
       const parsed = extractJsonObject(result?.choices?.[0]?.message?.content);
       const covered = parsed ? parsed.covered : null;
       if (covered === 1 || covered === 0.5 || covered === 0) {
@@ -738,7 +738,7 @@ class EmotionLedger {
     ];
 
     try {
-      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.2 });
+      const result = await this.inputModule.unifiedAPI.callAPI(messages, null, { temperature: 0.2, callSite: 'emotionToolDraft' });
       const parsed = extractJsonObject(result?.choices?.[0]?.message?.content);
       if (!parsed || typeof parsed !== 'object') return null;
       return {

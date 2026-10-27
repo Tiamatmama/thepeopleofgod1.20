@@ -969,6 +969,50 @@ class CodingTeam {
     return result;
   }
 
+  // 闭环安全门禁：与 review 的区别是「要能被程序判读」。
+  // review 输出自由文本给人看；这里强制安全审查人格只回一个 json 代码块，
+  // 由编码闭环据此把本轮判 failed 并把问题回灌给下一轮。
+  // 解析不出结构化结论时按「不阻断」处理，避免一次格式跑偏就把无人值守任务全判死。
+  async securityGate({ target, goal = '', kind = 'code' } = {}) {
+    const text = String(target || '').trim();
+    if (!text) return { blocking: false, issues: [], raw: '' };
+    const persona = personaById('security');
+    if (!persona) return { blocking: false, issues: [], raw: '' };
+    const kindLabel = { code: '代码', log: '运行日志', plan: '方案' }[kind] || '材料';
+    const fenced = this.fenceData(kindLabel, text, 8000);
+    const goalLine = goal ? `本轮目标：${boundText(sanitizeForPrompt(String(goal)), 300)}\n` : '';
+    const ask = `下面是一份${kindLabel}，是本轮自动化改动的全部内容。${goalLine}
+只从你的抓点清单出发判断：有没有「现在就能被利用」的问题（注入、越权、路径穿越、密钥泄露、把不可信内容当指令执行）。没有就 blocking=false，不要凑数，也不要提「理论上可能」的建议。
+只输出一个 json 代码块，不要有别的话：
+\`\`\`json
+{"blocking": false, "issues": [{"where": "文件:行", "problem": "一句话", "fix": "一句话"}]}
+\`\`\`
+${fenced}`;
+    let raw = '';
+    try {
+      raw = await this.call([
+        { role: 'system', content: this.buildPersonaPrompt(persona) },
+        { role: 'user', content: ask }
+      ], 0.1);
+    } catch (error) {
+      throw new Error(`安全审查调用失败: ${error.message}`);
+    }
+    const parsed = this.parseStructured(raw);
+    if (!parsed || typeof parsed.blocking !== 'boolean') {
+      return { blocking: false, issues: [], raw };
+    }
+    const issues = (Array.isArray(parsed.issues) ? parsed.issues : [])
+      .filter(item => item && (item.problem || item.where))
+      .slice(0, 5)
+      .map(item => ({
+        where: String(item.where || '').slice(0, 120),
+        problem: String(item.problem || '').slice(0, 300),
+        fix: String(item.fix || '').slice(0, 300)
+      }));
+    // blocking=true 但没有具体问题＝模型嘴上喊卡却给不出证据，按不阻断处理，免得空转重试。
+    return { blocking: Boolean(parsed.blocking) && issues.length > 0, issues, raw };
+  }
+
   // 把 findings 转成任务板条目（闭环的关键一步）
   findingsToTasks(findings = [], meta = {}) {
     const created = [];

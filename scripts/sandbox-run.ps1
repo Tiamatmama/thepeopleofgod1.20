@@ -1,4 +1,4 @@
-﻿# 沙箱监督进程：把一条命令放进 Job Object 里跑，按「是否有活动」判超时，超时连整棵进程树一起杀。
+﻿﻿﻿﻿﻿﻿# 沙箱监督进程：把一条命令放进 Job Object 里跑，按「是否有活动」判超时，超时连整棵进程树一起杀。
 # 由 src/core/sandboxExec.js 调用，不要手工执行。
 param(
   [Parameter(Mandatory = $true)][string]$BatPath,
@@ -282,7 +282,17 @@ try {
     $value = [Environment]::GetEnvironmentVariable($name)
     if ($value) { $psi.EnvironmentVariables[$name] = $value }
   }
-  $psi.EnvironmentVariables['PATH'] = [string]$env:PATH
+  # PATH 不能只信父进程：服务若是安装 node 之前启动的，继承来的 PATH 里没有
+  # C:\Program Files\nodejs，低权限账户就会 exit 9009。这里补上注册表里的
+  # 机器级 + 用户级 PATH，去重后保留原顺序。
+  $pathParts = @()
+  foreach ($candidate in @([string]$env:PATH, [Environment]::GetEnvironmentVariable('PATH', 'Machine'), [Environment]::GetEnvironmentVariable('PATH', 'User'))) {
+    foreach ($part in ([string]$candidate -split ';')) {
+      $trimmed = $part.Trim()
+      if ($trimmed -and ($pathParts -notcontains $trimmed)) { $pathParts += $trimmed }
+    }
+  }
+  $psi.EnvironmentVariables['PATH'] = ($pathParts -join ';')
   $psi.EnvironmentVariables['TEMP'] = $tmpWork
   $psi.EnvironmentVariables['TMP'] = $tmpWork
 

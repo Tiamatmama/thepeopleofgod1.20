@@ -65,7 +65,7 @@ const QQ_BRIDGE_STATE_PATH = path.join(__dirname, '../../../data/qq_bridge_state
 const QQ_BRIDGE_DEFAULT_ROLE = (process.env.QQ_BRIDGE_ROLE_NAME || '香夜梨').trim();
 
 function loadQQBridgeState() {
-    const fallback = { enabled: true, roleName: QQ_BRIDGE_DEFAULT_ROLE, roleOverrides: {} };
+    const fallback = { enabled: true, roleName: QQ_BRIDGE_DEFAULT_ROLE, lastRoleName: '', roleOverrides: {} };
     try {
         if (!fs.existsSync(QQ_BRIDGE_STATE_PATH)) {
             return fallback;
@@ -75,6 +75,8 @@ function loadQQBridgeState() {
             // 总开关：false 时 QQ 桥接既不回消息也不发心跳
             enabled: saved.enabled !== false,
             roleName: (saved.roleName ? String(saved.roleName).trim() : '') || QQ_BRIDGE_DEFAULT_ROLE,
+            // 上次落盘的roleName：和当前值不一致 = 角色被改过名（不是走「切换角色」指令）
+            lastRoleName: saved.lastRoleName ? String(saved.lastRoleName).trim() : '',
             roleOverrides: (saved.roleOverrides && typeof saved.roleOverrides === 'object') ? saved.roleOverrides : {}
         };
     } catch (error) {
@@ -85,6 +87,9 @@ function loadQQBridgeState() {
 
 function saveQQBridgeState() {
     try {
+        // 每次落盘都把当前角色记成「上次的角色」：之后若有人直接改 state 文件里的 roleName，
+        // 启动时就能凭这个差值认出「改名」，把旧角色的记忆接过来
+        qqBridgeState.lastRoleName = qqBridgeState.roleName;
         fs.writeFileSync(QQ_BRIDGE_STATE_PATH, JSON.stringify(qqBridgeState, null, 2), 'utf8');
     } catch (error) {
         console.error('[QQ桥接] 保存角色状态失败:', error.message);
@@ -93,6 +98,10 @@ function saveQQBridgeState() {
 
 const qqBridgeState = loadQQBridgeState();
 
+// 角色被改名（不是走「切换角色」指令）时，记忆键会跟着换名字，旧记忆就再也读不到。
+// 启动时凭 roleName / lastRoleName 的差值认出改名，把旧名字的档并进新名字（曾用名归并）
+migrateRenamedRoleMemories();
+
 const qqSessionManager = new SessionManager({
     storagePath: path.join(__dirname, '../../../data/qq_sessions'),
     archivePath: path.join(__dirname, '../../../data/qq_archives'),
@@ -100,6 +109,17 @@ const qqSessionManager = new SessionManager({
 });
 // QQ 回复走自己的输出模块：绑定 QQ 独立存档，写不进网页端的角色会话
 const qqOutputModule = new OutputModule(memoryModule, qqSessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
+// 网页端把滑出短期窗口的旧对话蒸馏成「滚动摘要」写回长期记忆，QQ 这边原来只归档、不蒸馏：
+// 聊得越多，旧记忆全堆在归档文件里，1000 条上限一满就按遗忘曲线淘汰，关系没有沉淀。
+// 这里接同一条串行链（归档摘要 → 语义巩固 → 巩固期去重 → 自我模型），与网页端完全同源。
+qqSessionManager.setArchiveHandler((payload) => qqOutputModule.summarizeArchivedConversation(payload)
+    .then(() => qqOutputModule.consolidateUserMemories({ userId: payload && payload.userId }))
+    .then(() => qqOutputModule.dedupUserMemories({ userId: payload && payload.userId }))
+    .then(() => qqOutputModule.refreshSelfModel({ userId: payload && payload.userId, sessionId: payload && payload.sessionId })));
+// QQ 聊天照旧不下发 61 个框架工具（每次上万 token），但记忆这条要与网页端对齐：
+// 只放行 pin_memory / unpin_memory——「这条别忘」在 QQ 里一样会发生，钉住是长期记忆唯一的人工保险
+const QQ_ALLOWED_TOOLS = new Set(['pin_memory', 'unpin_memory']);
+const qqToolFilter = (def) => QQ_ALLOWED_TOOLS.has(String((def && def.function && def.function.name) || ''));
 
 // QQ 侧自主发言：判定逻辑与网页端同一套 SystemNarrator（CIDE 驱动力闸门、
 // 每小时频率分档、静默期、主题饱和、饭点/深夜禁食），只是把会话库换成 QQ 的、
@@ -114,8 +134,9 @@ const qqNarrator = new SystemNarrator(memoryModule, {
     toolRegistry,
     outputModule: qqOutputModule,
     emotionModule,
-    // QQ 这条链路不下发框架工具：私聊/群里开口用不到那 61 个 schema，每次白烧上万 token
-    toolFilter: () => false,
+    // QQ 这条链路不下发框架工具：私聊/群里开口用不到那 61 个 schema，每次白烧上万 token；
+    // 只留记忆钉选（pin/unpin），让「这条别忘」在 QQ 里也能落地
+    toolFilter: qqToolFilter,
     // 自主发言的出口固定是管理员私聊，先告诉她这是哪
     scenePrompt: '\n【当前场景】你在 QQ 私聊里主动开口，对面是你的管理员，一对一，群里的人看不到这段。',
     getContext: (sessionId, userId) => {
@@ -164,9 +185,49 @@ function bridgeCharacterConfig() {
 }
 
 // 角色段要塞进 sessionId（会直接当文件名），先把 Windows 非法字符换掉
-function qqRoleKey() {
-    const raw = String(qqBridgeState.roleName || QQ_BRIDGE_DEFAULT_ROLE || 'default').trim();
+function roleKeyOf(roleName) {
+    const raw = String(roleName || QQ_BRIDGE_DEFAULT_ROLE || 'default').trim();
     return raw.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'default';
+}
+
+function qqRoleKey() {
+    return roleKeyOf(qqBridgeState.roleName);
+}
+
+// 启动时认「角色改名」：state 里上次落盘的 roleName ≠ 当前 roleName，
+// 说明不是走「切换角色」指令（那条会把两者同步），而是直接改了名字。
+// 这时把每个 QQ 号下旧角色名的记忆档并进新角色名，别让关系断在改名上。
+function migrateRenamedRoleMemories() {
+    const previousName = String(qqBridgeState.lastRoleName || '').trim();
+    const currentName = String(qqBridgeState.roleName || '').trim();
+    // 先把「上次的角色」对齐到当前值并落盘，避免下次启动重复归并
+    saveQQBridgeState();
+    if (!previousName || !currentName || previousName === currentName) return;
+
+    const fromKey = roleKeyOf(previousName);
+    const toKey = roleKeyOf(currentName);
+    if (fromKey === toKey) return;
+
+    const memDir = path.join(__dirname, '../../../data/user_memories');
+    if (!fs.existsSync(memDir) || !memoryModule || typeof memoryModule.mergeAliasedMemories !== 'function') return;
+
+    const aliases = {};
+    fs.readdirSync(memDir)
+        .filter(file => file.endsWith('.json') && !file.includes('.bak'))
+        .forEach(file => {
+            const name = file.slice(0, -'.json'.length);
+            const matched = name.match(/^qq_(\d+)_(.+)__(role|ai)$/);
+            if (matched && matched[2] === fromKey) {
+                aliases[`qq_${matched[1]}_${fromKey}`] = `qq_${matched[1]}_${toKey}`;
+            }
+        });
+
+    if (Object.keys(aliases).length === 0) {
+        console.log(`[QQ桥接] 角色名由「${previousName}」改为「${currentName}」，但没有找到旧记忆档，跳过归并`);
+        return;
+    }
+    console.log(`[QQ桥接] 角色名由「${previousName}」改为「${currentName}」，开始归并旧记忆`);
+    memoryModule.mergeAliasedMemories(aliases);
 }
 
 // 每个 QQ 号 × 每个角色一份会话与记忆：切人格时互不污染
@@ -279,7 +340,7 @@ async function distillGroupMember(groupId, senderId, targetIds, replyId) {
     ];
     let raw = '';
     try {
-        const result = await personaDistillAPI.callAPI(messages, null, { temperature: 0.4 });
+        const result = await personaDistillAPI.callAPI(messages, null, { temperature: 0.4, callSite: 'personaDistill' });
         raw = (result && result.choices && result.choices[0] && result.choices[0].message)
             ? String(result.choices[0].message.content || '')
             : '';
@@ -334,7 +395,7 @@ async function inferAdminCommand(text) {
 
     let raw = '';
     try {
-        const result = await qqIntentAPI.callAPI(messages, null, { temperature: 0.1 });
+        const result = await qqIntentAPI.callAPI(messages, null, { temperature: 0.1, callSite: 'qqIntent' });
         raw = (result && result.choices && result.choices[0] && result.choices[0].message)
             ? String(result.choices[0].message.content || '')
             : '';
@@ -804,7 +865,7 @@ async function shouldJoinGroupChat(groupId, text, senderName) {
 
     let raw = '';
     try {
-        const result = await qqWillingAPI.callAPI(messages, null, { temperature: 0.8 });
+        const result = await qqWillingAPI.callAPI(messages, null, { temperature: 0.8, callSite: 'qqWilling' });
         raw = (result && result.choices && result.choices[0] && result.choices[0].message)
             ? String(result.choices[0].message.content || '')
             : '';
@@ -919,8 +980,8 @@ async function generateGroupReply(senderId, inputText, scene = {}) {
             null,
             'role',
             sceneHint,
-            // QQ 聊天用不上框架工具：61 个工具 schema 每次要吃掉上万 token，只留好感度这条旁路
-            { toolFilter: () => false }
+            // 61 个工具 schema 每次要吃掉上万 token，只留好感度旁路与记忆钉选
+            { toolFilter: qqToolFilter }
         );
     } finally {
         qqNarrator.setGenerating(sessionId, false);
@@ -1247,8 +1308,8 @@ async function replyToPrivateMessage(event) {
             null,
             'role',
             sceneHint,
-            // QQ 聊天用不上框架工具：61 个工具 schema 每次要吃掉上万 token，只留好感度这条旁路
-            { toolFilter: () => false }
+            // 61 个工具 schema 每次要吃掉上万 token，只留好感度旁路与记忆钉选
+            { toolFilter: qqToolFilter }
         );
     } finally {
         qqNarrator.setGenerating(sessionId, false);

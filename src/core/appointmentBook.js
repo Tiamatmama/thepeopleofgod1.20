@@ -106,7 +106,7 @@ class AppointmentBook {
 4. care 表示这件事是否值得角色记着并在合适时候关心一句（默认 true，纯闲聊性提及才 false）`;
 
         try {
-            const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+            const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }], null, { callSite: 'appointmentExtract' });
             const raw = result?.choices?.[0]?.message?.content || '';
             const match = raw.match(/\{[\s\S]*\}/);
             if (!match) return null;
@@ -211,7 +211,7 @@ ${list}
 3. index 必须是上面清单里的序号`;
 
         try {
-            const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+            const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }], null, { callSite: 'appointmentMatch' });
             const raw = result?.choices?.[0]?.message?.content || '';
             const match = raw.match(/\{[\s\S]*\}/);
             if (!match) return false;

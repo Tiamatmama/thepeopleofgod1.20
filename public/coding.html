@@ -267,6 +267,18 @@
   .board-badge.src { cursor: pointer; background: transparent; border-style: dashed; }
   .board-badge.src:hover { border-style: solid; border-color: var(--cyan); color: var(--cyan); }
   .board-actions { flex: 0 0 auto; display: flex; gap: 6px; }
+  /* 竞技场：开赛表单 + 候选排名 */
+  .arena-form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+  .arena-form .arena-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .arena-form .arena-line .hint { color: var(--dim); font-size: 11px; }
+  .arena-form input[type="number"] { width: 84px; }
+  .arena-form select { max-width: 180px; }
+  .arena-cand { border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; margin-bottom: 6px; background: var(--panel-2); }
+  .arena-cand-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .arena-rank { font-family: Consolas, monospace; font-size: 12.5px; }
+  .arena-rank.win { color: var(--green); font-weight: 600; }
+  .arena-cand pre { max-height: 200px; overflow: auto; font-size: 11px; line-height: 1.5; margin: 6px 0 0; color: var(--dim); white-space: pre-wrap; word-break: break-word; }
+  .arena-detail { margin: 0 0 10px; }
   .board-actions button { padding: 5px 10px; font-size: 12px; }
   .board-diverge { display: flex; gap: 8px; margin-bottom: 10px; }
   .board-diverge input { flex: 1; min-width: 0; }
@@ -499,6 +511,7 @@
         <button class="board-tab" data-tab="review" onclick="switchBoardTab('review')">🔎 评审</button>
         <button class="board-tab" data-tab="discuss" onclick="switchBoardTab('discuss')">🗣 讨论</button>
         <button class="board-tab" data-tab="runs" onclick="switchBoardTab('runs')">📈 运行</button>
+        <button class="board-tab" data-tab="arena" onclick="switchBoardTab('arena')">⚔ 竞技场</button>
       </div>
       <div class="spacer"></div>
       <button onclick="refreshBoard()">刷新</button>
@@ -534,6 +547,7 @@
       <div id="discuss-result"><div class="empty">还没开会。</div></div>
     </div>
     <div class="board-pane" id="board-runs" style="display:none;"><div class="empty">加载中…</div></div>
+    <div class="board-pane" id="board-arena" style="display:none;"><div class="empty">加载中…</div></div>
   </div>
 </div>
 
@@ -1415,10 +1429,11 @@ function openBoard(tab) {
 function closeBoard() {
   document.getElementById('board-modal').classList.remove('open');
   stopBoardPoll();
+  stopArenaPoll();
 }
 
 function switchBoardTab(tab) {
-  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'discuss' || tab === 'runs') ? tab : 'tasks';
+  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'discuss' || tab === 'runs' || tab === 'arena') ? tab : 'tasks';
   document.querySelectorAll('#board-modal .board-tab').forEach(b => {
     b.classList.toggle('on', b.getAttribute('data-tab') === BOARD_TAB);
   });
@@ -1432,10 +1447,14 @@ function switchBoardTab(tab) {
   if (discussPane) discussPane.style.display = BOARD_TAB === 'discuss' ? '' : 'none';
   const runsPane = document.getElementById('board-runs');
   if (runsPane) runsPane.style.display = BOARD_TAB === 'runs' ? '' : 'none';
+  const arenaPane = document.getElementById('board-arena');
+  if (arenaPane) arenaPane.style.display = BOARD_TAB === 'arena' ? '' : 'none';
   // 项目记忆是低频只读，只在切到该项目 Tab 时拉一次，不进 refreshBoard、不轮询。
   if (BOARD_TAB === 'project') renderProjectPane();
   // 运行记录同理：切到才拉，评审面板切到时不自动发起（等用户粘代码）。
   if (BOARD_TAB === 'runs') renderRunsPane();
+  // 竞技场：切到才拉；只在有比赛在跑时自轮询。
+  if (BOARD_TAB === 'arena') renderArenaPane(); else stopArenaPoll();
 }
 
 // 有闭环在跑才轮询（2.5s）；抽屉关了或全空闲就停，避免空转。
@@ -2458,6 +2477,297 @@ async function stopAgentRun(runId) {
     renderRunsPane();
   } catch (e) {
     toast(e.message, true);
+  }
+}
+
+// ===== 竞技场：多个工人拿同一目标、同样 token 预算各写一版，按硬指标排名 =====
+let ARENA_TIMER = null;
+let ARENA_DETAIL = {};   // 已展开排名的竞赛 id
+let ARENA_FULL = {};     // 完整快照（带 diff 预览），按 id 缓存
+let ARENA_LIST = [];     // 最近一次拉到的竞赛列表
+
+const ARENA_STATUS_LABEL = {
+  running: '在跑', judging: '评审中', finished: '已结束', stopped: '已叫停', failed: '失败'
+};
+
+function stopArenaPoll() {
+  if (ARENA_TIMER) { clearInterval(ARENA_TIMER); ARENA_TIMER = null; }
+}
+
+function startArenaPoll() {
+  if (ARENA_TIMER) return;
+  ARENA_TIMER = setInterval(async () => {
+    if (!isBoardOpen() || BOARD_TAB !== 'arena') { stopArenaPoll(); return; }
+    const openBusy = Object.keys(ARENA_DETAIL).filter(id => {
+      const item = ARENA_LIST.find(c => c.id === id);
+      return item && (item.status === 'running' || item.status === 'judging');
+    });
+    for (const id of openBusy) await loadArenaDetail(id, true);
+    renderArenaPane({ silent: true });
+  }, 3000);
+}
+
+function arenaTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 0 : 1) + 'k';
+  return String(v);
+}
+
+function arenaSelect(id, options, value) {
+  const sel = boardEl('select');
+  sel.id = id;
+  options.forEach(pair => {
+    const opt = boardEl('option', pair[1]);
+    opt.value = pair[0];
+    if (String(pair[0]) === String(value)) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  return sel;
+}
+
+function arenaNumber(id, value, min) {
+  const input = boardEl('input');
+  input.type = 'number';
+  input.id = id;
+  input.value = String(value);
+  if (min != null) input.min = String(min);
+  return input;
+}
+
+function buildArenaForm() {
+  const form = boardEl('div', 'arena-form');
+  form.id = 'arena-form';
+
+  const goalLine = boardEl('div', 'board-diverge');
+  const input = boardEl('input');
+  input.type = 'text';
+  input.id = 'arena-goal';
+  input.placeholder = '比赛目标：要他们各自实现什么？（同一个目标、同一份起点，只比怎么写）';
+  const btn = boardEl('button', '⚔ 开赛', 'primary');
+  btn.type = 'button';
+  btn.onclick = () => startArena(btn);
+  goalLine.appendChild(input);
+  goalLine.appendChild(btn);
+  form.appendChild(goalLine);
+
+  const line = boardEl('div', 'arena-line');
+  line.appendChild(boardEl('span', '人数', 'hint'));
+  line.appendChild(arenaSelect('arena-n', [['2', '2 人'], ['3', '3 人'], ['4', '4 人'], ['5', '5 人']], '3'));
+  line.appendChild(boardEl('span', '模型', 'hint'));
+  line.appendChild(arenaSelect('arena-model', [['deepseek', 'deepseek'], ['qwen', 'qwen'], ['custom', '自定义']], 'deepseek'));
+  line.appendChild(boardEl('span', '每人 token', 'hint'));
+  line.appendChild(arenaNumber('arena-budget', 120000, 2000));
+  line.appendChild(boardEl('span', '最多轮次', 'hint'));
+  line.appendChild(arenaNumber('arena-iters', 8, 1));
+  form.appendChild(line);
+
+  const baseLine = boardEl('div', 'arena-line');
+  baseLine.appendChild(boardEl('span', '起点工作区', 'hint'));
+  const bases = [['', '空白仓（从零开始）']].concat(
+    (TASKS || []).map(t => [t.taskId, t.taskId + (t.title ? '（' + t.title + '）' : '')])
+  );
+  baseLine.appendChild(arenaSelect('arena-base', bases, ''));
+  baseLine.appendChild(boardEl('span', '每个候选从这份工作区的完整副本起跑；跑完按「过判据 → 评委分 → 贴合主题 → 省 token」排名。', 'hint'));
+  form.appendChild(baseLine);
+
+  return form;
+}
+
+async function renderArenaPane(options) {
+  const pane = document.getElementById('board-arena');
+  if (!pane) return;
+  let res;
+  try {
+    res = await api('/api/coding/compete/list');
+  } catch (e) {
+    if (!(options && options.silent)) {
+      pane.textContent = '';
+      pane.appendChild(boardEl('div', '加载竞赛失败：' + e.message, 'empty'));
+    }
+    return;
+  }
+  ARENA_LIST = (res && res.competitions) || [];
+
+  // 表单只建一次：轮询重绘不能把用户正在输入的目标冲掉
+  let box = document.getElementById('arena-list-box');
+  if (!box) {
+    pane.textContent = '';
+    pane.appendChild(buildArenaForm());
+    box = boardEl('div');
+    box.id = 'arena-list-box';
+    pane.appendChild(box);
+  }
+  box.textContent = '';
+  box.appendChild(boardEl('div', '最近竞赛（' + ARENA_LIST.length + ' 场）', 'board-sec'));
+  if (!ARENA_LIST.length) {
+    box.appendChild(boardEl('div', '还没办过比赛。填好目标、选几个人，让他们各自写一版。', 'empty'));
+  } else {
+    ARENA_LIST.forEach(item => box.appendChild(buildArenaRow(item)));
+  }
+
+  const busy = ARENA_LIST.some(c => c.status === 'running' || c.status === 'judging');
+  if (busy) startArenaPoll(); else stopArenaPoll();
+}
+
+function arenaNameOf(comp, taskId) {
+  const hit = (comp.candidates || []).find(c => c.taskId === taskId);
+  return hit ? (hit.name || hit.taskId) : taskId;
+}
+
+function buildArenaRow(item) {
+  const wrap = boardEl('div');
+  const row = boardEl('div', null, 'board-row');
+  const main = boardEl('div', null, 'board-main');
+  main.appendChild(boardEl('div', (item.winner ? '🏆 ' : '') + (item.goal || '（无目标）'), 'board-title'));
+
+  const meta = boardEl('div', null, 'board-meta');
+  const st = item.status || '';
+  meta.appendChild(boardEl('span', ARENA_STATUS_LABEL[st] || st,
+    'board-badge ' + (st === 'finished' ? 'ok' : (st === 'failed' ? 'bad' : ''))));
+  meta.appendChild(boardEl('span',
+    (item.candidates || []).length + ' 人 · 每人 ' + arenaTokens(item.tokenBudget) + ' tokens', 'board-badge'));
+  if (item.winner) meta.appendChild(boardEl('span', '冠军 ' + arenaNameOf(item, item.winner), 'board-badge ok'));
+  meta.appendChild(boardEl('span', item.createdAt || '', 'board-badge'));
+  main.appendChild(meta);
+
+  if (item.note) main.appendChild(boardEl('div', item.note, 'board-desc'));
+  if (item.error) main.appendChild(boardEl('div', item.error, 'board-desc'));
+  row.appendChild(main);
+
+  const actions = boardEl('div', 'board-actions');
+  const detailBtn = boardEl('button', ARENA_DETAIL[item.id] ? '收起' : '看排名');
+  detailBtn.type = 'button';
+  detailBtn.onclick = () => toggleArenaDetail(item.id);
+  actions.appendChild(detailBtn);
+  if (st === 'running' || st === 'judging') {
+    const stopBtn = boardEl('button', '停止');
+    stopBtn.type = 'button';
+    stopBtn.onclick = () => stopArena(item.id, stopBtn);
+    actions.appendChild(stopBtn);
+  }
+  row.appendChild(actions);
+  wrap.appendChild(row);
+
+  if (ARENA_DETAIL[item.id]) wrap.appendChild(buildArenaDetail(ARENA_FULL[item.id] || item));
+  return wrap;
+}
+
+function buildArenaDetail(comp) {
+  const box = boardEl('div', 'arena-detail');
+  const cands = Array.isArray(comp.candidates) ? comp.candidates.slice() : [];
+  const ranking = Array.isArray(comp.ranking) ? comp.ranking : [];
+  const ordered = [];
+  // 按后端排名顺序摆；没进排名的（如被叫停的）补在后面
+  ranking.forEach(id => {
+    const i = cands.findIndex(c => c.taskId === id);
+    if (i >= 0) ordered.push(cands.splice(i, 1)[0]);
+  });
+  const list = ordered.concat(cands);
+
+  list.forEach((cand, i) => {
+    const card = boardEl('div', 'arena-cand');
+    const head = boardEl('div', 'arena-cand-head');
+    const isWinner = !!comp.winner && comp.winner === cand.taskId;
+    head.appendChild(boardEl('span', (i + 1) + '. ' + (cand.name || cand.taskId),
+      'arena-rank' + (isWinner ? ' win' : '')));
+    if (isWinner) head.appendChild(boardEl('span', '🏆 冠军', 'board-badge ok'));
+    const st = cand.status || '';
+    head.appendChild(boardEl('span', ARENA_STATUS_LABEL[st] || st || '未知', 'board-badge'));
+    if (cand.passed) head.appendChild(boardEl('span', '过判据', 'board-badge ok'));
+    else if (st && st !== 'queued' && st !== 'running') head.appendChild(boardEl('span', '未过判据', 'board-badge bad'));
+    if (cand.offTopic) head.appendChild(boardEl('span', '跑题淘汰', 'board-badge bad'));
+    if (cand.quality != null) head.appendChild(boardEl('span', '评委 ' + Number(cand.quality).toFixed(1), 'board-badge'));
+    if (cand.onTopic != null) head.appendChild(boardEl('span', '贴合 ' + Math.round(Number(cand.onTopic) * 100) + '%', 'board-badge'));
+    head.appendChild(boardEl('span', cand.model || '默认模型', 'board-badge'));
+    card.appendChild(head);
+
+    const bits = [];
+    if (cand.iterations) bits.push(cand.iterations + ' 轮');
+    bits.push(arenaTokens(cand.tokens) + ' tokens');
+    if (cand.filesChanged) bits.push(cand.filesChanged + ' 文件 +' + (cand.insertions || 0) + '/-' + (cand.deletions || 0));
+    card.appendChild(boardEl('div', bits.join(' · '), 'board-desc'));
+    if (cand.reason) card.appendChild(boardEl('div', '评委：' + cand.reason, 'board-desc'));
+    if (cand.summary) card.appendChild(boardEl('div', '自述：' + cand.summary, 'board-desc'));
+    if (cand.error) {
+      const err = boardEl('div', cand.error, 'board-desc');
+      err.style.color = 'var(--red)';
+      card.appendChild(err);
+    }
+    if (cand.diffPreview) {
+      const det = boardEl('details');
+      det.appendChild(boardEl('summary', '看 diff'));
+      det.appendChild(boardEl('pre', cand.diffPreview));
+      card.appendChild(det);
+    }
+    box.appendChild(card);
+  });
+
+  if (!list.length) box.appendChild(boardEl('div', '这场还没有候选数据。', 'empty'));
+  return box;
+}
+
+async function loadArenaDetail(id, quiet) {
+  try {
+    const res = await api('/api/coding/compete/status?id=' + encodeURIComponent(id));
+    if (res && res.success === false) throw new Error(res.error || '读取失败');
+    if (res && res.competition) ARENA_FULL[id] = res.competition;
+  } catch (e) {
+    if (!quiet) toast('读排名失败：' + e.message, true);
+  }
+}
+
+async function toggleArenaDetail(id) {
+  if (ARENA_DETAIL[id]) {
+    delete ARENA_DETAIL[id];
+    delete ARENA_FULL[id];
+    renderArenaPane();
+    return;
+  }
+  ARENA_DETAIL[id] = true;
+  await loadArenaDetail(id);
+  renderArenaPane();
+}
+
+async function startArena(btn) {
+  const goalEl = document.getElementById('arena-goal');
+  const goal = String((goalEl && goalEl.value) || '').trim();
+  if (!goal) { toast('先说清比赛目标', true); if (goalEl) goalEl.focus(); return; }
+  const count = parseInt((document.getElementById('arena-n') || {}).value, 10) || 3;
+  const model = (document.getElementById('arena-model') || {}).value || 'deepseek';
+  const tokenBudget = parseInt((document.getElementById('arena-budget') || {}).value, 10) || 0;
+  const maxIterations = parseInt((document.getElementById('arena-iters') || {}).value, 10) || 0;
+  const baseTaskId = (document.getElementById('arena-base') || {}).value || '';
+  if (btn) { btn.disabled = true; btn.textContent = '发令中…'; }
+  try {
+    const out = await post('/api/coding/compete/start', {
+      goal, candidates: count, model, tokenBudget, maxIterations, baseTaskId
+    });
+    if (out && out.success === false) throw new Error(out.error || out.message || '开赛失败');
+    const comp = (out && out.competition) || {};
+    toast('已开赛：' + count + ' 个候选，每人 ' + arenaTokens(comp.tokenBudget || tokenBudget) + ' tokens');
+    if (goalEl) goalEl.value = '';
+    ARENA_DETAIL[comp.id] = true;
+    await loadArenaDetail(comp.id);
+    renderArenaPane();
+    startArenaPoll();
+  } catch (e) {
+    toast('开赛失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '⚔ 开赛'; }
+  }
+}
+
+async function stopArena(id, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '停止中…'; }
+  try {
+    const out = await post('/api/coding/compete/stop', { id });
+    if (out && out.success === false) throw new Error(out.error || '停止失败');
+    toast('已叫停这场竞赛');
+    await loadArenaDetail(id);
+    renderArenaPane();
+  } catch (e) {
+    toast('停止失败：' + e.message, true);
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '停止'; }
   }
 }
 
