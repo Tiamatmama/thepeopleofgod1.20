@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { stripInvisibleChars } = require('./textGuard');
 
 // 研究平台里的「她」😀
 // 一头连着真实大模型（复用 output.callWithTools 的工具循环，research_* 工具照常免授权），
@@ -211,7 +212,8 @@ class ResearchAgent {
 
   // 用户在页面上发消息
   async chat(text) {
-    const content = String(text || '').trim();
+    // 同一条输入会进历史落盘，所以先剥隐形字符再存，别指望下一轮再洗
+    const content = stripInvisibleChars(String(text || '')).trim();
     if (!content) throw new Error('消息不能为空');
     if (this.busy) throw new Error('她正在自主干活，等这一轮跑完再说～');
     this.appendMessage({ role: 'user', content });

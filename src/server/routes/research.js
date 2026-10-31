@@ -3,6 +3,7 @@
 // 研究平台（她的免授权自留地）路由（从 server/index.js 抽出）。依赖经 ctx 注入，
 // 快照式迁移，逻辑未改；UnifiedAPI 为该块内 /api/research/llm 专用实例。
 const { UnifiedAPI } = require('../../core/api');
+const { stripInvisibleChars } = require('../../core/textGuard');
 
 function registerResearchRoutes(app, ctx) {
     const { requireHost, serverError, toolRegistry, researchAgent } = ctx;
@@ -105,6 +106,13 @@ app.post('/api/research/llm', requireHost, async (req, res) => {
             messages.push({ role: 'user', content: prompt });
         }
         if (body.model) researchLLMAPI.switchAPI(String(body.model));
+        // 脚本喂进来的多半是抓来的网页/论文原文：先剥掉隐形字符，别让页面里的
+        // Tag 字符/零宽载荷顺着这个口子进模型
+        messages = messages
+            .filter(m => m && typeof m === 'object')
+            .map(m => (typeof m.content === 'string'
+                ? { ...m, content: stripInvisibleChars(m.content) }
+                : m));
         const options = {};
         if (Number.isFinite(body.temperature)) options.temperature = body.temperature;
         const result = await researchLLMAPI.callAPI(messages, null, options);

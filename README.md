@@ -305,6 +305,7 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 - **好感度**：角色在回复开头返回 `{ "affection_change": -10~10, "thinking": "判定理由" }`，幅度由模型结合角色设定与关系阶段自主判断（不再用固定档位）。好感度只在正式回复中判定，自主发言不产生变化。
 - **人格态（role / ai）**：同一句话里同时命中「人格元词汇名词」（如 摄像头 / 镜头 / 抓拍 / 拍照 / 屏幕 / 桌面）与「动作动词」（如 抓 / 拍 / 开关 / 看）时，切换到 AI 态；连续 2 次（`PERSONA_AI_MISS_LIMIT`）没跟上就退回角色态。AI 态才拿得到系统工具与看图 / 看屏幕能力。
 - **训练数据**：用户对话不作为语义分析系统的训练语料；向量训练只用公开语料抓取的数据。
+- **通道隔离（谁在哪说话）**：角色自主生活、用户↔角色互动、编程沙箱、QQ、B站 各有一套运行时（[src/server/runtimes.js](src/server/runtimes.js)），各自拥有**独立的输出模块实例、场景提示与工具白名单**；会话库按通道分开（网页共用 `sessions/`，QQ 落 `qq_sessions/`，B站落 `bili_sessions/`）。情绪、记忆、好感度、CIDE 仍然只有器官层那一份真值，运行时只读消费、不回写——「装配隔离，器官唯一」。
 
 ---
 
@@ -523,6 +524,9 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 项目根目录/
 ├── src/
 │   ├── server/index.js        # 服务器入口（Express + WebSocket + 全部 HTTP 路由）
+│   ├── server/runtimes.js     # 通道装配层：角色 / 互动 / 沙箱 / QQ / B站 各一套运行时
+│   ├── server/routes/         # 按域拆分的 HTTP 路由（input/status/session/coding/…）
+│   ├── server/qq/             # QQ 桥接与 OneBot 路由（消费 qqRuntime，不自建内核）
 │   ├── core/                  # 核心模块（api/tts/memory/emotion/auth/camera/screen/onebot/bili/narrator…）
 │   │   └── danmaku/           # B 站弹幕源（mock / unofficial / official）
 │   ├── learning/              # 向量检索（对话 / 知识 / 用户记忆）
@@ -564,7 +568,16 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 
 ## 十、附：HTTP 接口 / WebSocket 一览（参考）
 
-以下路由全部定义在 [src/server/index.js](src/server/index.js)。
+路由已按域拆到 [src/server/routes/](src/server/routes)（QQ 在 [src/server/qq/](src/server/qq)，B站/TTS 在 [src/server/bilibili.js](src/server/bilibili.js)），由 [src/server/index.js](src/server/index.js) 统一注册。每个接口属于哪个通道见下表；详细的「文件 → 路由 → 数据」映射见 [AGENT_MAP.md](AGENT_MAP.md) §2.4。
+
+| 通道 | 运行时 | 接口前缀 |
+| --- | --- | --- |
+| 用户↔角色互动 | `interactionRuntime` | `/api/input`、`/api/games/*` |
+| 角色自主生活 | `roleRuntime` | `/api/narrator/*`、`/api/schedule*`、`/api/feed/*`、`/api/social/*`、`/api/research/*`、`/api/session/*` |
+| 编程沙箱 | `sandboxRuntime` | `/api/coding/*`、`/api/evolution/*` |
+| QQ | `qqRuntime` | `/api/qq/*`、`/api/onebot/*` |
+| B 站直播 / TTS | `biliRuntime` | `/api/bili/*`、`/api/tts/*` |
+| 运维（无运行时） | — | `/api/auth`、`/api/admin`、`/api/user/*`、`/api/global-config*`、`/api/ai/*`、`/api/relay/*`、`/api/logs`、`/api/backup/*`、`/api/canvas/*`、`/api/camera`、`/api/screen`、`/api/experts/*` |
 
 **通用约定**
 

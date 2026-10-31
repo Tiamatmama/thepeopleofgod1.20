@@ -36,17 +36,48 @@ const WRITE_PATTERNS = [
   /[>|]{1,2}\s*[^&|]/
 ];
 
+// 结果文件由沙箱侧写入，只接受这些原因值；其余视为未知
+const RESULT_MAX_BYTES = 64 * 1024;
+const RESULT_REASONS = new Set([
+  'exited', 'ok', 'idle_timeout', 'max_runtime', 'cpu_limit', 'parent_exit',
+  'memory_limit', 'process_limit', 'start_failed', 'supervisor_crashed',
+  'spawn_failed', 'unknown'
+]);
+
+// 纯函数形态，便于不构造实例直接单测
+function dangerousReason(command) {
+  for (const item of DANGEROUS_PATTERNS) {
+    if (item.re.test(command)) return item.label;
+  }
+  return null;
+}
+
+// cmd 的重定向失败不会改 ERRORLEVEL（实测 `echo x > 受限路径` 仍 exit 0），
+// 唯一可靠信号是 stderr 里那条错误；宁可把成功误判成失败，也不放过「静默未执行」
+const REDIRECT_FAILURE_RE = /(Access is denied|拒绝访问|cannot find the path specified|找不到指定的路径|volume label syntax is incorrect|语法不正确)/i;
+
+function redirectionFailure(stderr) {
+  const text = String(stderr || '');
+  if (!text) return null;
+  const match = text.match(REDIRECT_FAILURE_RE);
+  return match ? match[0] : null;
+}
+
 class SandboxExec {
   constructor(options = {}) {
     this.projectRoot = options.projectRoot || path.join(__dirname, '..', '..');
-    this.scriptPath = path.join(this.projectRoot, 'scripts', 'sandbox-run.ps1');
-    this.tmpDir = path.join(this.projectRoot, 'data', 'sandbox-tmp');
+    this.scriptPath = options.scriptPath || path.join(this.projectRoot, 'scripts', 'sandbox-run.ps1');
+    this.tmpDir = options.tmpDir || path.join(this.projectRoot, 'data', 'sandbox-tmp');
+    // 环境变量与可用性支持构造时注入，便于在任意平台做确定性测试
+    this.env = options.env || process.env;
     this.lockTails = new Map();
-    this.available = process.platform === 'win32' && fs.existsSync(this.scriptPath);
+    this.available = typeof options.available === 'boolean'
+      ? options.available
+      : (process.platform === 'win32' && fs.existsSync(this.scriptPath));
   }
 
   getConfig() {
-    const env = process.env;
+    const env = this.env;
     const num = (name, fallback) => {
       const value = parseInt(env[name], 10);
       return Number.isFinite(value) ? value : fallback;
@@ -54,14 +85,17 @@ class SandboxExec {
     const credentialFile = env.SANDBOX_CREDENTIAL_FILE
       ? path.resolve(this.projectRoot, env.SANDBOX_CREDENTIAL_FILE)
       : path.join(this.projectRoot, 'data', 'sandbox-credential.json');
-    // 账户模式需要先跑 scripts/sandbox-setup.ps1；凭据缺失时自动退回本机账户（仍有 Job Object 限制）
-    let mode = String(env.SANDBOX_MODE || 'account').toLowerCase();
-    if (mode === 'account' && !fs.existsSync(credentialFile)) mode = 'local';
+    // 账户模式需要先跑 scripts/sandbox-setup.ps1。凭据缺失不再静默转 local：
+    // 标记 degraded，由 run() 决定拒绝（默认）还是走显式放行的宿主通道
+    const mode = String(env.SANDBOX_MODE || 'account').toLowerCase();
+    const credentialMissing = mode === 'account' && !fs.existsSync(credentialFile);
     return {
       enabled: env.SANDBOX_ENABLED !== 'false',
       mode,
       user: env.SANDBOX_USER || 'pog_sandbox',
       credentialFile,
+      credentialMissing,
+      allowHost: env.SANDBOX_ALLOW_HOST === 'true',
       idleMs: Math.max(30000, num('SANDBOX_IDLE_MS', 600000)),
       maxRuntimeMs: Math.max(0, num('SANDBOX_MAX_RUNTIME_MS', 0)),
       maxMemoryMB: Math.max(256, num('SANDBOX_MAX_MEMORY_MB', 4096)),
@@ -89,8 +123,9 @@ class SandboxExec {
     };
   }
 
-  // 只允许项目根目录内执行：低权限账户对项目目录有写权限，对系统目录没有
-  resolveCwd(raw) {
+  // 允许执行的目录 = 项目根 + 调用方显式声明的额外根（导入的工作区是 junction，
+  // realpath 会落到用户自己的目录，按项目根判定必然被拒，所以由调用方把该工作区传进来）
+  resolveCwd(raw, allowedRoots = []) {
     const base = raw ? path.resolve(this.projectRoot, String(raw)) : this.projectRoot;
     let real = null;
     try {
@@ -98,16 +133,20 @@ class SandboxExec {
     } catch (error) {
       return null;
     }
-    let root = this.projectRoot;
-    try {
-      root = fs.realpathSync(root);
-    } catch (error) {
-      root = path.resolve(root);
-    }
     const normalized = real.toLowerCase();
-    const rootLower = root.toLowerCase();
-    const inside = normalized === rootLower || normalized.startsWith(rootLower + path.sep);
-    return inside ? real : null;
+    const roots = [this.projectRoot].concat(Array.isArray(allowedRoots) ? allowedRoots : []);
+    for (const item of roots) {
+      if (!item) continue;
+      let root;
+      try {
+        root = fs.realpathSync(String(item));
+      } catch (error) {
+        root = path.resolve(String(item));
+      }
+      const rootLower = root.toLowerCase();
+      if (normalized === rootLower || normalized.startsWith(rootLower + path.sep)) return real;
+    }
+    return null;
   }
 
   withLock(key, fn) {
@@ -123,14 +162,15 @@ class SandboxExec {
 
   /**
    * 统一执行入口，返回结构与 ToolRegistry.runCommand 一致。
-   * options: { cwd, full, write, lockKey, timeoutMs }
+   * options: { cwd, full, write, lockKey, timeoutMs, allowedRoots }
+   * allowedRoots：额外的允许根（导入工作区的真实目录），不传则只认项目内路径。
    * 两道闸：IdleMs 判「没活动」（默认 10 分钟），timeoutMs 判「跑太久」（与 SANDBOX_MAX_RUNTIME_MS 取小）
    */
   async run(command, options = {}) {
     if (!command) return { success: false, error: '缺少 command 参数' };
     const text = String(command);
     const config = this.getConfig();
-    const workDir = this.resolveCwd(options.cwd);
+    const workDir = this.resolveCwd(options.cwd, options.allowedRoots);
     if (!workDir) {
       return {
         success: false,
@@ -139,23 +179,17 @@ class SandboxExec {
         exitCode: null,
         stdout: '',
         stderr: '',
-        error: `工作目录不可用（只允许项目内路径）: ${options.cwd || this.projectRoot}`
+        error: `工作目录不可用（只允许项目内或已导入的工作区路径）: ${options.cwd || this.projectRoot}`
       };
     }
-    if (!config.enabled || !this.available) {
-      return this.execOnHost(text, workDir, options, config);
-    }
+    // 策略先于通道：任何通道（沙箱 / 宿主）都必须先过黑名单，不能因为沙箱缺席就放行
     const danger = this.dangerousReason(text);
-    if (danger) {
-      return {
-        success: false,
-        command: text,
-        cwd: workDir,
-        exitCode: null,
-        stdout: '',
-        stderr: '',
-        error: `已拦截：该命令涉及${danger}，不允许在沙箱中执行`
-      };
+    if (danger) return this.blocked(text, workDir, danger);
+
+    const channel = this.resolveChannel(config);
+    if (channel !== 'ok') {
+      if (config.allowHost) return this.execOnHost(text, workDir, options, config, channel);
+      return this.denied(text, workDir, channel, config);
     }
     const write = !!(options.write || this.looksLikeWrite(text));
     const key = write && config.serializeWrites
@@ -169,11 +203,46 @@ class SandboxExec {
     }
   }
 
+  // 通道判定只回答「走哪条路」，不做策略判断：ok=沙箱，其余值=通道不可用及原因
+  resolveChannel(config) {
+    if (!config.enabled) return 'disabled';
+    if (!this.available) return 'unavailable';
+    if (config.credentialMissing) return 'credential_missing';
+    return 'ok';
+  }
+
+  blocked(command, workDir, danger) {
+    return {
+      success: false,
+      command,
+      cwd: workDir,
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      error: `已拦截：该命令涉及${danger}，不允许在沙箱中执行`,
+      sandbox: { mode: 'blocked', degraded: false, policyBlocked: true, durationMs: 0, reason: 'policy_blocked' }
+    };
+  }
+
+  // 沙箱不可用且没有显式授权宿主执行：拒绝，并给出可操作的修复命令
+  denied(command, workDir, reason, config) {
+    const hint = reason === 'credential_missing'
+      ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sandbox-setup.ps1'
+      : '沙箱不可用（脚本缺失或被关闭）';
+    return {
+      success: false,
+      command,
+      cwd: workDir,
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      error: `已拒绝执行：${hint}。确需在本机直接执行，请显式设置 SANDBOX_ALLOW_HOST=true（默认关闭）`,
+      sandbox: { mode: config.mode, degraded: true, policyBlocked: false, durationMs: 0, reason }
+    };
+  }
+
   dangerousReason(command) {
-    for (const item of DANGEROUS_PATTERNS) {
-      if (item.re.test(command)) return item.label;
-    }
-    return null;
+    return module.exports.dangerousReason(command);
   }
 
   looksLikeWrite(command) {
@@ -181,20 +250,27 @@ class SandboxExec {
   }
 
   // 沙箱不可用（非 Windows / 脚本缺失 / 显式关闭）时退回原有 exec，行为与改造前一致
-  execOnHost(command, workDir, options, config) {
+  execOnHost(command, workDir, options, config, hostReason) {
     const timeout = Math.max(1000, Math.min(1800000, parseInt(options.timeoutMs, 10) || 30000));
     return new Promise((resolve) => {
       exec(command, { cwd: workDir, timeout, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+        const redirect = error ? null : redirectionFailure(stderr);
         resolve({
-          success: !error,
+          success: !error && !redirect,
           command,
           cwd: workDir,
           exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
           stdout: (stdout || '').slice(0, config.maxOutputChars),
           stderr: (stderr || '').slice(0, config.maxOutputChars),
           ...(options.full ? { rawStdout: stdout || '', rawStderr: stderr || '' } : {}),
-          error: error ? error.message : undefined,
-          sandbox: { mode: 'host', durationMs: 0, reason: this.available ? 'disabled' : 'unavailable' }
+          error: error ? error.message : (redirect ? `指定路径写入被拒绝，命令未真正执行：${redirect}` : undefined),
+          sandbox: {
+            mode: 'host',
+            degraded: true,
+            policyBlocked: false,
+            durationMs: 0,
+            reason: hostReason || (this.available ? 'disabled' : 'unavailable')
+          }
         });
       });
     });
@@ -280,7 +356,8 @@ class SandboxExec {
         const stdout = this.readCapped(outPath, config.maxCaptureBytes);
         const stderr = this.readCapped(errPath, config.maxCaptureBytes);
         const exitCode = Number.isInteger(meta.exitCode) ? meta.exitCode : null;
-        const ok = exitCode === 0 && !meta.error;
+        const redirect = exitCode === 0 ? redirectionFailure(stderr) : null;
+        const ok = exitCode === 0 && !meta.error && !redirect;
         resolve({
           success: ok,
           command,
@@ -289,8 +366,15 @@ class SandboxExec {
           stdout: stdout.slice(0, config.maxOutputChars),
           stderr: stderr.slice(0, config.maxOutputChars),
           ...(options.full ? { rawStdout: stdout, rawStderr: stderr } : {}),
-          error: ok ? undefined : (meta.error || this.reasonText(meta.reason, config)),
-          sandbox: { mode: meta.accountMode || config.mode, durationMs, reason: meta.reason || 'unknown' }
+          error: ok ? undefined : (meta.error || (redirect ? `指定路径写入被拒绝，命令未真正执行：${redirect}` : this.reasonText(meta.reason, config))),
+          sandbox: {
+            mode: meta.accountMode || config.mode,
+            // Job 没挂上时内存/进程数/杀树全部失效：执行结果照实报，但必须让调用方看见「约束没生效」
+            degraded: meta.jobReady !== true,
+            policyBlocked: false,
+            durationMs,
+            reason: meta.reason || 'unknown'
+          }
         });
         this.cleanup([batPath, outPath, errPath, resultPath]);
       };
@@ -320,10 +404,22 @@ class SandboxExec {
     });
   }
 
+  // 结果文件由沙箱侧写入（同账户可写），只接受白名单字段并限制大小，其余一律丢弃
   readResult(resultPath) {
     try {
+      if (fs.statSync(resultPath).size > RESULT_MAX_BYTES) return null;
       const raw = fs.readFileSync(resultPath, 'utf8').replace(/^\uFEFF/, '');
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const meta = {};
+      if (Number.isInteger(parsed.exitCode)) meta.exitCode = parsed.exitCode;
+      if (typeof parsed.error === 'string') meta.error = parsed.error.slice(0, 500);
+      if (typeof parsed.startError === 'string') meta.startError = parsed.startError.slice(0, 500);
+      if (parsed.accountMode === 'account' || parsed.accountMode === 'local') meta.accountMode = parsed.accountMode;
+      if (typeof parsed.reason === 'string' && RESULT_REASONS.has(parsed.reason)) meta.reason = parsed.reason;
+      // 只有沙箱明确承认 Job 挂上了才算「未降级」；字段缺失（老版本监督脚本）一律按降级处理
+      meta.jobReady = parsed.jobReady === true;
+      return meta;
     } catch (error) {
       return null;
     }
@@ -382,3 +478,5 @@ class SandboxExec {
 
 module.exports = SandboxExec;
 module.exports.DANGEROUS_PATTERNS = DANGEROUS_PATTERNS;
+module.exports.dangerousReason = dangerousReason;
+module.exports.redirectionFailure = redirectionFailure;

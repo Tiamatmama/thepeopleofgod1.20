@@ -19,6 +19,13 @@ const DISCUSSIONS_DIR = path.join(CODING_DIR, 'discussions');
 // 每个用户的 UI 状态（打开了哪些文件、当前激活文件、各任务的信任档），
 // 按登录用户名隔离，换台电脑/换个用户都能找回自己上次看到的那份代码。
 const UI_STATE_DIR = path.join(CODING_DIR, 'ui-state');
+// 运行转录：每次闭环的事件流按 runId 落一份 JSONL（对话追溯/回放的唯一事实源）。
+// emitEvent 原本只转发不给前端留底，刷新页面就断片；这里补一份 append-only 的本地账本。
+const TRANSCRIPTS_DIR = path.join(CODING_DIR, 'transcripts');
+// 单份转录封顶 4MB：超出后不再追加（保头不保尾），避免长跑把磁盘撑爆
+const TRANSCRIPT_MAX_BYTES = 4 * 1024 * 1024;
+// 文件改动账本：自己记账，不依赖 git；只记路径/时间/动作/字节数，不存文件内容
+const FILE_HISTORY_FILE = path.join(CODING_DIR, 'file_history.log');
 
 // 任务状态白名单，别让脏字符串混进面板
 const TASK_STATUS = new Set(['todo', 'doing', 'done']);
@@ -39,6 +46,8 @@ class CodingCenter {
     this.workspaces = path.join(projectRoot, WORKSPACES_DIR);
     this.discussionsDir = path.join(projectRoot, DISCUSSIONS_DIR);
     this.uiStateDir = path.join(projectRoot, UI_STATE_DIR);
+    this.transcriptDir = path.join(projectRoot, TRANSCRIPTS_DIR);
+    this.fileHistoryFile = path.join(projectRoot, FILE_HISTORY_FILE);
     this.tasksFile = path.join(this.dir, 'tasks.json');
     this.ideasFile = path.join(this.dir, 'ideas.json');
     this.runsFile = path.join(this.dir, 'runs.log');
@@ -47,6 +56,7 @@ class CodingCenter {
     fs.mkdirSync(this.workspaces, { recursive: true });
     fs.mkdirSync(this.discussionsDir, { recursive: true });
     fs.mkdirSync(this.uiStateDir, { recursive: true });
+    fs.mkdirSync(this.transcriptDir, { recursive: true });
     if (!fs.existsSync(this.tasksFile)) {
       writeJsonAtomicSync(this.tasksFile, { seq: 0, tasks: [] });
     }
@@ -173,6 +183,9 @@ class CodingCenter {
       id: String(t.id || ''),
       title: String(t.title || '').trim().slice(0, IDEA_FIELD_MAX),
       oneLiner: String(t.oneLiner || '').trim().slice(0, IDEA_FIELD_MAX),
+      // why = 这个点子治的是哪个毛病（灵感小组发散时必须交代），与 reason 分开：
+      // why 是「为什么提它」，reason 是「收敛/判定的理由」
+      why: String(t.why || '').trim().slice(0, IDEA_FIELD_MAX),
       source: String(t.source || '').trim(),
       persona: String(t.persona || '').trim(),
       tags: Array.isArray(t.tags) ? t.tags.map(x => String(x).trim()).filter(Boolean).slice(0, 8) : [],
@@ -241,6 +254,7 @@ class CodingCenter {
       id: `i_${store.seq}`,
       title,
       oneLiner: input.oneLiner,
+      why: input.why,
       source: input.source,
       persona: input.persona,
       tags: input.tags,
@@ -267,6 +281,7 @@ class CodingCenter {
     if (typeof patch.reason === 'string') idea.reason = patch.reason.trim().slice(0, IDEA_FIELD_MAX);
     if (typeof patch.verdict === 'string') idea.verdict = patch.verdict.trim().slice(0, IDEA_FIELD_MAX);
     if (typeof patch.oneLiner === 'string') idea.oneLiner = patch.oneLiner.trim().slice(0, IDEA_FIELD_MAX);
+    if (typeof patch.why === 'string') idea.why = patch.why.trim().slice(0, IDEA_FIELD_MAX);
     if (typeof patch.spikeTaskId === 'string') idea.spikeTaskId = patch.spikeTaskId.trim();
     // votes 写侧只认非负安全整数（拒 NaN/Infinity/小数）；读侧 normalizeIdea 仍归一为 0，读不炸
     if (Number.isSafeInteger(patch.votes) && patch.votes >= 0) idea.votes = patch.votes;
@@ -332,6 +347,88 @@ class CodingCenter {
     } catch (error) {
       return [];
     }
+  }
+
+  // ---- 运行转录（对话追溯）：按 runId 一行一事件 ----
+
+  // 追加一条事件。runId 走 safeTaskId 白名单（run_<ts>_<rand> 天然合法），非法直接丢，
+  // 保证文件名不会被 .. / 斜杠利用。写失败只吞掉，绝不打断闭环。
+  appendTranscript(runId, event) {
+    const id = this.safeTaskId(runId);
+    if (!id || !event || typeof event !== 'object') return;
+    const file = path.join(this.transcriptDir, `${id}.jsonl`);
+    try {
+      let size = 0;
+      try { size = fs.statSync(file).size; } catch (e) { size = 0; }
+      if (size > TRANSCRIPT_MAX_BYTES) return;
+      const line = JSON.stringify(Object.assign({}, event, { at: event.at || new Date().toISOString() }));
+      fs.appendFileSync(file, line + '\n', 'utf8');
+    } catch (error) {
+      // 转录失败不影响闭环本身
+    }
+  }
+
+  // 回放：按时间顺序返回该 run 的全部事件（默认最多 3000 条，防一次性回吐过大）
+  readTranscript(runId, limit = 3000) {
+    const id = this.safeTaskId(runId);
+    if (!id) return { success: false, error: 'runId 非法' };
+    const file = path.join(this.transcriptDir, `${id}.jsonl`);
+    try {
+      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+      const max = Math.max(1, Math.min(parseInt(limit, 10) || 3000, 5000));
+      const events = lines.slice(0, max).map((line) => {
+        try { return JSON.parse(line); } catch (error) { return { kind: 'raw', text: line }; }
+      });
+      return { success: true, runId: id, total: lines.length, events };
+    } catch (error) {
+      return { success: false, error: `找不到运行转录: ${runId}` };
+    }
+  }
+
+  // ---- 文件改动账本：自己记账，不依赖 git ----
+  // 记的是「谁在哪个 run 里动了哪个文件」，不含文件内容；内容回看仍走工作区读取。
+  recordFileChange(entry = {}) {
+    const userKey = this.userKey(entry.userId);
+    const taskId = this.safeTaskId(entry.taskId);
+    const filePath = String(entry.path || '').trim();
+    if (!userKey || !filePath) return;
+    const record = {
+      at: new Date().toISOString(),
+      user: userKey,
+      taskId,
+      runId: this.safeTaskId(entry.runId) || '',
+      path: filePath,
+      action: String(entry.action || 'write').slice(0, 16),
+      beforeBytes: Number.isFinite(entry.beforeBytes) ? entry.beforeBytes : null,
+      afterBytes: Number.isFinite(entry.afterBytes) ? entry.afterBytes : null
+    };
+    try {
+      fs.appendFileSync(this.fileHistoryFile, JSON.stringify(record) + '\n', 'utf8');
+    } catch (error) {
+      // 记账失败不影响写入本身
+    }
+  }
+
+  // 读账本：按当前用户过滤（admin 视角可不传 userId 看全部），可按 taskId 收窄
+  readFileChanges({ userId, taskId, limit } = {}) {
+    const userKey = userId ? this.userKey(userId) : '';
+    const wantTask = String(taskId || '').trim();
+    let lines;
+    try {
+      lines = fs.readFileSync(this.fileHistoryFile, 'utf8').split('\n').filter(Boolean);
+    } catch (error) {
+      return [];
+    }
+    const out = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let item;
+      try { item = JSON.parse(lines[i]); } catch (error) { continue; }
+      if (userKey && item.user !== userKey) continue;
+      if (wantTask && item.taskId !== wantTask) continue;
+      out.push(item);
+      if (out.length >= Math.max(1, Math.min(parseInt(limit, 10) || 100, 500))) break;
+    }
+    return out;
   }
 
   // ---- 身份与用户状态：每个登录用户一份独立工作区与 UI 记忆 ----
@@ -613,6 +710,50 @@ class CodingCenter {
     };
   }
 
+  // 删除工作区。两条路径必须分开处理：
+  //   1) 导入目录是 junction/symlink —— 只删链接本身，绝不递归进去（否则会把源目录整个删掉）；
+  //   2) 真实目录 —— 直接递归删。
+  // 删除后顺手清掉该 taskId 的信任档，避免同名重建时继承旧档。
+  deleteWorkspace(userId, taskId) {
+    const key = this.userKey(userId);
+    const id = this.safeTaskId(taskId);
+    if (!key) return { success: false, error: '缺少用户身份' };
+    if (!id) return { success: false, error: 'taskId 只能包含字母、数字、下划线和连字符' };
+    const root = path.join(this.workspaces, key);
+    const dir = path.join(root, id);
+    if (path.dirname(path.resolve(dir)) !== path.resolve(root)) {
+      return { success: false, error: '路径越界，拒绝删除' };
+    }
+    let linked;
+    try {
+      linked = fs.lstatSync(dir).isSymbolicLink();
+    } catch (error) {
+      return { success: false, error: `工作区不存在: ${id}` };
+    }
+    try {
+      if (linked) {
+        // Windows 的 junction 用 rmdir 摘链接；POSIX 的目录符号链接用 unlink
+        if (process.platform === 'win32') fs.rmdirSync(dir);
+        else fs.unlinkSync(dir);
+      } else {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch (error) {
+      return { success: false, error: `删除失败: ${error.message}` };
+    }
+    try {
+      const current = this.getUiState(userId);
+      if (current.trust && current.trust[id]) {
+        const trust = { ...current.trust };
+        delete trust[id];
+        writeJsonAtomicSync(this.uiStateFile(userId), { ...current, trust });
+      }
+    } catch (error) {
+      // 清信任档失败不影响删除结果
+    }
+    return { success: true, taskId: id, linked };
+  }
+
   // 列出某用户的工作区；不传 userId 则列全部用户的（管理视角）
   listWorkspaces(userId) {
     try {
@@ -775,6 +916,40 @@ class CodingCenter {
     return id || `ws-${Date.now().toString(36)}`;
   }
 
+  // 沙箱账户的权限是在 sandbox-setup.ps1 里只授给项目目录的，而 icacls 不跟随 junction，
+  // 导入目录的权限不会自动继承过来：命令能启动，但一写文件就是 Access is denied。
+  // 这里只对「用户明确导入的那个目录」补一次授权；不是账户模式或凭据没生成就跳过。
+  grantSandboxAccess(dir) {
+    if (process.platform !== 'win32') return { ok: true, skipped: true };
+    const mode = String(process.env.SANDBOX_MODE || 'account').toLowerCase();
+    if (mode !== 'account') return { ok: true, skipped: true };
+    if (!fs.existsSync(path.join(this.projectRoot, 'data', 'sandbox-credential.json'))) {
+      return { ok: true, skipped: true };
+    }
+    const account = process.env.SANDBOX_USER || 'pog_sandbox';
+    let real = path.resolve(dir);
+    try { real = fs.realpathSync(dir); } catch (e) { /* 用 resolve 结果兜底 */ }
+    try {
+      execFileSync('icacls', [real, '/grant', `${account}:(OI)(CI)M`], { stdio: 'ignore' });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: `沙箱账户授权失败: ${String(error.message || error).trim()}` };
+    }
+  }
+
+  // 本次进程内已授权过的目录：老工作区第一次跑命令时补授权，成功后不再重复调 icacls
+  ensureSandboxAccess(dir) {
+    if (!dir) return { ok: true, skipped: true };
+    if (!this.sandboxAclDone) this.sandboxAclDone = new Set();
+    let key = path.resolve(dir);
+    try { key = fs.realpathSync(dir); } catch (e) { /* 用 resolve 结果兜底 */ }
+    key = key.toLowerCase();
+    if (this.sandboxAclDone.has(key)) return { ok: true };
+    const result = this.grantSandboxAccess(dir);
+    if (result.ok) this.sandboxAclDone.add(key);
+    return result;
+  }
+
   // 导入本地目录为工作区：在工作区建目录，再用 Windows junction（mklink /J，免管理员）链接进去
   importDir(userId, taskId, sourcePath) {
     const key = this.userKey(userId);
@@ -816,6 +991,8 @@ class CodingCenter {
       } else {
         fs.symlinkSync(src, target, 'dir');
       }
+      // 命令要真在用户自己的目录里跑，先补沙箱账户的写权限（失败不阻断导入，只回告警）
+      const acl = this.grantSandboxAccess(realSrc);
       // git init（junction 指向的目录可能已有 .git，不强行初始化）
       let gitReady = fs.existsSync(path.join(target, '.git'));
       if (!gitReady) {
@@ -824,7 +1001,7 @@ class CodingCenter {
         this.gitCommit(userId, id, 'workspace init (imported)');
         gitReady = true;
       }
-      return { success: true, taskId: id, dir: target, gitReady };
+      return { success: true, taskId: id, dir: target, gitReady, ...(acl.ok ? {} : { warning: acl.error }) };
     } catch (error) {
       // 链接失败就清理掉空壳
       try { fs.unlinkSync(target); } catch (e) { /* 忽略 */ }

@@ -94,12 +94,20 @@
 
   /* 左栏：工作区 */
   .ws-item {
+    position: relative;
     background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
     padding: 8px 10px; margin-bottom: 7px; cursor: pointer; font-size: 12.5px;
   }
   .ws-item:hover { border-color: var(--cyan); }
   .ws-item.active { border-color: var(--cyan); background: #0e3a52; }
-  .ws-item .w-name { font-family: Consolas, monospace; }
+  .ws-item .w-name { font-family: Consolas, monospace; padding-right: 22px; }
+  .ws-item .w-del {
+    position: absolute; top: 6px; right: 6px; display: none;
+    border: none; background: transparent; color: var(--dim);
+    font-size: 12px; line-height: 1; padding: 3px 5px; border-radius: 5px; cursor: pointer;
+  }
+  .ws-item:hover .w-del { display: block; }
+  .ws-item .w-del:hover { color: var(--red); background: #2a1010; }
   .ws-item .w-meta { color: var(--dim); font-size: 11px; margin-top: 3px; }
   .ws-item .w-path { color: var(--dim); font-size: 10.5px; margin-top: 2px; opacity: .75; word-break: break-all; }
   .new-ws { display: flex; gap: 6px; margin-bottom: 10px; }
@@ -217,6 +225,64 @@
   .tab .x:hover { color: var(--red); }
   .code-view { flex: 1; overflow: auto; padding: 8px 10px; background: #0b1120; font-family: Consolas, monospace; font-size: 12px; line-height: 1.62; white-space: pre; color: #b9c6f0; }
   .code-meta { flex: 0 0 auto; padding: 5px 12px; font-size: 11px; color: var(--dim); border-bottom: 1px solid var(--line); }
+
+  /* 右栏：文件 / 历史 / 设置 三分区 */
+  .rtabs { gap: 4px; align-items: center; padding: 6px 10px; }
+  .rtab {
+    font-size: 12px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid transparent; background: transparent; color: var(--dim);
+  }
+  .rtab:hover { color: var(--text); }
+  .rtab.active { color: var(--cyan); background: var(--panel-2); border-color: var(--line); }
+  .rpanel { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+  .seg-line { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .seg2 { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .seg2 button { background: transparent; border: none; color: var(--dim); font-size: 12px; padding: 4px 10px; cursor: pointer; border-radius: 0; }
+  .seg2 button + button { border-left: 1px solid var(--line); }
+  .seg2 button.on { background: var(--panel-2); color: var(--cyan); }
+  .seg-line .mini { margin-left: auto; padding: 2px 9px; font-size: 12px; }
+  .hist-body { flex: 1; overflow: auto; padding: 10px 12px; }
+  .run-item { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 7px; cursor: pointer; }
+  .run-item:hover { border-color: var(--cyan); }
+  .run-item.active { border-color: var(--cyan); }
+  .run-item .ri-top { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
+  .run-item .ri-goal { font-size: 12.5px; margin-top: 4px; line-height: 1.5; word-break: break-word; }
+  .badge { font-size: 10.5px; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; color: var(--dim); white-space: nowrap; }
+  .badge.ok { color: var(--green); border-color: var(--green); }
+  .badge.bad { color: var(--red); border-color: var(--red); }
+  .badge.warn { color: var(--amber); border-color: var(--amber); }
+  .file-item { display: flex; gap: 8px; font-size: 12px; padding: 6px 8px; border-radius: 6px; cursor: pointer; align-items: center; }
+  .file-item:hover { background: var(--panel-2); }
+  .file-item .fi-path { font-family: Consolas, monospace; word-break: break-all; }
+  .file-item .fi-meta { margin-left: auto; color: var(--dim); font-size: 10.5px; white-space: nowrap; }
+  .replay { border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; background: #0b1120; }
+  .replay-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--dim); }
+  .replay-head b { color: var(--text); font-weight: 500; }
+  .replay-body { max-height: 380px; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .rp-ev { font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: #c7d3f5; }
+  .rp-ev.k { color: var(--dim); font-size: 11px; }
+  .rp-ev.tool { font-family: Consolas, monospace; font-size: 11.5px; color: #9fb3e0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  .rp-ev.err { color: var(--red); }
+  .rp-ev.ok { color: var(--green); }
+  /* 设置页：左小导航 + 右卡片（Trae 设置页布局） */
+  .settings { flex-direction: row; }
+  .set-nav { flex: 0 0 106px; border-right: 1px solid var(--line); padding: 10px 6px; display: flex; flex-direction: column; gap: 2px; background: var(--panel); }
+  .set-nav button { text-align: left; background: transparent; border: none; color: var(--dim); font-size: 12px; padding: 7px 9px; border-radius: 6px; cursor: pointer; }
+  .set-nav button:hover { background: var(--panel-2); color: var(--text); }
+  .set-nav button.on { background: var(--panel-2); color: var(--cyan); }
+  .set-body { flex: 1; overflow: auto; padding: 12px; }
+  .set-sec { display: none; }
+  .set-sec.on { display: block; }
+  .set-card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; margin-bottom: 10px; }
+  .set-card h4 { font-size: 12.5px; font-weight: 600; padding: 10px 0 8px; }
+  .set-card .note { font-size: 11px; color: var(--dim); line-height: 1.7; padding: 0 0 10px; }
+  .set-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 12px; }
+  .set-row .sr-l { color: var(--dim); flex: 0 0 88px; }
+  .set-row .sr-r { flex: 1; display: flex; align-items: center; gap: 8px; justify-content: flex-end; text-align: right; word-break: break-all; }
+  .set-row .sr-r .grow { flex: 1; text-align: left; }
+  .set-row .sr-r button { padding: 4px 10px; font-size: 11.5px; }
+  .set-row .sr-r .danger { border-color: #6b2b2b; color: var(--red); }
+  .muted { color: var(--dim); font-size: 11.5px; }
 
   .empty { color: var(--dim); font-size: 12.5px; text-align: center; padding: 16px 0; }
   .toast {
@@ -367,7 +433,7 @@
 
   <!-- 中：对话流 -->
   <div class="col">
-    <div class="col-head">💬 执行对话流 <span class="sub" id="loop-state">空闲</span></div>
+    <div class="col-head">💬 执行对话流 <span class="sub" id="loop-state">空闲</span><button class="rtab" onclick="newChat()" title="清空当前对话流，开新的一段（历史仍可在右侧回放）">＋ 新对话</button></div>
     <div class="chat" id="chat">
       <div class="msg sys">在下面写下目标，她会带着编码工具自己迭代到通过判据。<br>每一步的模型正文、工具调用与结果都会实时落在这一栏。</div>
     </div>
@@ -399,13 +465,110 @@
     </div>
   </div>
 
-  <!-- 右：文件树 + 代码 -->
+  <!-- 右：文件 / 历史 / 设置 三分区 -->
   <div class="col">
-    <div class="col-head">📁 工作区文件 <span class="sub" id="tree-note"></span></div>
-    <div class="tree" id="tree"><div class="empty">选个工作区</div></div>
-    <div class="tabs" id="tabs"></div>
-    <div class="code-meta" id="code-meta">未打开文件</div>
-    <div class="code-view" id="code-view"></div>
+    <div class="col-head rtabs" id="rtabs">
+      <button class="rtab active" data-rtab="files" onclick="switchRightTab('files')">📁 文件</button>
+      <button class="rtab" data-rtab="history" onclick="switchRightTab('history')">🕘 历史</button>
+      <button class="rtab" data-rtab="settings" onclick="switchRightTab('settings')">⚙ 设置</button>
+      <span class="sub" id="tree-note"></span>
+    </div>
+
+    <div class="rpanel" id="rp-files">
+      <div class="tree" id="tree"><div class="empty">选个工作区</div></div>
+      <div class="tabs" id="tabs"></div>
+      <div class="code-meta" id="code-meta">未打开文件</div>
+      <div class="code-view" id="code-view"></div>
+    </div>
+
+    <div class="rpanel" id="rp-history" style="display:none;">
+      <div class="seg-line">
+        <div class="seg2" id="hist-seg">
+          <button class="on" data-hist="runs" onclick="switchHistTab('runs')">运行回放</button>
+          <button data-hist="files" onclick="switchHistTab('files')">文件改动</button>
+        </div>
+        <button class="mini" onclick="reloadHistoryPanel()" title="刷新">↻</button>
+      </div>
+      <div class="hist-body" id="hist-runs"><div class="empty">还没有运行记录</div></div>
+      <div class="hist-body" id="hist-files" style="display:none;"><div class="empty">还没有文件改动</div></div>
+    </div>
+
+    <div class="rpanel settings" id="rp-settings" style="display:none;">
+      <div class="set-nav" id="set-nav">
+        <button class="on" data-sec="api" onclick="switchSetSec('api')">API 配置</button>
+        <button data-sec="ws" onclick="switchSetSec('ws')">工作区</button>
+        <button data-sec="track" onclick="switchSetSec('track')">文件追踪</button>
+        <button data-sec="about" onclick="switchSetSec('about')">关于</button>
+      </div>
+      <div class="set-body">
+        <section class="set-sec on" id="sec-api">
+          <div class="set-card">
+            <h4>模型与 API</h4>
+            <div class="note">自定义 API 与主界面「自定义API配置」共用同一份个人配置；底模选 custom 时本页闭环走它。</div>
+            <div class="set-row">
+              <div class="sr-l">自定义 API</div>
+              <div class="sr-r"><span id="set-api-state" class="muted">未启用</span><button onclick="toggleCustomApi()">配置</button></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">当前底模</div>
+              <div class="sr-r"><span id="set-model" class="grow">（未加载）</span></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">思考 / 轮数</div>
+              <div class="sr-r"><span id="set-loop" class="grow">—</span></div>
+            </div>
+          </div>
+        </section>
+        <section class="set-sec" id="sec-ws">
+          <div class="set-card">
+            <h4>当前工作区</h4>
+            <div class="note">工作区就是编码闭环的沙箱目录；导入目录是 junction 链接，删除只摘链接、不动源目录。</div>
+            <div class="set-row">
+              <div class="sr-l">工作区</div>
+              <div class="sr-r"><span id="set-ws" class="grow">（未选）</span></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">目录</div>
+              <div class="sr-r"><span id="set-ws-dir" class="grow">—</span></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">信任档</div>
+              <div class="sr-r" id="set-trust"></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">操作</div>
+              <div class="sr-r">
+                <button onclick="revealDir()">打开目录</button>
+                <button onclick="openVscode()">VS Code</button>
+                <button class="danger" onclick="deleteCurrentWorkspace()">删除工作区</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="set-sec" id="sec-track">
+          <div class="set-card">
+            <h4>文件历史追踪</h4>
+            <div class="note">每次写入/打补丁/新建都会自己记账（路径、时间、动作、字节数），不依赖 git，也不存文件内容。</div>
+            <div class="set-row">
+              <div class="sr-l">当前工作区</div>
+              <div class="sr-r"><span id="set-track-count" class="grow">—</span></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">查看</div>
+              <div class="sr-r"><button onclick="openFileHistory()">打开文件改动列表</button></div>
+            </div>
+          </div>
+        </section>
+        <section class="set-sec" id="sec-about">
+          <div class="set-card">
+            <h4>关于</h4>
+            <div class="note">编程沙箱：一句话目标 → 在工作区里自主改码 → 判据通过即打检查点。右侧「文件 / 历史 / 设置」三个分区都可以随时切换。</div>
+            <div class="set-row"><div class="sr-l">用户</div><div class="sr-r"><span id="set-user" class="grow">—</span></div></div>
+            <div class="set-row"><div class="sr-l">入口</div><div class="sr-r"><button onclick="location.href='/research.html'">研究平台</button><button onclick="location.href='/'">返回主界面</button></div></div>
+          </div>
+        </section>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -583,6 +746,11 @@ let pendingToolCard = null;                     // 正在跑的工具卡（无 i
 let toolCards = new Map();                      // tool_call_id → 工具卡：同一条响应里的并发调用各配各的
 let seenApprovals = {};                         // 已渲染过的审批 requestId
 let CA_API_HAS_KEY = false;                     // 自定义API：服务端已存有真实密钥（表单留空即沿用）
+let RIGHT_TAB = 'files';                        // 右栏分区：files / history / settings
+let HIST_TAB = 'runs';                          // 历史分区：runs（运行回放）/ files（文件改动）
+let RUNS = [];                                  // 最近的闭环运行（倒序）
+let FILE_CHANGES = [];                          // 文件改动账本（倒序）
+let REPLAY_RUN = '';                            // 当前展开回放的 runId
 
 function toast(msg, isErr) {
   const el = document.getElementById('toast');
@@ -825,12 +993,267 @@ function renderWorkspaces() {
   const box = document.getElementById('ws-list');
   document.getElementById('ws-count').textContent = TASKS.length ? TASKS.length + ' 个' : '';
   if (!TASKS.length) { box.innerHTML = '<div class="empty">还没有工作区</div>'; renderWorkspaceHint(); return; }
-  box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${esc(w.taskId)}')" title="${esc(w.dir || '')}">
+  box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${jsq(w.taskId)}')" title="${esc(w.dir || '')}">
+    <button class="w-del" title="删除工作区" onclick="event.stopPropagation();deleteWorkspace('${jsq(w.taskId)}')">✕</button>
     <div class="w-name">${esc(w.taskId)}</div>
     <div class="w-meta">${w.gitReady ? 'git 就绪' : '未初始化'} · ${esc((w.mtime || '').replace('T', ' ').slice(5, 16))}</div>
     <div class="w-path">${esc(w.dir || '')}</div>
   </div>`).join('');
   renderWorkspaceHint();
+}
+
+// 删除工作区：导入目录只摘 junction 链接，源目录不动；真实目录才递归删
+async function deleteWorkspace(taskId) {
+  if (!taskId) return;
+  if (!confirm(`删除工作区「${taskId}」？\n\n导入的目录只摘链接，源项目不会被动；自建目录会连同里面的文件一起删掉。`)) return;
+  try {
+    const r = await api('/api/coding/workspace/' + encodeURIComponent(taskId), { method: 'DELETE' });
+    if (r.success === false) throw new Error(r.error || '删除失败');
+    toast('已删除工作区 ' + taskId);
+    const wasCurrent = taskId === CURRENT_TASK;
+    await loadWorkspaces();
+    if (wasCurrent) {
+      CURRENT_TASK = '';
+      ACTIVE_FILE = '';
+      OPEN_FILES = OPEN_FILES.filter(f => parseKey(f).taskId !== taskId);
+      document.getElementById('c-task').textContent = '（未选）';
+      document.getElementById('tree').innerHTML = '<div class="empty">选个工作区</div>';
+      document.getElementById('tree-note').textContent = '';
+      document.getElementById('tabs').innerHTML = '';
+      document.getElementById('code-view').textContent = '';
+      document.getElementById('code-meta').textContent = '未打开文件';
+      renderWorkspaces();
+      if (TASKS[0]) await selectTask(TASKS[0].taskId);
+      else renderTrust();
+    }
+    if (RIGHT_TAB === 'settings') renderSettings();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ===== 右栏：文件 / 历史 / 设置 三分区 =====
+function switchRightTab(name) {
+  RIGHT_TAB = name || 'files';
+  document.querySelectorAll('#rtabs .rtab').forEach(b => b.classList.toggle('active', b.dataset.rtab === RIGHT_TAB));
+  document.getElementById('rp-files').style.display = RIGHT_TAB === 'files' ? 'flex' : 'none';
+  document.getElementById('rp-history').style.display = RIGHT_TAB === 'history' ? 'flex' : 'none';
+  document.getElementById('rp-settings').style.display = RIGHT_TAB === 'settings' ? 'flex' : 'none';
+  const note = document.getElementById('tree-note');
+  note.textContent = RIGHT_TAB === 'files' ? (CURRENT_TASK || '') : (RIGHT_TAB === 'history' ? '按运行回放' : '');
+  if (RIGHT_TAB === 'history') loadHistoryPanel();
+  if (RIGHT_TAB === 'settings') renderSettings();
+}
+
+function switchHistTab(name) {
+  HIST_TAB = name === 'files' ? 'files' : 'runs';
+  document.querySelectorAll('#hist-seg button').forEach(b => b.classList.toggle('on', b.dataset.hist === HIST_TAB));
+  document.getElementById('hist-runs').style.display = HIST_TAB === 'runs' ? 'block' : 'none';
+  document.getElementById('hist-files').style.display = HIST_TAB === 'files' ? 'block' : 'none';
+  loadHistoryPanel();
+}
+
+function switchSetSec(name) {
+  document.querySelectorAll('#set-nav button').forEach(b => b.classList.toggle('on', b.dataset.sec === name));
+  document.querySelectorAll('#rp-settings .set-sec').forEach(s => s.classList.toggle('on', s.id === 'sec-' + name));
+}
+
+function loadHistoryPanel() {
+  return HIST_TAB === 'runs' ? loadRuns() : loadFileChanges();
+}
+
+function reloadHistoryPanel() {
+  loadHistoryPanel();
+  toast('已刷新');
+}
+
+// ---- 历史：运行回放 ----
+async function loadRuns() {
+  const box = document.getElementById('hist-runs');
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const st = await api('/api/coding/loop/status');
+    // 运行历史是全局文件，这里按「我名下的工作区」过滤，避免把别人的目标显示出来
+    const mine = new Set(TASKS.map(t => t.taskId));
+    RUNS = (Array.isArray(st.recent) ? st.recent : [])
+      .filter(r => r && r.id && (!mine.size || mine.has(r.taskId)));
+    renderRuns();
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+function statusBadge(status) {
+  const map = {
+    running: ['执行中', 'warn'],
+    awaiting_input: ['等你回答', 'warn'],
+    passed: ['通过', 'ok'],
+    failed: ['未通过', 'bad'],
+    stopped: ['已停止', ''],
+    error: ['出错', 'bad']
+  };
+  const hit = map[status] || [status || '未知', ''];
+  return `<span class="badge ${hit[1]}">${esc(hit[0])}</span>`;
+}
+
+function renderRuns() {
+  const box = document.getElementById('hist-runs');
+  if (!RUNS.length) { box.innerHTML = '<div class="empty">还没有运行记录</div>'; return; }
+  box.innerHTML = RUNS.map(r => `<div class="run-item${r.id === REPLAY_RUN ? ' active' : ''}" onclick="openRun('${jsq(r.id)}')">
+    <div class="ri-top">
+      ${statusBadge(r.status)}
+      <span>${esc(r.taskId || '')}</span>
+      <span style="margin-left:auto">${esc((r.startedAt || '').replace('T', ' ').slice(5, 16))}</span>
+    </div>
+    <div class="ri-goal">${esc(r.goal || '（无目标）')}</div>
+    <div id="replay-${esc(r.id)}"></div>
+  </div>`).join('');
+}
+
+// 展开/收起某次运行的事件流（对话追溯的数据源是 data/coding/transcripts/<runId>.jsonl）
+async function openRun(runId) {
+  if (!runId) return;
+  const collapsing = REPLAY_RUN === runId;
+  REPLAY_RUN = collapsing ? '' : runId;
+  renderRuns();
+  if (collapsing) return;
+  const box = document.getElementById('replay-' + runId);
+  if (!box) return;
+  box.innerHTML = '<div class="replay" onclick="event.stopPropagation()"><div class="replay-head">加载事件流…</div></div>';
+  try {
+    const data = await api('/api/coding/runs/' + encodeURIComponent(runId) + '?limit=2000');
+    if (data.success === false) throw new Error(data.error || '读取失败');
+    const events = Array.isArray(data.events) ? data.events : [];
+    const body = events.map(renderEvent).filter(Boolean).join('');
+    box.innerHTML = `<div class="replay" onclick="event.stopPropagation()">
+      <div class="replay-head"><b>事件回放</b><span>${events.length} 条</span>
+        <button class="mini" style="margin-left:auto;padding:1px 8px;font-size:11px;" onclick="openRun('${jsq(runId)}')">收起</button>
+      </div>
+      <div class="replay-body">${body || '<div class="empty">这次运行没有留下事件</div>'}</div>
+    </div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="replay" onclick="event.stopPropagation()"><div class="replay-head">${esc(e.message)}</div></div>`;
+  }
+}
+
+function brief(v, n) {
+  const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const max = n || 160;
+  return s.length > max ? s.slice(0, max) + '…' : s;
+}
+
+// 转录事件 → 一行回放。字段名对齐 CodingLoop.emitEvent / OutputModule.onEvent
+function renderEvent(ev) {
+  if (!ev || !ev.kind) return '';
+  const k = ev.kind;
+  if (k === 'run_start') return `<div class="rp-ev k">▶ 开跑 · ${esc(ev.model || '')} · 目标：${esc(brief(ev.goal, 200))}</div>`;
+  if (k === 'iteration') return `<div class="rp-ev k">— 第 ${esc(ev.iteration != null ? ev.iteration : '?')} 轮${ev.nodeId ? ' · 节点 ' + esc(ev.nodeId) : ''} —</div>`;
+  if (k === 'assistant') return `<div class="rp-ev">${esc(brief(ev.text, 600))}</div>`;
+  if (k === 'thinking') return `<div class="rp-ev k">💭 ${esc(brief(ev.text, 300))}</div>`;
+  if (k === 'tool_call') return `<div class="rp-ev tool">🔧 ${esc(ev.name || '')} ${esc(brief(ev.args ? JSON.stringify(ev.args) : '', 240))}</div>`;
+  if (k === 'tool_result') return `<div class="rp-ev tool${ev.ok === false ? ' err' : ''}">${ev.ok === false ? '✕' : '↳'} ${esc(ev.name || '')} ${esc(brief(ev.output, 400))}</div>`;
+  if (k === 'check') return `<div class="rp-ev ${ev.ok ? 'ok' : 'err'}">判据${ev.ok ? '通过' : '未通过'}：${esc(brief(ev.reason, 300))}</div>`;
+  if (k === 'node') return `<div class="rp-ev k">节点 ${esc(ev.nodeId || '')} · ${ev.ok ? '通过' : '未通过'}${ev.reason ? ' · ' + esc(brief(ev.reason, 160)) : ''}</div>`;
+  if (k === 'stage') return `<div class="rp-ev k">阶段 ${esc(ev.stageId || '')} · ${ev.ok ? '通过' : '未通过'}</div>`;
+  if (k === 'ask') return `<div class="rp-ev k">❓ 等你回答：${esc(brief((ev.questions || []).map(q => q.question || q.title || q).join(' / '), 300))}</div>`;
+  if (k === 'answers') return `<div class="rp-ev k">🙋 已回答</div>`;
+  if (k === 'run_end') return `<div class="rp-ev ${ev.status === 'passed' ? 'ok' : 'err'}">■ 结束 · ${esc(ev.status || '')}${ev.error ? ' · ' + esc(brief(ev.error, 200)) : ''}</div>`;
+  if (k === 'error') return `<div class="rp-ev err">⚠ ${esc(brief(ev.message || ev.error, 300))}</div>`;
+  return '';
+}
+
+// ---- 历史：文件改动 ----
+function actionLabel(action) {
+  return ({ create: '新建', overwrite: '覆盖', patch: '打补丁', write: '写入' })[action] || action || '写入';
+}
+
+async function loadFileChanges() {
+  const box = document.getElementById('hist-files');
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const url = '/api/coding/file-history?limit=200' + (CURRENT_TASK ? '&taskId=' + encodeURIComponent(CURRENT_TASK) : '');
+    const r = await api(url);
+    FILE_CHANGES = Array.isArray(r.changes) ? r.changes : [];
+    renderFileChanges();
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+function renderFileChanges() {
+  const box = document.getElementById('hist-files');
+  if (!FILE_CHANGES.length) {
+    box.innerHTML = `<div class="empty">${CURRENT_TASK ? '这个工作区还没有文件改动' : '还没有文件改动'}</div>`;
+    return;
+  }
+  box.innerHTML = FILE_CHANGES.map((c, i) => {
+    const delta = (c.beforeBytes != null && c.afterBytes != null)
+      ? `${c.beforeBytes}→${c.afterBytes} B`
+      : (c.afterBytes != null ? `${c.afterBytes} B` : '');
+    return `<div class="file-item" onclick="openHistoryFile(${i})" title="${esc(c.path || '')}">
+      <span class="badge">${esc(actionLabel(c.action))}</span>
+      <span class="fi-path">${esc(c.path || '')}</span>
+      <span class="fi-meta">${esc((c.at || '').replace('T', ' ').slice(5, 16))}<br>${esc(delta)}</span>
+    </div>`;
+  }).join('');
+}
+
+// 点文件改动 → 切回「文件」分区并打开该文件（sandbox/ 下的旧路径可能已不存在，会给出提示）
+function openHistoryFile(i) {
+  const c = FILE_CHANGES[i];
+  if (!c || !c.path) return;
+  if (!CURRENT_TASK) { toast('先选一个工作区', true); return; }
+  switchRightTab('files');
+  openFile(c.path);
+}
+
+function openFileHistory() {
+  HIST_TAB = 'files';
+  document.querySelectorAll('#hist-seg button').forEach(b => b.classList.toggle('on', b.dataset.hist === 'files'));
+  document.getElementById('hist-runs').style.display = 'none';
+  document.getElementById('hist-files').style.display = 'block';
+  switchRightTab('history');
+}
+
+// ---- 设置 ----
+async function renderSettings() {
+  const modelSel = document.getElementById('c-model');
+  const curModel = modelSel ? modelSel.value : '';
+  document.getElementById('set-model').textContent = curModel
+    ? `${curModel}${MODELS.length ? '（可选：' + MODELS.join(' / ') + '）' : ''}`
+    : '（未加载）';
+  const thinking = document.getElementById('c-thinking');
+  const iters = document.getElementById('c-iters');
+  document.getElementById('set-loop').textContent =
+    `思考${thinking && thinking.value === 'enabled' ? '开' : '关'} · 最多 ${iters ? (iters.value || '?') : '?'} 轮`;
+  document.getElementById('set-ws').textContent = CURRENT_TASK || '（未选）';
+  document.getElementById('set-ws-dir').textContent = currentWorkspaceDir() || '—';
+  document.getElementById('set-user').textContent = ME ? `${ME.username}（${ME.role}）` : '—';
+
+  // 信任三档：与顶栏同一份状态（setTrust 改完回来重渲染这一块）
+  const trustBox = document.getElementById('set-trust');
+  trustBox.innerHTML = [['readonly', '只读'], ['ask', '询问'], ['auto', '放手']].map(([v, label]) =>
+    `<button class="${TRUST === v ? 'primary' : ''}"${CURRENT_TASK ? '' : ' disabled'} onclick="setTrust('${v}').then(renderSettings)">${label}</button>`
+  ).join('');
+
+  // 自定义 API 状态（与主界面共用同一份配置）
+  const state = document.getElementById('set-api-state');
+  state.textContent = '读取中…';
+  try {
+    const r = await api('/api/user/custom-api');
+    const c = r.config || null;
+    const on = !!(c && c.enabled && c.apiKey);
+    state.textContent = c ? `${c.model || '未填模型'} · ${on ? '已启用' : '未启用'}` : '未配置';
+    state.style.color = on ? 'var(--green)' : 'var(--dim)';
+  } catch (e) { state.textContent = '读取失败'; }
+
+  // 文件追踪：条数按当前工作区统计
+  const cnt = document.getElementById('set-track-count');
+  if (!CURRENT_TASK) { cnt.textContent = '（未选工作区）'; return; }
+  cnt.textContent = '读取中…';
+  try {
+    const r = await api('/api/coding/file-history?taskId=' + encodeURIComponent(CURRENT_TASK) + '&limit=500');
+    cnt.textContent = `${Array.isArray(r.changes) ? r.changes.length : 0} 条改动记录`;
+  } catch (e) { cnt.textContent = '读取失败'; }
+}
+
+function deleteCurrentWorkspace() {
+  if (!CURRENT_TASK) { toast('先选一个工作区', true); return; }
+  deleteWorkspace(CURRENT_TASK);
 }
 
 async function createWorkspace() {
@@ -859,6 +1282,9 @@ async function selectTask(taskId) {
   const active = parseKey(ACTIVE_FILE);
   if (active.taskId === CURRENT_TASK && active.path) openFile(active.path);
   else { document.getElementById('code-view').textContent = ''; document.getElementById('code-meta').textContent = '未打开文件'; }
+  // 右栏停在历史/设置时，切工作区要把内容跟着换过来
+  if (RIGHT_TAB === 'history') { REPLAY_RUN = ''; loadHistoryPanel(); }
+  if (RIGHT_TAB === 'settings') renderSettings();
 }
 
 async function loadTrust() {
@@ -1187,6 +1613,21 @@ function hydrateCurrent(cur) {
   });
 }
 
+// 新开对话：只清空当前工作区的对话流，不删后端任何记录——每次运行都有独立 runId 与转录，
+// 右侧「历史」随时可回放。执行中 / 等回答时不允许清（否则提问卡和停止入口一起消失）。
+function newChat() {
+  if (RUNNING) { toast('正在执行，先点停止再开新对话', true); return; }
+  if (!confirm('清空当前对话流，开一段新对话？\n本次运行记录仍可在右侧「历史」里回放。')) return;
+  document.getElementById('chat').innerHTML = '<div class="msg sys">在下面写下目标，她会带着编码工具自己迭代到通过判据。<br>每一步的模型正文、工具调用与结果都会实时落在这一栏。</div>';
+  // 清屏后旧的工具卡 / 审批去重表都不能再指向已移除的 DOM 节点
+  toolCards.clear();
+  pendingToolCard = null;
+  seenApprovals = {};
+  STOPPING = false;
+  document.getElementById('loop-state').textContent = '空闲';
+  toast('已开新对话');
+}
+
 function setRunning(running) {
   RUNNING = running;
   document.getElementById('btn-send').disabled = running;
@@ -1384,7 +1825,7 @@ async function confirmImport() {
     closeImportModal();
     await loadWorkspaces();
     await selectTask(r.taskId || taskId);
-    toast('目录已导入为工作区');
+    toast(r.warning ? `目录已导入，但${r.warning}` : '目录已导入为工作区');
   } catch (e) { hint.textContent = e.message; hint.style.color = 'var(--red)'; }
 }
 

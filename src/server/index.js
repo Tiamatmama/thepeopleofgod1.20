@@ -145,6 +145,7 @@ app.use((req, res, next) => {
 });
 
 const InputModule = require('../core/input');
+const { scrubUserText } = require('../core/textGuard');
 const MemoryModule = require('../core/memory');
 const { writeServerLock, clearServerLock } = require('../storage/writeLock');
 const EmotionModule = require('../core/emotion');
@@ -152,8 +153,15 @@ const EmotionLedger = require('../core/emotionLedger');
 // 表情投影层：情绪快照 → VAD / 表情 / 分层动作（纯函数，单向依赖，不回写情绪）
 const expressionProjection = require('../core/expressionProjection');
 const GalgameModule = require('../core/galgame');
-const OutputModule = require('../core/output');
 const SystemNarrator = require('../core/narrator');
+// 通道装配层：角色 / 互动 / 沙箱 / QQ / B站 各一套运行时，器官仍只有一份真值
+const {
+  createRoleRuntime,
+  createInteractionRuntime,
+  createSandboxRuntime,
+  createQQRuntime,
+  createBiliRuntime
+} = require('./runtimes');
 const ScheduleStore = require('../core/schedule');
 const BackupManager = require('../core/backup');
 const { CIDEEngine } = require('../core/cide');
@@ -180,6 +188,8 @@ const VectorLearner = require('../learning/vectorLearner');
 const DialogueRetriever = require('../learning/dialogueRetriever');
 const KnowledgeRetriever = require('../learning/knowledgeRetriever');
 const AppointmentBook = require('../core/appointmentBook');
+const PrivateLife = require('../core/privateLife');
+const { GameTable } = require('../core/gameTable');
 
 const processManager = new ProcessManager();
 // 系统框架工具注册表：把进程管理、代码完整性校验等能力暴露给大模型（function calling）
@@ -196,7 +206,21 @@ const sessionManager = new SessionManager();
 const cideEngine = new CIDEEngine();
 // 📅 事件簿：从聊天里提取约定/日程，到点前叮嘱、过点后追问；挂在正式回复与自主发言两条链路上
 const appointmentBook = new AppointmentBook();
-const outputModule = new OutputModule(memoryModule, sessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
+// 🏠 私生活档案：每天 22 点后替她补写「今天」——做了什么、心情、日记、没说出口的话。
+// 与正式回复和自主发言共用同一实例，保证两边读到的是同一天的生活
+const privateLife = new PrivateLife();
+// 🎲 陪她玩：骰子 / 猜拳 / 猜数字，输赢在服务端按确定规则判，赢了加好感；只在内存里存一局
+const gameTable = new GameTable();
+// 运行时共用的器官依赖：只传引用，运行时内部不再 new 器官
+const runtimeDeps = { memoryModule, cideEngine, toolRegistry, appointmentBook, emotionModule, sessionManager, privateLife };
+// 角色运行时：她自己的那条线（自主发言 / 私生活 / 日程 / 人设资产）
+const roleRuntime = createRoleRuntime(runtimeDeps);
+// 互动运行时：用户↔角色这一轮对话。共用会话库（历史接得上），但输出模块与场景独立
+const interactionRuntime = createInteractionRuntime(runtimeDeps);
+// 沙箱运行时：编程闭环 / 竞赛评委。只借器官，不写情绪、不碰私生活
+const sandboxRuntime = createSandboxRuntime(runtimeDeps);
+// 角色运行时的输出模块就是原有 outputModule 的语义（供动态/点赞/游戏等旁路复用）
+const outputModule = roleRuntime.outputModule;
 // 📱 社交平台（网页端限定的群聊大厅）：让不同角色在一起闲聊。
 // 与 QQ / B 站链路完全无关，也不读写任何长期记忆或会话历史，只落 data/social_plaza/。
 const socialPlaza = new SocialPlaza({
@@ -219,7 +243,8 @@ researchAgent.start();
 // 底模走 Qwen 通道（在主聊链路之外启用，不切主会话）
 const codingLoop = new CodingLoop({
     coding: toolRegistry.coding,
-    outputModule,
+    // 沙箱运行时的输出实例：与互动对话互不共享工具上下文与快照缓存
+    outputModule: sandboxRuntime.outputModule,
     toolRegistry,
     sessionManager
 });
@@ -247,7 +272,7 @@ codingWorkers.sandboxAgents = sandboxAgents;
 const codingCompetition = new CodingCompetition({
     coding: toolRegistry.coding,
     codingLoop,
-    judge: CodingCompetition.createModelJudge({ outputModule, model: 'deepseek' })
+    judge: CodingCompetition.createModelJudge({ outputModule: sandboxRuntime.outputModule, model: 'deepseek' })
 });
 // 沙箱进化闸：只有白名单模块 + 已钉基线才允许自动进化；参数档过闸自动生效，
 // 工具档过闸只落待审等人拍板。默认关（data/evolution/gate.json 的 enabled）。
@@ -279,6 +304,8 @@ const systemNarrator = new SystemNarrator(memoryModule, {
     schedule: scheduleStore,
     knowledgeRetriever,
     appointmentBook,
+    // 🏠 私生活：自主发言的由头可以来自她自己的生活，而不只是用户最后那句话
+    privateLife,
     // 🫀 情绪模块：自主发言被冷落 / 被回应时，把这条「自己的遭遇」回流成情绪涟漪（默认关）
     emotionModule,
     // 供 CIDE 内部思考读取当前情绪与关系阶段（自主发言没有外部输入，需要环境上下文）
@@ -292,7 +319,9 @@ const systemNarrator = new SystemNarrator(memoryModule, {
             emotionIntensity: typeof emotionState?.intensity === 'number' ? emotionState.intensity : 0,
             relationStage: relationshipStatus?.stage || 'STRANGER',
             // 关系说法直接取自关系账本，供自主发言按真实亲疏演，不另立一份映射
-            relationStageName: relationshipStatus?.stageName || ''
+            relationStageName: relationshipStatus?.stageName || '',
+            // 好感分进门控：关系还生分时，她主动找你的频率会被压低
+            affinityScore: typeof relationshipStatus?.score === 'number' ? relationshipStatus.score : null
         };
     }
 });
@@ -370,25 +399,24 @@ const securityModule = new SecurityModule();
 
 // B站直播桥接：每个观众一份独立会话，落在 data/bili_sessions/，
 // 和网页端存档、QQ 桥接存档都分开，互相不覆盖
-const biliSessionManager = new SessionManager({
-    storagePath: path.join(__dirname, '../../data/bili_sessions'),
-    archivePath: path.join(__dirname, '../../data/bili_archives'),
-    dedupeByName: false
-});
-const biliOutputModule = new OutputModule(memoryModule, biliSessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
+const biliRuntime = createBiliRuntime(runtimeDeps);
 const biliBridge = new BiliLiveBridge({
-    biliSessionManager,
+    biliSessionManager: biliRuntime.sessionManager,
     roleSourceManager: sessionManager, // 角色设定跟网页端那份走
     inputModule,
     memoryModule,
     emotionModule,
     emotionLedger,
     galgameModule,
-    outputModule: biliOutputModule,
+    outputModule: biliRuntime.outputModule,
     ttsModule
 });
 // 桥接的每一条消息（弹幕 / 回复 / 状态）都推给网页端，皮套页与调试面板共用同一条通道
 biliBridge.on('message', (payload) => broadcastOutput(payload));
+
+// QQ 运行时：独立会话库 + 独立私生活 + 独立输出实例。
+// 装配留在本层，qq/bridge.js 只消费，不再在路由文件里 require 阶段自建一套。
+const qqRuntime = createQQRuntime(runtimeDeps);
 
 // 取客户端 IP。Express 在 IPv4 连接上可能给成 ::ffff:127.0.0.1 这种形式，先剥掉前缀
 function getClientIp(req) {
@@ -783,6 +811,16 @@ async function processInput(data) {
   if (data && !data.timestamp) {
     data.timestamp = Date.now();
   }
+  // 唯一输入闸门：先把肉眼不可见的字符剥掉，再往下走。
+  // 放在这里而不是 output.js，是因为这条原文还会被写进历史、记忆、情绪、日程——
+  // 只清 prompt 不清存档，下一轮从历史里又把它读回来，等于没防。
+  if (data && typeof data.data === 'string') {
+    const scrubbed = scrubUserText(data.data);
+    if (scrubbed.changed) {
+      console.warn(`[输入防护] 移除 ${scrubbed.removed.length} 类隐形字符：${scrubbed.removed.join(' ')}`);
+      data.data = scrubbed.text;
+    }
+  }
   devTool.logSendData(data);
   
   try {
@@ -866,7 +904,8 @@ async function processInput(data) {
     try {
       // 必须把该会话当前的关系档位带进去：传 null 会让 output.js 一律回退成 STRANGER，
       // 结果关系早已到 LOVER、系统提示词里却还写着「陌生（刚认识）」，角色只能演陌生人
-      output = await outputModule.generateOutputAsync(
+      // 互动运行时：本轮的输出实例与场景独立，会话库/情绪/记忆仍与其他通道共享
+      output = await interactionRuntime.outputModule.generateOutputAsync(
         emotionState, 
         galgameModule.getCurrentRelationship(sessionId, userIdentifier), // 本轮好感度变化在下方 updateRelationship 才生效，这就是本次回复应依据的关系
         outputData, 
@@ -874,7 +913,8 @@ async function processInput(data) {
         sessionId,
         userId,
         userApiConfig,
-        personaScope
+        personaScope,
+        interactionRuntime.scenePrompt
       );
       console.log('outputModule.generateOutputAsync 返回');
     } catch (outputError) {
@@ -1016,6 +1056,9 @@ require('./routes/aiConfig')(app, { requireHost, serverError, inputModule, outpu
 // 研究平台（她的免授权自留地）路由（已抽到 ./routes/research，依赖经 ctx 注入）
 require('./routes/research')(app, { requireHost, serverError, toolRegistry, researchAgent });
 
+// 开源方案准入通道：单通道评审页（页面 public/intake.html）
+require('./routes/intake')(app, { requireHost, serverError });
+
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
 require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, authModule, createReadTools });
 
@@ -1032,6 +1075,19 @@ require('./routes/session')(app, {
 
 // 社交平台（网页端群聊大厅；QQ / B 站链路不引用）
 require('./routes/social')(app, { requireLogin, serverError, socialPlaza });
+
+// 她的动态（朋友圈）：读流 / 点赞 / 评论；内容取自私生活档案，不建新存储
+require('./routes/feed')(app, { requireLogin, serverError, privateLife, sessionManager, outputModule });
+
+// 大神蒸馏 + 圆桌：联网取公开语料 → 产人格 → 二次筛查 → 多人讨论（搜索/抓取复用 toolRegistry）
+require('./routes/experts')(app, { requireLogin, serverError, toolRegistry });
+
+// 陪她玩：开局 / 出手 / 认输；判定走 gameTable，赢了写好感度
+// 这是用户↔角色的互动，出口用互动运行时（场景提示与工具策略跟自主生活分开）
+require('./routes/games')(app, { requireLogin, serverError, gameTable, galgameModule, sessionManager, outputModule: interactionRuntime.outputModule });
+
+// 她们的闲话：只读群聊大厅的影子印象，展示角色之间互相留下的印象（不新增存储、不调模型）
+require('./routes/gossip')(app, { requireLogin, serverError, socialPlaza, sessionManager });
 
 // 中转站：OpenAI / Anthropic 兼容入口 + 管理接口（已抽到 ./routes/relay，依赖经 ctx 注入）
 require('./routes/relay')(app, { requireLogin, serverError, relayHub, isHostRequest });
@@ -1057,7 +1113,10 @@ require('./routes/globalConfig')(app, { requireLogin, serverError, globalConfig,
 require('./qq/onebotRoutes')(app, { requireAdmin, serverError, oneBotConfig, oneBotClient, validateServiceUrl });
 const { startQQProactiveSpeech } = require('./qq/bridge')(app, {
     oneBotClient, memoryModule, sessionManager, cideEngine, toolRegistry,
-    appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule
+    appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule,
+    // QQ 的会话库/输出实例/私生活由运行时统一装配，桥接只消费
+    qqRuntime,
+    requireAdmin
 });
 
 // B站直播 + TTS 路由（已抽到 ./bilibili，依赖经 ctx 注入）

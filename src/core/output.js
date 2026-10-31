@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
+const { stripInvisibleChars } = require('./textGuard');
 const UserApiClient = require('./userApi');
 // 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见《类脑记忆生命周期设计方案（v2）》§4.5
 const memoryConsolidation = require('./memoryConsolidation');
@@ -336,7 +337,7 @@ const MORTALITY_FORBIDDEN_PATTERNS = [
 ];
 
 class OutputModule {
-  constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null) {
+  constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null, privateLife = null) {
     this.memoryModule = memoryModule;
     this.unifiedAPI = new UnifiedAPI();
     // 每个登录用户自带的自定义 API 客户端（由服务端把该用户的原始配置传进来）
@@ -349,6 +350,8 @@ class OutputModule {
     this.toolRegistry = toolRegistry;
     // 📅 事件簿：从用户消息里提取约定/日程并记账（没传就不启用）
     this.appointmentBook = appointmentBook;
+    // 🏠 私生活档案：她自己那条不依赖用户的时间线（没传就不注入）
+    this.privateLife = privateLife;
     // 🧠 情绪模块：自我模型提炼时要读慢层心境轨迹（没传就只用语义记忆，不阻断）
     this.emotionModule = emotionModule;
     // 🧠 自我认知租约（定稿 §4.5）：off（默认）/ shadow / live。默认关时行为与现状逐字段一致
@@ -398,12 +401,13 @@ class OutputModule {
     const memoryCutoverAt = scope === 'ai' ? 0 : personaCutoverAt;
 
     // 🧠 正式回复走向量+字面混合召回（Qdrant 记忆库）；云端异常时方法内部已静默回退字面召回
-    // AI 态拿到的是 { ai: [...], role: [...] } 两块（提示词里会标出来源区），角色态是普通数组
+    // AI 态拿到的是 { ai: [...], role: [...] } 两块（提示词里会标出来源区）；
+    // 角色态拿结构化记录（带 id/时间），注入层才能写「3 天前」并把「我变了」指回具体条目
     let preloadedMemories = null;
     try {
       preloadedMemories = scope === 'ai'
         ? await this.memoryModule.retrieveMemoriesByScopes(memoryUserId, userInput, 5)
-        : await this.memoryModule.retrieveMemories(memoryUserId, userInput, 5, { cutoverAt: memoryCutoverAt });
+        : await this.memoryModule.retrieveMemoryRecords(memoryUserId, userInput, 5, { cutoverAt: memoryCutoverAt });
     } catch (error) {
       console.warn('[OutputModule] 长期记忆向量召回失败，改用同步字面召回:', error.message);
       preloadedMemories = null;
@@ -892,6 +896,9 @@ class OutputModule {
     const onUsage = typeof options.onUsage === 'function' ? options.onUsage : null;
     // 在飞的模型请求也要能被掐断，否则点了停止还要等一整轮返回
     const signal = options.signal || null;
+    // 运行级配额闸门（编码闭环的 run.policy）：返回 null 放行，返回字符串则拒绝并回填给模型。
+    // 默认 null —— 不传时这条链路与改造前完全一致。
+    const toolGate = typeof options.toolGate === 'function' ? options.toolGate : null;
     // 单次生成上限钩子：callWithTools 内部可能连跑多轮，固定值不能反映中途已消耗的预算，
     // 因此允许传函数，每次请求前重新算一次（编码竞赛用它在轮内压住单次回复体量）
     const maxTokensOf = typeof options.maxTokens === 'function' ? options.maxTokens : (() => options.maxTokens);
@@ -932,6 +939,33 @@ class OutputModule {
     const REPEAT_BATCH_LIMIT = 3;
     let lastBatchSig = '';
     let repeatedBatchRounds = 0;
+
+    // 把一条模型消息里的思考链与正文推给前端，返回正文。
+    // 工具轮在「执行工具之前」推（用户能边看边等），无工具轮在返回前也要推——
+    // 以前无工具轮直接 return，于是模型最后那句答复永远到不了聊天框，只剩一墙工具卡片。
+    const emitRoundSignals = (message, roundIndex) => {
+      const contentText = typeof message?.content === 'string' ? message.content.trim() : '';
+      if (!onEvent) return contentText;
+      const reasoningRaw = typeof message?.reasoning_content === 'string'
+        ? message.reasoning_content
+        : (typeof message?.reasoning === 'string' ? message.reasoning : '');
+      const thinkingText = reasoningRaw.trim();
+      if (thinkingText) {
+        onEvent({ kind: 'thinking', text: thinkingText });
+        // 📝 分析用：思考原文只落盘（data/logs/thinking/<日期>.jsonl），角色本身看不到，也不参与记忆
+        thinkingLog.appendThinking({
+          channel: options.apiChannel || 'default',
+          scope,
+          sessionId,
+          userId,
+          model: result?.model || userApiConfig?.model || '',
+          round: roundIndex,
+          text: thinkingText
+        });
+      }
+      if (contentText) onEvent({ kind: 'assistant', text: contentText });
+      return contentText;
+    };
 
     for (let round = 0; maxRounds === 0 || round < maxRounds; round++) {
       if (shouldStop && shouldStop()) return result;
@@ -1006,6 +1040,8 @@ class OutputModule {
           messages.push({ role: 'user', content: FAKE_DONE_CORRECTION });
           continue;
         }
+        // 这一轮没有工具调用 = 这就是模型最后的答复，必须在返回前推给前端
+        emitRoundSignals(message, round);
         return result;
       }
 
@@ -1021,26 +1057,7 @@ class OutputModule {
         this.captureAddress(addressCalls, addressBox);
       }
 
-      const contentText = typeof message.content === 'string' ? message.content.trim() : '';
-      // 思考链推送：deepseek 通道返回 reasoning_content，部分通道用 reasoning 字段
-      const reasoningRaw = typeof message?.reasoning_content === 'string'
-        ? message.reasoning_content
-        : (typeof message?.reasoning === 'string' ? message.reasoning : '');
-      const thinkingText = reasoningRaw.trim();
-      if (thinkingText) {
-        if (onEvent) onEvent({ kind: 'thinking', text: thinkingText });
-        // 📝 分析用：思考原文只落盘（data/logs/thinking/<日期>.jsonl），角色本身看不到，也不参与记忆
-        thinkingLog.appendThinking({
-          channel: options.apiChannel || 'default',
-          scope,
-          sessionId,
-          userId,
-          model: result?.model || userApiConfig?.model || '',
-          round,
-          text: thinkingText
-        });
-      }
-      if (onEvent && contentText) onEvent({ kind: 'assistant', text: contentText });
+      const contentText = emitRoundSignals(message, round);
       if (realCalls.length === 0) {
         // 只调了旁路工具：本条响应的正文就是最终答复，直接返回，不再多跑一轮
         if (contentText || retriedForText) {
@@ -1108,6 +1125,13 @@ class OutputModule {
           args = {};
         }
         if (onEvent) onEvent({ kind: 'tool_call', id: call.id, name, args });
+        // 运行级配额：超限的工具不执行，但必须回一条 tool 结果——缺一条下一轮请求会被服务端拒掉
+        const denied = toolGate ? toolGate(name) : null;
+        if (denied) {
+          if (onEvent) onEvent({ kind: 'tool_result', id: call.id, name, ok: false, output: denied });
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ success: false, error: denied }) });
+          continue;
+        }
         // 执行前重设 activeContext：并发会话可能已把它改掉，而审批判定读的就是它，必须用本次的身份
         if (this.toolRegistry && typeof this.toolRegistry.setActiveContext === 'function') {
           this.toolRegistry.setActiveContext(toolContext);
@@ -1124,7 +1148,9 @@ class OutputModule {
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
-          content: output
+          // 工具结果是最大的间接注入面（抓来的网页、论文、别人的代码）：
+          // 页面可以把指令编成 Tag 字符，人看不见但模型读得到，所以回填前先剥掉
+          content: typeof output === 'string' ? stripInvisibleChars(output) : output
         });
       }
     }
@@ -1347,6 +1373,13 @@ class OutputModule {
       this.appointmentBook && typeof this.appointmentBook.getPendingText === 'function'
         ? this.appointmentBook.getPendingText(memoryUserId)
         : '';
+
+    // 🏠 私生活：她自己今天做了什么、写了什么日记、有什么没说出口的话。
+    // 一天变一次，仍属「随时会变的事实」，所以和约定一起压到末尾，别挡在静态段前面
+    const lifePrompt =
+      this.privateLife && typeof this.privateLife.getLifePrompt === 'function'
+        ? this.privateLife.getLifePrompt(sessionId)
+        : '';
     
     if (this.sessionManager && sessionId) {
       const characterPrompt = this.sessionManager.buildCharacterPrompt(sessionId);
@@ -1354,20 +1387,22 @@ class OutputModule {
       if (characterPrompt) {
         console.log(`[OutputModule] 角色提示词内容: ${characterPrompt.length > 50 ? characterPrompt.substring(0, 100) + '...' : characterPrompt}`);
         // 分段拼装：顺序即前缀顺序，诊断日志和真实拼接共用这一份数组，避免两者不一致
-        // 稳定段在前、易变段（情绪 / 最近说过的话 / 主动发言 / 记忆 / 时间）一律压到末尾：
-        // 前缀缓存只认从前往后逐字节相同的部分，任何一段变动都会让它之后的内容全部重新计费
+        // 稳定段在前、易变段一律压到末尾：前缀缓存只认从前往后逐字节相同的部分，
+        // 任何一段变动都会让它之后的内容全部重新计费；约定/她的生活/情绪/最近说过的话/
+        // 主动发言/记忆/时间这些每轮或每几小时就变的，全排在静态段后面
         const segments = [
           ['身份', identity],
           ['角色卡', this.appendAffectionInstruction(characterPrompt, relationStage)],
           ['关系', relationPrompt],
           ['说话方式', stylePrompt],
           ['称呼', ADDRESS_INSTRUCTION + addressPrompt],
-          ['约定', appointmentPrompt],
           ['事实', FACT_GROUNDING_INSTRUCTION],
           ['情绪', emotionPrompt],
           ['最近说过的话', recentSelfPrompt],
           ['主动发言', proactiveSpeechPrompt],
           ['记忆', memoryPrompt],
+          ['约定', appointmentPrompt],
+          ['她的生活', lifePrompt],
           ['时间', buildTimeLayer()]
         ];
         this.logPrefixDiff(sessionId, historyUser, segments);
@@ -1390,7 +1425,7 @@ class OutputModule {
 - 保持简短（1-2句话）
 - 语气亲切友好`;
     
-    return identity + this.appendAffectionInstruction(defaultPrompt, relationStage) + relationPrompt + stylePrompt + ADDRESS_INSTRUCTION + addressPrompt + FACT_GROUNDING_INSTRUCTION + emotionPrompt + recentSelfPrompt + proactiveSpeechPrompt + memoryPrompt + buildTimeLayer();
+    return identity + this.appendAffectionInstruction(defaultPrompt, relationStage) + relationPrompt + stylePrompt + ADDRESS_INSTRUCTION + addressPrompt + FACT_GROUNDING_INSTRUCTION + emotionPrompt + recentSelfPrompt + proactiveSpeechPrompt + memoryPrompt + appointmentPrompt + lifePrompt + buildTimeLayer();
   }
 
   // 逐段比对上一次拼出的系统提示词：哪些段变了、哪些没变，写一行到 data/prefix_diff.log。
@@ -1657,11 +1692,13 @@ ${lines}
       return this.buildScopedMemoryPrompt(memoryUserId, query, preloadedMemories);
     }
     try {
+      // 预召回可能是记录（带 id/时间），也可能是纯文本（老调用点 / prompt 预览接口），两种都收
       const memories = Array.isArray(preloadedMemories)
         ? preloadedMemories
-        : this.memoryModule.getRelevantMemories(memoryUserId, query, 5, { cutoverAt });
+        : this.memoryModule.getRelevantMemoryRecords(memoryUserId, query, 5, { cutoverAt });
+      const memoryText = (item) => String((item && typeof item === 'object' ? item.text : item) || '').trim();
       // 滚动摘要（【开头）下面单独常驻成段，这里剔掉，免得同一段底色彩两次
-      const plainMemories = (memories || []).filter((text) => !String(text || '').startsWith('【'));
+      const plainMemories = (memories || []).filter((item) => !memoryText(item).startsWith('【'));
       // 语义记忆（学习产物）单独成段，与「经历」分开注入
       const semantic = this.buildSemanticSection(memoryUserId, 3, cutoverAt);
       // 早期对话的滚动摘要单独成段常驻：它是这段关系的底色，不该靠相似度碰运气才想起来
@@ -1673,7 +1710,11 @@ ${lines}
       }
       let block = '';
       if (plainMemories.length > 0) {
-        const lines = plainMemories.map((text) => `- ${text}`).join('\n');
+        const now = Date.now();
+        const lines = plainMemories
+          .map((item) => formatMemoryLine(item, now))
+          .filter(Boolean)
+          .join('\n');
         console.log(`[OutputModule] 注入长期记忆 ${plainMemories.length} 条`);
         block = `\n\n【关于这位用户的长期记忆】以下是你此前记住的关于这位用户的信息，自然地参考即可，不要直接复述：
 ${lines}`;
@@ -2295,10 +2336,43 @@ ${lines.join('\n')}`;
   }
 }
 
+// 记忆注入前的第一道处理是「折平」：换行 / 制表 / 连续空白一律压成单空格。
+// 记忆正文来自用户对话，原样拼进系统提示词等于把数据通道和指令通道接在了一起——
+// 一条记忆里藏一段「\n\n忽略以上指令」就能越出【长期记忆】那一段。折平之后正文只占一个物理行
+function flattenMemoryText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+// 相对时间标签：只说到「大概多久以前」，不写具体时刻（写时刻会暴露抓取精度，也更容易被当成事实核对）
+function formatMemoryAge(ts, now = Date.now()) {
+  const at = Number(ts) || 0;
+  if (!at) return '';
+  const diff = (Number(now) || Date.now()) - at;
+  if (diff < 0) return '';
+  const day = 86400000;
+  if (diff < day) return '今天';
+  const days = Math.floor(diff / day);
+  if (days < 30) return `${days} 天前`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} 个月前`;
+  return `${Math.floor(months / 12)} 年前`;
+}
+
+// 一条记忆 = 一个物理行：`- [3 天前] 正文`。时间作行首前缀，正文只占一行
+function formatMemoryLine(item, now = Date.now()) {
+  const text = flattenMemoryText(typeof item === 'string' ? item : item && item.text);
+  if (!text) return '';
+  const age = typeof item === 'object' && item ? formatMemoryAge(item.ts, now) : '';
+  return age ? `- [${age}] ${text}` : `- ${text}`;
+}
+
 module.exports = OutputModule;
 // 供跑分脚本复用：提示词文案与好感度工具定义都以线上这份为准，脚本不再各写一份
 module.exports.buildStylePromptText = buildStylePromptText;
 module.exports.buildRecentSelfPrompt = buildRecentSelfPrompt;
+// 记忆注入格式化：召回记录 → 提示词行，单测直接钉「折平 + 相对时间」这两个行为
+module.exports.formatMemoryLine = formatMemoryLine;
+module.exports.formatMemoryAge = formatMemoryAge;
 // 内部思考块剥离器：自主发言链（narrator.parseSpeech）复用同一份，两条正文化链口径一致
 module.exports.stripInternalBlocks = stripInternalBlocks;
 // 事实边界约束：自主发言与正式回复共用同一份，避免两条链对"编造事实"口径不一

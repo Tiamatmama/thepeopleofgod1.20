@@ -12,6 +12,7 @@ const SkillLibrary = require('./skills');
 const { AutoToolStore } = require('./autoToolStore');
 const { runWebCheck } = require('./webCheck');
 const { runHealthCheck } = require('./healthCheck');
+const { stripInvisibleChars } = require('./textGuard');
 const { runDeploy } = require('./deploy');
 
 // 把 HTML 实体还原成普通字符（联网工具解析网页时用）
@@ -214,11 +215,12 @@ function parseTestOutput(output) {
   };
 }
 
-// 进 prompt 前的字段级脱敏：把密钥前缀与绝对路径换成占位符。
-// 失败文本来自被测代码，属不可信内容，原样进 system prompt = 把不可信数据喂进最高信任区。
-// 因此顺序固定为「先脱敏，再放开截断」。
+// 进 prompt 前的字段级脱敏：先剥掉肉眼不可见的字符，再把密钥前缀与绝对路径换成占位符。
+// 失败文本来自被测代码、网页与外部数据，属不可信内容，原样进 system prompt = 把不可信数据
+// 喂进最高信任区；Tag 字符/零宽字符还能把指令藏成「看不见的一行」，所以必须最先剥离。
+// 顺序固定为「先剥隐形字符、再脱敏、最后截断」。
 function sanitizeForPrompt(text) {
-  let out = String(text == null ? '' : text);
+  let out = stripInvisibleChars(String(text == null ? '' : text));
   out = out.replace(/\bsk-[A-Za-z0-9_-]{6,}/g, 'sk-***');
   out = out.replace(/\bAKIA[0-9A-Z]{12,}/g, 'AKIA***');
   out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer ***');
@@ -235,6 +237,15 @@ function boundText(text, maxBytes) {
   if (Buffer.byteLength(s, 'utf8') <= limit) return s;
   const trimmed = Buffer.from(s, 'utf8').slice(0, limit).toString('utf8').replace(/\uFFFD+$/, '');
   return `${trimmed}…`;
+}
+
+// 测试目录是验收标准的载体：工人不许改它，否则「跑通」可以靠改测试伪造。
+// 按「路径段」判定，不做子串匹配——src/test-helper.js 这种正常名字必须放行。
+// 原始请求路径与解析后的相对路径都看：test/../src/a.js 解析后虽变成 src/a.js，意图仍是碰 test/，fail-closed。
+function isProtectedTestPath(...candidates) {
+  return candidates.some((p) => String(p == null ? '' : p)
+    .split(/[\\/]+/)
+    .some(seg => seg.toLowerCase() === 'test'));
 }
 
 // 暴露给大模型的系统框架能力（OpenAI function calling 规范）
@@ -1266,6 +1277,12 @@ const CODE_TRUST_TOOLS = new Set([
   'code_deploy'
 ]);
 
+// run.policy 的计数口径：只算「真正落盘改文件」的工具。
+// 跑测试/看 diff/部署不占写配额——它们各有自己的成本模型，混在一起会让上限失去可解释性。
+const CODE_WRITE_TOOLS = new Set(['code_apply_patch', 'code_write_file', 'code_write']);
+// 只读检索类：读文件 / 看目录 / 搜索 / 建符号索引
+const CODE_READ_TOOLS = new Set(['code_read', 'code_read_range', 'code_list_dir', 'code_search', 'code_find_symbol', 'code_find_refs', 'code_repo_map']);
+
 // 角色自己的记忆空间：归档文件与长期记忆文件允许模型直接写入，不弹人工授权
 // （写到这里的内容只影响角色记忆，不碰系统与其它数据）
 const SELF_WRITABLE_DIRS = [
@@ -2281,7 +2298,8 @@ class ToolRegistry {
       full: keepFull,
       write: !!(opts && opts.write),
       lockKey: opts && opts.lockKey,
-      timeoutMs: timeout
+      timeoutMs: timeout,
+      allowedRoots: opts && opts.allowedRoots
     });
   }
 
@@ -2323,12 +2341,86 @@ class ToolRegistry {
     }
   }
 
-  // 搜索：优先 SearXNG（若配置了自建/公共实例，聚合多家引擎更准更隐私），
+  // 搜索链路：DeepSeek 官方 Search / Fetch（/v1/tools/search、/v1/tools/fetch），与模型共用一把 key。
+  // 这两个接口由 DeepSeek 自研搜索引擎在服务端抓正文，不依赖本机网络能不能连谷歌/Bing，
+  // 所以放在所有搜索源前面；设 DEEPSEEK_TOOLS=false 可关掉。后面依次是 SearXNG、Tavily、免 key 回退。
+  deepseekToolsBase() {
+    return String(process.env.DEEPSEEK_TOOLS_URL || 'https://api.deepseek.com/v1/tools').replace(/\/+$/, '');
+  }
+
+  deepseekToken() {
+    if (String(process.env.DEEPSEEK_TOOLS || '').toLowerCase() === 'false') return '';
+    const token = String(process.env.DEEPSEEK_BEARER_TOKEN || '').trim();
+    if (!token || token === 'your_deepseek_api_key_here') return '';
+    return token;
+  }
+
+  // 命中结果就返回统一结构；没 key / 没结果 / 报错都返回 null，交给后面的源继续降级
+  async deepseekSearch(keyword, max) {
+    const token = this.deepseekToken();
+    if (!token) return null;
+    try {
+      const response = await this.axiosRequest('post', `${this.deepseekToolsBase()}/search`, {
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        data: { query: keyword, count: max },
+        timeout: 20000
+      });
+      const list = (response.data && response.data.results) || [];
+      if (!list.length) return null;
+      return {
+        success: true,
+        provider: 'deepseek',
+        query: keyword,
+        results: list.slice(0, max).map(item => ({
+          title: item.title || '',
+          url: item.url || '',
+          content: String(item.summary || item.snippet || '').slice(0, 600)
+        }))
+      };
+    } catch (error) {
+      console.warn(`[ToolRegistry] DeepSeek 搜索失败，继续尝试其它源: ${error.message}`);
+      return null;
+    }
+  }
+
+  // 服务端抓取并直接返回 Markdown 正文；网页本身打不开、是 JS 壳或被反爬拦时用它兜底
+  async deepseekFetch(rawUrl, limit) {
+    const token = this.deepseekToken();
+    if (!token) return null;
+    const check = validateFetchTarget(rawUrl);
+    if (!check.ok) return null;
+    try {
+      const response = await this.axiosRequest('post', `${this.deepseekToolsBase()}/fetch`, {
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        data: { url: check.url },
+        timeout: 30000
+      });
+      const data = response.data || {};
+      const text = String(data.content || '').trim();
+      if (text.length < 200) return null;
+      return {
+        success: true,
+        url: check.url,
+        provider: 'deepseek',
+        contentType: 'text/markdown',
+        title: String(data.title || ''),
+        chars: text.length,
+        truncated: text.length > limit,
+        content: text.slice(0, limit)
+      };
+    } catch (error) {
+      console.warn(`[ToolRegistry] DeepSeek Fetch 失败: ${error.message}`);
+      return null;
+    }
+  }
+
   // 其次用配置了 key 的搜索服务（Tavily），没有 key 时回退到免 key 的 Bing/DuckDuckGo
   async webSearch(query, count) {
     if (!query) return { success: false, error: '缺少 query 参数' };
     const keyword = String(query);
     const max = Math.max(1, Math.min(10, parseInt(count, 10) || 5));
+    const deepseek = await this.deepseekSearch(keyword, max);
+    if (deepseek) return deepseek;
     const searxngUrl = String(process.env.SEARXNG_URL || '').trim();
     if (searxngUrl) {
       try {
@@ -2519,6 +2611,11 @@ class ToolRegistry {
       const contentType = String(response?.headers?.['content-type'] || '');
       const raw = typeof response?.data === 'string' ? response.data : JSON.stringify(response?.data);
       const text = /json|text\/plain/i.test(contentType) ? raw : htmlToText(extractMainContent(raw));
+      // 直连拿到的是登录墙/JS 壳（正文太短）时，交给 DeepSeek Fetch 再抓一次
+      if (text.length < 400) {
+        const alt = await this.deepseekFetch(target, limit);
+        if (alt) return alt;
+      }
       const truncated = text.length > limit;
       return {
         success: true,
@@ -2529,6 +2626,8 @@ class ToolRegistry {
         content: text.slice(0, limit)
       };
     } catch (error) {
+      const alt = await this.deepseekFetch(target, limit);
+      if (alt) return alt;
       return { success: false, url: target, error: `抓取失败: ${error.message}` };
     }
   }
@@ -2665,7 +2764,20 @@ class ToolRegistry {
     const name = String(args.name || '').trim();
     if (!name) return { success: false, error: '缺少 name 参数：脚本文件名' };
     const language = path.extname(name).toLowerCase() === '.js' ? 'node' : 'python';
-    return this.coding.resolveWorkspaceScript(name, language, String(args.code || ''));
+    const code = String(args.code || '');
+    const result = this.coding.resolveWorkspaceScript(name, language, code);
+    // 扁平脚本沙箱也要留痕：它没有 taskId，路径前缀 workspace/ 以示与 git 工作区区分
+    if (result && result.success) {
+      this.coding.recordFileChange({
+        userId: this.codingUserId(args),
+        taskId: '',
+        runId: (this.activeContext && this.activeContext.runId) || args.runId || '',
+        path: `workspace/${path.basename(name)}`,
+        action: 'write',
+        afterBytes: Buffer.byteLength(code, 'utf8')
+      });
+    }
+    return result;
   }
 
   codeRead(args = {}) {
@@ -2931,6 +3043,9 @@ class ToolRegistry {
     const userId = this.codingUserId(args);
     const resolved = this.coding.resolveInWorkspace(userId, args.taskId, args.path);
     if (!resolved.success) return resolved;
+    if (isProtectedTestPath(args.path, resolved.rel)) {
+      return { success: false, error: `禁止改动测试目录（${resolved.rel}）：验收标准由人来定，不能靠改测试“跑通”` };
+    }
     const edits = Array.isArray(args.edits) ? args.edits : [];
     if (!edits.length) return { success: false, error: '缺少 edits：至少要有一块 { oldText, newText }' };
     let original;
@@ -2960,6 +3075,16 @@ class ToolRegistry {
     } catch (error) {
       return { success: false, error: `写回失败: ${error.message}` };
     }
+    // 文件历史：自己记账（路径/时间/动作/字节），不依赖 git
+    this.coding.recordFileChange({
+      userId,
+      taskId: resolved.taskId,
+      runId: (this.activeContext && this.activeContext.runId) || args.runId || '',
+      path: resolved.rel,
+      action: 'patch',
+      beforeBytes: Buffer.byteLength(original, 'utf8'),
+      afterBytes: Buffer.byteLength(content, 'utf8')
+    });
     return {
       success: true,
       taskId: resolved.taskId,
@@ -3022,7 +3147,10 @@ class ToolRegistry {
     const command = String(args.command || '').trim();
     if (!command) return { success: false, error: '缺少 command 参数' };
     const timeoutMs = Math.max(1000, Math.min(parseInt(args.timeoutMs, 10) || 300000, 1800000));
-    const result = await this.runCommand(command, base, timeoutMs, { full: true, write: true });
+    // allowedRoots 把这个工作区的真实目录一起放行：导入的工作区是 junction，
+    // 真实路径落在项目外，只按 projectRoot 判定会被沙箱直接拒成「工作目录不可用」
+    this.coding.ensureSandboxAccess(base);
+    const result = await this.runCommand(command, base, timeoutMs, { full: true, write: true, allowedRoots: [base] });
     // 原始输出（未截断）落本地日志；计数按原文解析——汇总行在输出末尾，截断后会丢
     const rawText = `${result.rawStdout || ''}\n${result.rawStderr || ''}`;
     const logPath = this.writeTestLog(args, command, result, rawText);
@@ -3141,6 +3269,9 @@ class ToolRegistry {
     if (!taskId) return { success: false, error: '缺少 taskId 参数' };
     const resolved = this.coding.resolveInWorkspace(userId, taskId, args.path);
     if (!resolved.success) return resolved;
+    if (isProtectedTestPath(args.path, resolved.rel)) {
+      return { success: false, error: `禁止改动测试目录（${resolved.rel}）：验收标准由人来定，不能靠改测试“跑通”` };
+    }
     const content = String(args.content == null ? '' : args.content);
     const bytes = Buffer.byteLength(content, 'utf8');
     if (bytes > 1024 * 1024) {
@@ -3157,7 +3288,17 @@ class ToolRegistry {
     } else {
       fs.mkdirSync(path.dirname(resolved.path), { recursive: true });
     }
+    const beforeBytes = existed ? fs.statSync(resolved.path).size : null;
     fs.writeFileSync(resolved.path, content, 'utf8');
+    this.coding.recordFileChange({
+      userId,
+      taskId,
+      runId: (this.activeContext && this.activeContext.runId) || args.runId || '',
+      path: resolved.rel,
+      action: existed ? 'overwrite' : 'create',
+      beforeBytes,
+      afterBytes: bytes
+    });
     return { success: true, taskId, path: resolved.rel, bytes, created: !existed };
   }
 
@@ -3617,4 +3758,4 @@ class ToolRegistry {
   }
 }
 
-module.exports = { ToolRegistry, buildIdentityLayer, buildTimeLayer, TOOL_DEFINITIONS, parseBingRss, extractMainContent, parseTestOutput, sanitizeForPrompt, boundText };
+module.exports = { ToolRegistry, buildIdentityLayer, buildTimeLayer, TOOL_DEFINITIONS, parseBingRss, extractMainContent, parseTestOutput, sanitizeForPrompt, boundText, isProtectedTestPath, CODE_WRITE_TOOLS, CODE_READ_TOOLS };

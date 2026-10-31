@@ -517,7 +517,9 @@ class ProactiveDrive {
   }
 
   // 发言评分 = 表达欲 E + Φ 价值 + 情绪唤醒度 + 社会动机 + 冷却期状态 ± 情绪 − 打扰惩罚
-  evaluate({ idleMs = Infinity, emotion = 'calm', workspaceValue = 0, continuing = false } = {}) {
+  // affinityScore 是她与对方此刻的好感分：越生分越克制，越熟越敢主动。
+  // 不传就按 1 处理，没接关系数据的调用方行为不变。
+  evaluate({ idleMs = Infinity, emotion = 'calm', workspaceValue = 0, continuing = false, affinityScore = null } = {}) {
     const now = Date.now();
     this.elapse(now);
 
@@ -548,16 +550,20 @@ class ProactiveDrive {
 
     const mood = EMOTION_SPEAK_MODIFIER[emotion] || 0;
 
+    // 关系系数：0 分生分 → 打七折；满分 → 略高于原值。只压意愿，不改别的驱动力
+    const closeness = Number.isFinite(affinityScore) ? clamp01(affinityScore / 100) : null;
+    const affinityFactor = closeness === null ? 1 : 0.7 + 0.45 * closeness;
+
     const score = clamp01(
-      0.4 * this.expression +
-      0.2 * clamp01(workspaceValue) +
-      0.15 * this.arousal +
-      0.15 * this.social +
-      0.1 * cooldownState * idleFade +   // 冷却状态 × 用户刚说完的衰减
-      mood -
-      penalty -
-      valuePenalty -
-      extraCooldownPenalty
+      (0.4 * this.expression +
+        0.2 * clamp01(workspaceValue) +
+        0.15 * this.arousal +
+        0.15 * this.social +
+        0.1 * cooldownState * idleFade +   // 冷却状态 × 用户刚说完的衰减
+        mood -
+        penalty -
+        valuePenalty -
+        extraCooldownPenalty) * affinityFactor
     );
 
     const threshold = continuing ? this.continueThreshold : this.threshold;
@@ -580,6 +586,9 @@ class ProactiveDrive {
     if (score < threshold) {
       warnings.push(`发言意愿 ${score.toFixed(2)} 未过阈值 ${threshold}`);
     }
+    if (closeness !== null && closeness < 0.2) {
+      warnings.push('关系还很生疏，主动开口的意愿已按亲疏压过');
+    }
 
     return {
       // 弱限制：不再让 CIDE 硬挡 narrator；shouldSpeak 始终 true（或 score 极低才给 false 作为可选提醒）
@@ -599,7 +608,8 @@ class ProactiveDrive {
         penalty,
         valuePenalty,
         extraCooldownPenalty,
-        ignoredStreak
+        ignoredStreak,
+        affinityFactor
       }
     };
   }
@@ -955,7 +965,9 @@ class CIDEEngine {
       idleMs: typeof context.idleMs === 'number' ? context.idleMs : Infinity,
       emotion: context.emotion || 'calm',
       continuing: !!context.continuing,
-      workspaceValue: this.workspaceValue(sessionId)
+      workspaceValue: this.workspaceValue(sessionId),
+      // 关系亲疏也要进门控：刚认识就别那么自来熟，熟了才敢多开口
+      affinityScore: typeof context.affinityScore === 'number' ? context.affinityScore : null
     });
   }
 

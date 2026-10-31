@@ -1,7 +1,7 @@
 const UserApiClient = require('./userApi');
 const { UnifiedAPI } = require('./api');
 const { CIDEEngine } = require('./cide');
-const { buildIdentityLayer } = require('./toolRegistry');
+const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
 const ScheduleStore = require('./schedule');
 // 内部思考块剥离器与主对话链（output.parseAffectionChange）共用同一份，两条正文化链口径一致
 const { stripInternalBlocks, FACT_GROUNDING_INSTRUCTION } = require('./output');
@@ -132,6 +132,14 @@ class SystemNarrator {
     this.knowledgeRetriever = options.knowledgeRetriever || null;
     // 📅 事件簿：聊天里记下的约定/日程，到点前叮嘱、过点后追问（没传就不启用这条通道）
     this.appointmentBook = options.appointmentBook || null;
+    // 已经因为「找不到主人会话」而记过日志的事件 id，避免每轮 tick 都刷同一条
+    this.unroutableAppointments = new Set();
+    // 事件簿只投给哪些会话：QQ 侧只有管理员会被登记成可主动私聊的对象，
+    // 不设限的话会把非管理员的约定投进一个没人接收的会话，白白标成「已提醒」
+    this.appointmentSessionFilter =
+      typeof options.appointmentSessionFilter === 'function' ? options.appointmentSessionFilter : null;
+    // 🏠 私生活档案：她自己那条不依赖用户的时间线（没传就既不生成也不注入）
+    this.privateLife = options.privateLife || null;
     // 🫀 情绪模块：供内部信号回流（自主发言被冷落 / 被回应 → 情绪涟漪）。未注入则整条回流静默
     this.emotionModule = options.emotionModule || null;
 
@@ -351,11 +359,20 @@ class SystemNarrator {
   }
 
   // 基础频率：20 句/小时 线性衰减到 5 句/小时
-  baseRatePerHour(idleMs) {
-    if (idleMs <= RECENT_WINDOW_MS) return MAX_PER_HOUR_RECENT;
-    if (idleMs >= IDLE_WINDOW_MS) return MAX_PER_HOUR_IDLE;
-    const ratio = (idleMs - RECENT_WINDOW_MS) / (IDLE_WINDOW_MS - RECENT_WINDOW_MS);
-    return MAX_PER_HOUR_RECENT - ratio * (MAX_PER_HOUR_RECENT - MAX_PER_HOUR_IDLE);
+  // 再按关系亲疏缩放上限：生分时压到 45%，熟了最多比满额松 15%，不会突破 MAX_PER_HOUR_RECENT
+  baseRatePerHour(idleMs, affinityScore = null) {
+    let base;
+    if (idleMs <= RECENT_WINDOW_MS) {
+      base = MAX_PER_HOUR_RECENT;
+    } else if (idleMs >= IDLE_WINDOW_MS) {
+      base = MAX_PER_HOUR_IDLE;
+    } else {
+      const ratio = (idleMs - RECENT_WINDOW_MS) / (IDLE_WINDOW_MS - RECENT_WINDOW_MS);
+      base = MAX_PER_HOUR_RECENT - ratio * (MAX_PER_HOUR_RECENT - MAX_PER_HOUR_IDLE);
+    }
+    if (!Number.isFinite(affinityScore)) return base;
+    const closeness = Math.max(0, Math.min(1, affinityScore / 100));
+    return Math.max(1, Math.min(MAX_PER_HOUR_RECENT, base * (0.45 + 0.7 * closeness)));
   }
 
   countLastHour(state) {
@@ -398,6 +415,9 @@ class SystemNarrator {
 
   async tick() {
     if (this.isTicking) return;
+    // 🏠 她过日子不依赖有没有人开着页面，所以这一步放在 hasClients 之前；
+    // 但内部仍按「22 点后 + 当天没写过 + 三天内有对话」三重条件自我节制
+    await this.tickLife();
     // 没有任何页面在看着时不必燃烧 API 额度
     if (!this.hasClients()) return;
 
@@ -494,8 +514,8 @@ class SystemNarrator {
       return;
     }
 
-    // 兜底硬上限：无论驱动力怎么算，每小时都不许超过这个句数
-    const rate = this.baseRatePerHour(idleMs);
+    // 兜底硬上限：无论驱动力怎么算，每小时都不许超过这个句数（亲疏只缩放这个上限）
+    const rate = this.baseRatePerHour(idleMs, context.affinityScore);
     if (this.countLastHour(state) >= rate) return;
 
     // 主闸门：CIDE 的自主发言驱动力
@@ -505,7 +525,8 @@ class SystemNarrator {
       const gate = this.cide.evaluateProactiveSpeech(sessionId, {
         idleMs,
         emotion: context.emotion || 'calm',
-        continuing: !!state.continuing
+        continuing: !!state.continuing,
+        affinityScore: context.affinityScore
       });
       this.gateStats.ticks += 1;
       if (!gate.shouldSpeak) {
@@ -555,6 +576,17 @@ class SystemNarrator {
     return { excited: happy >= EXCITED_HAPPY_MIN || level >= EXCITED_AROUSAL_MIN, happy, level };
   }
 
+  // 🏠 到点替她补写「今天」的私人生活：每个会话每天最多一次，失败静默
+  async tickLife() {
+    if (!this.privateLife || typeof this.privateLife.tick !== 'function') return;
+    if (!this.sessionManager) return;
+    try {
+      await this.privateLife.tick({ sessionManager: this.sessionManager });
+    } catch (error) {
+      console.warn('[SystemNarrator] 私生活生成失败（不影响发言）:', error.message);
+    }
+  }
+
   // 时间表到点检查：走的是同一条主动发言通道，但不吃频率分档的额度上限
   async tickSchedule() {
     if (!this.scheduleStore) return;
@@ -602,11 +634,15 @@ class SystemNarrator {
     if (due.length === 0) return;
 
     for (const { appointment, kind, minutesAway } of due) {
-      // 找到这个约定所属用户的会话；找不到就先标掉，免得每轮都扫
+      // 找到这个约定所属用户的会话；找不到就留着下轮再看，绝不退到别人的会话去说
       const target = this.findSessionForUser(appointment.userId);
       if (!target) {
-        console.log(`[事件簿] 「${appointment.event}」到点了但没有对应会话，跳过本次`);
-        this.appointmentBook.markSpoken(appointment, kind);
+        // 不标掉：这条约定可能属于另一个 narrator（如 QQ 侧），或者主人还没回来。
+        // 一旦标掉，等主人真出现时也永远不会再提醒；这里只记一次日志，下轮继续等。
+        if (!this.unroutableAppointments.has(appointment.id)) {
+          this.unroutableAppointments.add(appointment.id);
+          console.log(`[事件簿] 「${appointment.event}」到点了但没有对应会话，先留着（不跨会话顶替）`);
+        }
         continue;
       }
       const { sessionId, state } = target;
@@ -629,21 +665,35 @@ class SystemNarrator {
     }
   }
 
-  // 按 userId 找会话（事件簿是跟着用户走的）：优先会话主人匹配，其次最近聊过的
+  // 按 userId 找会话（事件簿是跟着用户走的）：只认会话主人匹配。
+  // 对不上就放弃这次投递——宁可漏一条提醒，也不能把 A 的约定讲给 B。
   findSessionForUser(userId) {
     if (!this.sessionManager || typeof this.sessionManager.getAllSessions !== 'function') return null;
-    const sessions = this.sessionManager.getAllSessions().filter((s) => s && s.sessionId);
-    for (const session of sessions) {
-      const users = Object.values(session.users || {});
-      const owner = users.find((u) => u && (u.isCreator || u.userId)) ;
-      if (owner && owner.userId === userId) {
-        return { sessionId: session.sessionId, state: this.ensureState(session.sessionId) };
-      }
+    const key = String(userId || '').trim();
+    if (!key) return null;
+    // 记忆键可能带分区后缀（__role / __ai）或人设世代后缀（@lineage），比对前先剥掉
+    const bare = (value) => String(value || '').replace(/__(?:role|ai)$/, '').replace(/@[^@]*$/, '');
+    const owners = this.sessionManager
+      .getAllSessions()
+      .filter((s) => s && s.sessionId)
+      .filter((s) => !this.appointmentSessionFilter || this.appointmentSessionFilter(s.sessionId))
+      .map((session) => {
+        const owner = Object.values(session.users || {}).find((u) => u && (u.isCreator || u.userId));
+        return { session, owner };
+      })
+      .filter((item) => item.owner && item.owner.userId);
+
+    const exact = owners.find((item) => String(item.owner.userId) === key);
+    if (exact) {
+      return { sessionId: exact.session.sessionId, state: this.ensureState(exact.session.sessionId) };
     }
-    // 事件簿的 userId 可能是 memory 侧的 key（user_xxx / qq_xxx），与会话主人对不上时退回最近聊过的
-    const recent = this.pickScheduleSession();
-    if (!recent) return null;
-    return { sessionId: recent, state: this.ensureState(recent) };
+
+    const loose = owners.filter((item) => bare(item.owner.userId) === bare(key));
+    if (loose.length === 1) {
+      const sessionId = loose[0].session.sessionId;
+      return { sessionId, state: this.ensureState(sessionId) };
+    }
+    return null;
   }
 
   async speak(sessionId, state, options = {}) {
@@ -746,10 +796,14 @@ class SystemNarrator {
 
     const context = this.getContext ? this.getContext(sessionId, state.userId) : {};
     const idleMinutes = Math.round((Date.now() - state.lastUserMessageAt) / 60000);
+    // 征询也要看好感：关系还很生分时，她不该像熟人一样主动凑上去
+    const affinityHint = typeof context.affinityScore === 'number'
+      ? `，好感 ${Math.round(context.affinityScore)} 分`
+      : '';
     const prompt = `${characterPrompt}
 
 【此刻的一次征询】现在是 ${this.formatClock(Date.now())}，距离用户上一条消息过去 ${idleMinutes} 分钟。
-你此刻的情绪是 ${context.emotion || 'calm'}（强度 ${Number(context.emotionIntensity) || 0}），关系阶段 ${context.relationStage || 'STRANGER'}。
+你此刻的情绪是 ${context.emotion || 'calm'}（强度 ${Number(context.emotionIntensity) || 0}），关系阶段 ${context.relationStage || 'STRANGER'}${affinityHint}。
 现在没有新消息，是你自己想不想主动开口的时刻。先在心里过三件事：
 1. 你此刻到底是什么状态：手上在做什么、心里是什么滋味
 2. 有没有真想对他说的事：是刚冒出来的念头，还是只是「好像该说点什么」
@@ -1131,11 +1185,15 @@ class SystemNarrator {
 6. 不要重复最近已经说过的话`
       : idleSituation;
 
-    // 关系层：独自开口时也要落在该会话真实的亲疏上，否则关系早已很近仍会退回「刚认识」的客套
+    // 关系层：独自开口时也要落在该会话真实的亲疏上，否则关系早已很近仍会退回「刚认识」的客套。
+    // 好感分一并写进来：同一个阶段里，刚入段和快到下一段，语气不该一样
+    const affinityHint = typeof context.affinityScore === 'number'
+      ? `，好感 ${Math.round(context.affinityScore)} 分`
+      : '';
     const relationPrompt = context.relationStageName
       ? `
 
-【你与对方的关系】当前关系阶段：${context.relationStage || '未知'}（${context.relationStageName}）。你主动开口时的称呼、语气和分寸都要与这个亲疏程度一致，不要退回刚认识时的客气。`
+【你与对方的关系】当前关系阶段：${context.relationStage || '未知'}（${context.relationStageName}${affinityHint}）。你主动开口时的称呼、语气和分寸都要与这个亲疏程度一致，不要退回刚认识时的客气。`
       : '';
 
     // 称呼是既定事实：主动开口也必须用同一个叫法。这里只读取已经定下来的称呼（认定走正式回复那条链路），
@@ -1174,11 +1232,17 @@ class SystemNarrator {
       ? this.cide.buildEvidenceInstruction(evidenceCards)
       : '';
 
+    // 🏠 私生活：她自己今天做了些什么。开口时可以有由头从自己的生活里来，
+    // 而不是每次都只能从用户最后那句话里找话说
+    const lifePrompt = this.privateLife && typeof this.privateLife.getLifePrompt === 'function'
+      ? this.privateLife.getLifePrompt(sessionId)
+      : '';
+
     // 稳定段在前、易变段在后：前缀缓存只认逐字节相同的前缀，
     // 记忆 / 最近说过的话 / 思考策略 / 素材 / 情境 / 作息时间 这些每轮都变的内容一律压到末尾
-    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
+    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${lifePrompt}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
 ${situation}${daypartPrompt}
-
+${buildTimeLayer()}
 在正文最后另起一行，附加一个 JSON：{"continue": true} 或 {"continue": false}
    - 你说完了就返回 false（默认。人不是每次开口都要连着讲好几轮）
    - 只有当手里那件事确实还没讲完、而且你还想接着说，才返回 true`;
@@ -1287,6 +1351,32 @@ ${situation}${daypartPrompt}
   // 🧠 接入主对话记忆：与 output.generateOutputAsync 完全同一条召回路径。
   // 同一个 scoped userId、同一个人设换代时间点（cutoverAt）、同一批长期/语义/自我模型记忆，
   // 最终由 outputModule.buildMemoryPrompt 拼成统一格式——自主发言与正式回复看到的是同一份档案。
+  // 🫀 无查询召回：她要主动开口时没人给她线索，那就用「她此刻心里压着的事」当线索。
+  // 只取现成状态里最像「念头」的两样：没说出口的话（分量最重的几条）、被晾着的体感。
+  // 读不到就返回空数组——召回退回「补最近」，绝不因为状态缺失而阻断开口。
+  buildStateRecallWords(sessionId) {
+    const words = [];
+    try {
+      if (this.privateLife && typeof this.privateLife.load === 'function') {
+        const data = this.privateLife.load(sessionId) || {};
+        (Array.isArray(data.days) ? data.days : [])
+          .flatMap(day => (Array.isArray(day && day.unspoken) ? day.unspoken : []))
+          .filter(item => item && item.text)
+          .sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0))
+          .slice(0, 2)
+          .forEach(item => words.push(String(item.text).trim().slice(0, 40)));
+      }
+      if (this.cide && typeof this.cide.getDrive === 'function') {
+        const drive = this.cide.getDrive(sessionId) || {};
+        if (Number(drive.ignoredStreak) > 0) words.push('被晾着 没人理');
+        if (Number(drive.expression) >= 0.6) words.push('想说话 憋着');
+      }
+    } catch {
+      // 状态读失败只意味着「这轮没有状态线索」，不能让她因此失声
+    }
+    return words.filter(Boolean);
+  }
+
   async buildMainMemoryPrompt(sessionId, userId, query = '') {
     if (!this.memoryModule || !userId) return '';
 
@@ -1300,7 +1390,9 @@ ${situation}${daypartPrompt}
 
     let preloaded = null;
     try {
-      preloaded = await this.memoryModule.retrieveMemories(scopedUserId, query, 5, { cutoverAt });
+      // 有话说 → 按她这句话召回；没话说（主动开口）→ 按她自己此刻的状态召回
+      const stateWords = String(query || '').trim() ? [] : this.buildStateRecallWords(sessionId);
+      preloaded = await this.memoryModule.retrieveMemories(scopedUserId, query, 5, { cutoverAt, stateWords });
     } catch (error) {
       console.error('[SystemNarrator] 召回长期记忆失败:', error.message);
       preloaded = null;
@@ -1372,18 +1464,20 @@ ${situation}${daypartPrompt}
           ? this.cide.evaluateProactiveSpeech(st.sessionId, {
               idleMs,
               emotion: context.emotion || 'calm',
-              continuing: !!st.continuing
+              continuing: !!st.continuing,
+              affinityScore: context.affinityScore
             })
           : null;
         return {
           sessionId: st.sessionId,
           idleMinutes: Math.round(idleMs / 60000),
-          ratePerHour: Math.round(this.baseRatePerHour(idleMs) * 10) / 10,
+          ratePerHour: Math.round(this.baseRatePerHour(idleMs, context.affinityScore) * 10) / 10,
           sentLastHour: this.countLastHour(st),
           unlimited: !!st.continuing,
           // 自主发言驱动力：此刻的开口意愿、阈值，以及 CIDE 软提醒（弱限制，仅展示不拦门）
           speechUrge: gate ? Math.round(gate.score * 100) / 100 : null,
           speechThreshold: gate ? gate.threshold : null,
+          affinity: typeof context.affinityScore === 'number' ? context.affinityScore : null,
           ignoredStreak: gate ? gate.breakdown.ignoredStreak : null,
           warnings: gate ? gate.warnings : []
         };

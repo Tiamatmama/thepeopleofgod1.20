@@ -159,6 +159,31 @@ app.get('/api/coding/runs', requireCodingUser, (req, res) => {
     }
 });
 
+// 单次运行的完整事件流（对话追溯/回放）：读 data/coding/transcripts/<runId>.jsonl
+app.get('/api/coding/runs/:runId', requireCodingUser, (req, res) => {
+    try {
+        res.json(toolRegistry.coding.readTranscript(req.params.runId, req.query.limit));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 文件改动账本：路径/时间/动作/字节，按当前用户（可选 taskId）过滤
+app.get('/api/coding/file-history', requireCodingUser, (req, res) => {
+    try {
+        res.json({
+            success: true,
+            changes: toolRegistry.coding.readFileChanges({
+                userId: codingOwner(req),
+                taskId: req.query.taskId,
+                limit: req.query.limit
+            })
+        });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
 app.post('/api/coding/open-vscode', requireCodingUser, async (req, res) => {
     try {
         res.json(await toolRegistry.openInVscode(toolRegistry.coding.workspace));
@@ -721,6 +746,15 @@ app.post('/api/coding/workspace/create', requireCodingUser, (req, res) => {
             result.trust = trust.success ? trust.level : undefined;
         }
         res.json(result);
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 删除工作区：junction/符号链接只摘链接，真实目录才递归删（详见 CodingCenter.deleteWorkspace）
+app.delete('/api/coding/workspace/:taskId', requireCodingUser, (req, res) => {
+    try {
+        res.json(toolRegistry.coding.deleteWorkspace(codingOwner(req), req.params.taskId));
     } catch (error) {
         serverError(res, error);
     }

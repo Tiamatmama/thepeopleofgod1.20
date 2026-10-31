@@ -23,6 +23,13 @@ const TOPIC_CONTINUITY_MS = 10 * 60 * 1000; // 10 分钟内的连续对话默认
 const TOPIC_EXPAND_MAX_PER_TOPIC = 2;       // 每个话题最多额外补几条兄弟记忆
 const TOPIC_EXPAND_MAX_TOTAL = 3;           // 一次召回最多额外补几条（不让提示词膨胀）
 
+// 🔁 召回合并后的去重与配额（见《召回改造-待审方案》v2 §3.3）
+const RECALL_NEAR_DUP_RATIO = 0.9;          // 字面近重复判定用 Dice 系数，超过就当同一条
+const RECALL_MAX_PER_TOPIC = 2;             // 同一话题最多进几条，避免一次召回全是同一件事的兄弟
+// 🔁 召回不应期：刚被注入过的条目在随后的轮次里不再重复注入（本轮查询字面直中时豁免）
+const RECALL_REFRACTORY_ROUNDS = 3;         // 抑制窗口：最近几轮注入过的 id 不再上场
+const RECALL_REFRACTORY_MAX_KEYS = 500;     // 内存上限：最多跟多少个会话键，超了丢最早的一个
+
 // 关键词兜底用：这些是虚词/泛指时间词，单独出现不足以定义「同一件事」，
 // 避免「都提到明天/下周」这类泛用片段把两件不相干的事强行并成一个话题
 const TOPIC_STOP_BIGRAMS = new Set([
@@ -103,6 +110,11 @@ class MemoryModule {
     // 🧠 提取强化会产生写入，但召回在正式回复主链路上——不能每次召回都同步写盘。
     // 这里用「脏键 + 节流落盘」合并写入：内存里先改，flushDirty 定时批量落盘
     this._dirtyKeys = new Set();
+    // 🔁 召回不应期的内存账本（key -> 最近几轮注入过的 id 集合）：不落盘、不进记忆对象
+    this._recallInjections = new Map();
+    // 🎞️ 最近一次注入快照（key -> { at, ids }）：只留 id，不落盘、不进记忆对象。
+    // 哲学要的是「我变了能指向具体条目」，所以记的是「她那一刻手里是哪几条」，不是正文。
+    this._recallSnapshots = new Map();
     this._flushTimer = null;
     this._flushDelayMs = 30 * 1000;          // 30s 合并写一次
     this._lastSweepAtByKey = new Map();       // 各用户上次全量遗忘扫描时间（按 key 分桶）
@@ -1297,21 +1309,21 @@ class MemoryModule {
 
   // 改人设后的旧记忆降权：cutoverAt 之前的记忆从 0.35 起步，14 天内线性回到 1.0。
   // 不删档、不改写原文——旧相处经验只是先从「主要依据」退成「底色」，再慢慢重新长回来
-  personaWeight(memory, cutoverAt) {
+  personaWeight(memory, cutoverAt, now = Date.now()) {
     const cut = Number(cutoverAt) || 0;
     if (!cut) return 1;
     const ts = Number(memory && memory.timestamp) || 0;
     if (ts >= cut) return 1;
-    const days = Math.max(0, (Date.now() - cut) / 86400000);
+    const days = Math.max(0, (Number(now) || Date.now()) - cut) / 86400000;
     return Math.min(1, 0.35 + 0.65 * (days / 14));
   }
 
   // 「最近 N 条」兜底也按人设权重排：新世代的记忆优先，旧世代同权时再按时间倒序
-  pickRecentByWeight(items, limit, cutoverAt) {
+  pickRecentByWeight(items, limit, cutoverAt, now = Date.now()) {
     return (Array.isArray(items) ? items : [])
       .map((memory, index) => ({ memory, index }))
       .sort((a, b) => {
-        const weightDiff = this.personaWeight(b.memory, cutoverAt) - this.personaWeight(a.memory, cutoverAt);
+        const weightDiff = this.personaWeight(b.memory, cutoverAt, now) - this.personaWeight(a.memory, cutoverAt, now);
         if (Math.abs(weightDiff) > 1e-9) return weightDiff;
         return (Number(b.memory && b.memory.timestamp) || 0) - (Number(a.memory && a.memory.timestamp) || 0)
           || b.index - a.index;
@@ -1320,10 +1332,18 @@ class MemoryModule {
       .map(item => item.memory);
   }
 
-  // 召回与当前话题相关的长期记忆（返回纯文本数组），供正式回复与自主发言注入系统提示词
+  // 召回与当前话题相关的长期记忆（纯文本数组）：getRelevantMemoryRecords 的投影，不另写一套逻辑
+  getRelevantMemories(userId = 'default', query = '', limit = 5, opts = {}) {
+    return this.getRelevantMemoryRecords(userId, query, limit, opts)
+      .map(record => record.text);
+  }
+
+  // 召回与当前话题相关的长期记忆（结构化记录），供正式回复与自主发言注入系统提示词
+  // 记录带 id / 时间 / 层级：注入层才能写出「3 天前」，也才能把「我变了」指回具体条目
   // 有查询词时按字符片段重合度排序；没有命中或未提供查询词时退回最近的记忆
   // opts.cutoverAt：人设切换时间，早于它的记忆按 personaWeight 降权
-  getRelevantMemories(userId = 'default', query = '', limit = 5, opts = {}) {
+  // opts.now：注入时钟（测试用），缺省取当前时间
+  getRelevantMemoryRecords(userId = 'default', query = '', limit = 5, opts = {}) {
     const userStore = this.getUserMemoryStore(userId);
     // 语义记忆不混进通用召回池：它走独立分区注入（见 output.js buildSemanticSection），
     // 否则同一条既当「经历」又当「结论」被注入两次
@@ -1334,23 +1354,32 @@ class MemoryModule {
     if (items.length === 0) return [];
 
     const cutoverAt = Number(opts && opts.cutoverAt) || 0;
+    const now = Number(opts && opts.now) || Date.now();
     const keyword = typeof query === 'string' ? query.trim() : '';
+    // 🫀 无查询召回：她没在回应谁的时候（自主开口），线索不该是「最近时间」，而该是「她此刻心里的事」。
+    // 调用方把内稳态折算成几句短词传进来；用户这轮有话说时一律以用户的话为准，状态词不参与打分。
+    const stateWords = Array.isArray(opts && opts.stateWords)
+      ? opts.stateWords.map(word => String(word || '').trim()).filter(Boolean).slice(0, 3)
+      : [];
+    const cue = keyword || stateWords.join(' ');
+    const scores = new Map();
     let picked;
     let lexical = [];
-    if (keyword) {
-      const grams = this.toBigrams(keyword);
+    if (cue) {
+      const grams = this.toBigrams(cue);
       lexical = items
         .map(memory => ({
           memory,
           // 旧人设时期的记忆按世代权重折算，字面再像也先退一位
-          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt)
+          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt, now)
         }))
         .filter(item => item.score > 0)
         .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
+      lexical.forEach(item => scores.set(String(item.memory.id), item.score));
       const hit = lexical.slice(0, limit).map(item => item.memory);
-      picked = hit.length > 0 ? hit : this.pickRecentByWeight(items, limit, cutoverAt);
+      picked = hit.length > 0 ? hit : this.pickRecentByWeight(items, limit, cutoverAt, now);
     } else {
-      picked = this.pickRecentByWeight(items, limit, cutoverAt);
+      picked = this.pickRecentByWeight(items, limit, cutoverAt, now);
     }
 
     const expanded = this.expandByTopic(userStore, picked, limit);
@@ -1362,17 +1391,150 @@ class MemoryModule {
       const t = String((item.memory && item.memory.data) || '').trim();
       if (t && !seen.has(t)) {
         seen.add(t);
+        scores.set(String(item.memory.id), item.score);
         expanded.push(item.memory);
       }
     }
 
-    const finalList = expanded.slice(0, limit + TOPIC_EXPAND_MAX_TOTAL);
+    // 🔁 去重前先过不应期：腾出来的位置让没上过场的候选补上（字面直中的条目豁免）
+    const literalIds = new Set(lexical.map(item => String((item.memory && item.memory.id) || '')));
+    const fresh = this.filterRecentlyRecalled(userId, expanded, literalIds);
+    const merged = this.dedupeAndQuota(fresh, limit);
+    const finalList = merged.map(entry => entry.memory);
+    // 记账只记真正注入的几条（含被合并掉的兄弟 id）
+    this.markRecalled(userId, merged);
     // 🧠 提取即强化：被召回的记忆权重上升（内存改 + 节流落盘，不阻塞）
     this.reinforceRecalled(userId, finalList);
-    return finalList
-      .map(memory => String(memory.data || '').trim())
-      .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
+    return merged.map(entry => this.toRecallRecord(entry.memory, scores.get(String(entry.memory.id)), entry.mergedIds));
   }
+
+  // 召回记录的唯一形状：id 与时间在这里定下来，注入层只做格式化，不再反查记忆对象
+  toRecallRecord(memory, score = 0, mergedIds = []) {
+    return {
+      id: String((memory && memory.id) || ''),
+      text: String((memory && memory.data) || '').trim(),
+      ts: Number((memory && memory.timestamp) || 0),
+      tier: String((memory && memory.tier) || 'episodic'),
+      score: Number(score) || 0,
+      mergedIds: Array.isArray(mergedIds) ? mergedIds : []
+    };
+  }
+
+  // 两条文本的近重复度：Dice 系数 2×交集 ÷ 两边之和。
+  // 不用 bigramSimilarity 的「÷ 较小集合」——那会把「今天去体检」判成和任何一条更长的体检记忆重复
+  nearDuplicateRatio(textA, textB) {
+    const a = this.toBigrams(textA);
+    const b = this.toBigrams(textB);
+    if (a.size === 0 || b.size === 0) return 0;
+    let inter = 0;
+    for (const gram of a) {
+      if (b.has(gram)) inter++;
+    }
+    return (2 * inter) / (a.size + b.size);
+  }
+
+  // 合并后的去重与配额（只决定「留下谁」，不改内容、不改排序）：
+  //  - 同文 / Dice > 0.9 的近重复只留先到的一条，被并掉的 id 记在 mergedIds 上（溯源链不断）
+  //  - 同一 topicId 最多 RECALL_MAX_PER_TOPIC 条
+  //  - 总量上限仍是 limit + TOPIC_EXPAND_MAX_TOTAL
+  dedupeAndQuota(memories, limit) {
+    const maxTotal = Math.max(0, Number(limit) || 0) + TOPIC_EXPAND_MAX_TOTAL;
+    const kept = [];
+    const perTopic = new Map();
+    for (const memory of Array.isArray(memories) ? memories : []) {
+      if (!memory || kept.length >= maxTotal) continue;
+      const text = String(memory.data || '').trim();
+      if (!text) continue;
+
+      const dup = kept.find(entry => entry.text === text || this.nearDuplicateRatio(entry.text, text) > RECALL_NEAR_DUP_RATIO);
+      if (dup) {
+        dup.mergedIds.push(String(memory.id));
+        continue;
+      }
+
+      const topicId = String(memory.topicId || '');
+      if (topicId) {
+        const count = perTopic.get(topicId) || 0;
+        if (count >= RECALL_MAX_PER_TOPIC) continue;
+        perTopic.set(topicId, count + 1);
+      }
+      kept.push({ memory, text, mergedIds: [] });
+    }
+    return kept;
+  }
+
+  // 🔁 召回不应期（过滤）：同一会话里刚被注入过的条目，随后的几轮不再上场——
+  // 除非本轮查询「字面直中」它（literalIds 里带着它的 id），那说明这条确实和眼下这句话有关。
+  // 只在去重之前过滤，让腾出来的位置由后面没上过场的候选补上。
+  // 纯内存态：不改记忆对象、不落盘、不当任何真相源；进程重启后账本清空，最坏只是少一层重复抑制。
+  // 抑制不是拒答：若一轮全被挡住，退回原列表，宁可重复一条也不让她忽然失忆。
+  filterRecentlyRecalled(key, memories, literalIds = []) {
+    const list = Array.isArray(memories) ? memories : [];
+    if (list.length === 0) return list;
+    if (!this._recallInjections) this._recallInjections = new Map();
+
+    const blocked = new Set();
+    const blockedTexts = [];
+    for (const round of (this._recallInjections.get(String(key || '')) || []).slice(-RECALL_REFRACTORY_ROUNDS)) {
+      for (const id of (round.ids instanceof Set ? round.ids : round)) blocked.add(id);
+      for (const text of (Array.isArray(round.texts) ? round.texts : [])) blockedTexts.push(text);
+    }
+    if (blocked.size === 0 && blockedTexts.length === 0) return list;
+
+    const literal = literalIds instanceof Set ? literalIds : new Set(literalIds || []);
+    const kept = list.filter((memory) => {
+      const id = String((memory && memory.id) || '');
+      if (literal.has(id)) return true; // 字面直中：算相关，允许重复
+      if (blocked.has(id)) return false;
+      // 语义级：id 是新的、说法换了，但讲的是同一件事（巩固产出的兄弟条目），一样让位
+      const text = String((memory && memory.data) || '').trim();
+      if (!text) return true;
+      return !blockedTexts.some(prev => this.nearDuplicateRatio(prev, text) > RECALL_NEAR_DUP_RATIO);
+    });
+    return kept.length > 0 ? kept : list;
+  }
+
+  // 🔁 召回不应期（记账）：把本轮真正注入的 id 记进账本（含被去重合并掉的兄弟 id）
+  markRecalled(key, entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (list.length === 0) return;
+    if (!this._recallInjections) this._recallInjections = new Map();
+
+    const storeKey = String(key || '');
+    const injected = new Set();
+    const injectedTexts = [];
+    for (const entry of list) {
+      const id = String((entry && entry.memory && entry.memory.id) || '');
+      if (id) injected.add(id);
+      // 同时记正文：下一轮靠它认出「换了个 id 但说着同一件事」的兄弟条目
+      const text = String((entry && entry.memory && entry.memory.data) || '').replace(/\s+/g, ' ').trim();
+      if (text) injectedTexts.push(text.slice(0, 300));
+      const mergedIds = entry && Array.isArray(entry.mergedIds) ? entry.mergedIds : [];
+      for (const merged of mergedIds) {
+        if (merged) injected.add(String(merged));
+      }
+    }
+    const history = this._recallInjections.get(storeKey) || [];
+    history.push({ ids: injected, texts: injectedTexts });
+
+    // 🎞️ 快照：只记最后一次真正注入的 id（键统一规范成 <用户>__<分档>，读的时候才对得上）
+    if (!this._recallSnapshots) this._recallSnapshots = new Map();
+    const snapshotKey = this.normalizeScopeKey(storeKey);
+    if (!this._recallSnapshots.has(snapshotKey) && this._recallSnapshots.size >= RECALL_REFRACTORY_MAX_KEYS) {
+      const oldest = this._recallSnapshots.keys().next();
+      if (!oldest.done) this._recallSnapshots.delete(oldest.value);
+    }
+    this._recallSnapshots.set(snapshotKey, { at: Date.now(), ids: Array.from(injected) });
+    while (history.length > RECALL_REFRACTORY_ROUNDS) history.shift();
+
+    // 容量兜底：只丢最早插入的那个键，不按时间排序（这里不需要精确 LRU）
+    if (!this._recallInjections.has(storeKey) && this._recallInjections.size >= RECALL_REFRACTORY_MAX_KEYS) {
+      const oldest = this._recallInjections.keys().next();
+      if (!oldest.done) this._recallInjections.delete(oldest.value);
+    }
+    this._recallInjections.set(storeKey, history);
+  }
+
 
   // 把文本切成相邻两字的片段集合，用于粗粒度的重合度打分
   toBigrams(text) {
@@ -1524,18 +1686,28 @@ class MemoryModule {
       });
   }
 
-  // 🧠 向量 + 字面混合召回（async 版 getRelevantMemories），供正式回复链路使用
+  // 🧠 向量 + 字面混合召回（返回纯文本数组）：retrieveMemoryRecords 的投影，不另写一套逻辑
+  async retrieveMemories(userId = 'default', query = '', limit = 5, opts = {}) {
+    const records = await this.retrieveMemoryRecords(userId, query, limit, opts);
+    return records.map(record => record.text);
+  }
+
+  // 🧠 向量 + 字面混合召回（结构化记录），供正式回复链路使用
   //  - query 为空：语义检索没有由头，直接退回「最近 N 条」（与老逻辑一致）
   //  - 云端不可用 / 检索异常：静默退回纯字面 bigram 召回，功能不中断
   //  - 向量命中必须在本地记忆里按 mid 校验得到：本地已删/被 1000 条上限挤出的，云端残留也召不回
-  async retrieveMemories(userId = 'default', query = '', limit = 5, opts = {}) {
+  //  - opts.now：注入时钟（测试用），缺省取当前时间
+  async retrieveMemoryRecords(userId = 'default', query = '', limit = 5, opts = {}) {
     // 向量库按分档键写入（storeMemory 用的是规范化后的 key），这里必须同样规范化，
     // 否则裸 userId 去检索会一条都命中不了
     const key = this.normalizeScopeKey(userId);
     const keyword = typeof query === 'string' ? query.trim() : '';
     const cutoverAt = Number(opts && opts.cutoverAt) || 0;
+    const now = Number(opts && opts.now) || Date.now();
+    // stateWords：无查询召回的状态线索（自主开口时用），同步路径要用，这里必须透传
+    const recallOpts = { cutoverAt, now, stateWords: opts && opts.stateWords };
     if (!keyword || !this.vectorStore || !this.vectorStore.isEnabled()) {
-      return this.getRelevantMemories(key, keyword, limit, { cutoverAt });
+      return this.getRelevantMemoryRecords(key, keyword, limit, recallOpts);
     }
 
     const userStore = this.getUserMemoryStore(key);
@@ -1543,7 +1715,7 @@ class MemoryModule {
       const hits = await this.vectorStore.search(key, keyword, limit * 2);
       if (hits === null) {
         // null = 云端链路失败（不是"没命中"）；回退本地字面召回
-        return this.getRelevantMemories(userId, keyword, limit, { cutoverAt });
+        return this.getRelevantMemoryRecords(key, keyword, limit, recallOpts);
       }
 
       const byMid = new Map(
@@ -1553,10 +1725,11 @@ class MemoryModule {
       );
 
       const picked = [];
+      const scores = new Map();
       const seenTexts = new Set();
       // 🚫 和向量库同一套准入：原话自命中、最近 10 分钟的眼前对话、纯语气词短条目都不召回
       // 「归档」条目默认不进召回池，但被强线索（向量高相似命中）带出时可唤醒
-      const recentCutoff = Date.now() - 10 * 60 * 1000;
+      const recentCutoff = now - 10 * 60 * 1000;
       const effectiveLen = (s) => String(s || '').replace(/[\s\p{P}，。！？、~…“”‘’（）()【】《》,.!?;:'"…·-]/gu, '').length;
       const eligible = (memory, { allowArchived = false } = {}) => {
         const t = String((memory && memory.data) || '').trim();
@@ -1568,10 +1741,11 @@ class MemoryModule {
         if (effectiveLen(t) < 4) return false;
         return true;
       };
-      const pushOnce = (memory) => {
+      const pushOnce = (memory, score = 0) => {
         const t = String((memory && memory.data) || '').trim();
         if (t && !seenTexts.has(t)) {
           seenTexts.add(t);
+          scores.set(String(memory.id), score);
           picked.push(memory);
         }
       };
@@ -1582,27 +1756,32 @@ class MemoryModule {
         .map((hit) => {
           const local = byMid.get(hit.mid);
           if (!local || !eligible(local, { allowArchived: true })) return null;
-          return { memory: local, score: (Number(hit.score) || 0) * this.personaWeight(local, cutoverAt) };
+          return { memory: local, score: (Number(hit.score) || 0) * this.personaWeight(local, cutoverAt, now) };
         })
         .filter(Boolean)
         .sort((a, b) => b.score - a.score);
-      vectorHits.forEach((item) => pushOnce(item.memory));
+      vectorHits.forEach((item) => pushOnce(item.memory, item.score));
 
-      // 2) 字面 bigram 补充：向量可能漏掉「用词不同但字眼重合」的强匹配
+      // 2) 字面 bigram 补充：向量可能漏掉「用词不同但字眼重合」的强匹配。
+      //    准入过滤只跑这一次，后面「补最近」复用同一份 pool，不重复扫全量
       const grams = this.toBigrams(keyword);
-      const lexical = userStore.memories
-        .filter((m) => eligible(m))
+      const pool = userStore.memories.filter((m) => eligible(m));
+      const lexical = pool
         .map((memory) => ({
           memory,
-          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt)
+          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt, now)
         }))
         .filter((item) => item.score > 0)
         .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
-      lexical.slice(0, limit).forEach((item) => pushOnce(item.memory));
+      lexical.slice(0, limit).forEach((item) => pushOnce(item.memory, item.score));
+
+      // 2b) 零命中不凑数：语义通道通着、却连一条字面都不沾边，就当我确实想不起来这件事。
+      //     相比「绝对相关度阈值」，这是个零参数布尔判定，不需要标定，也不会被长句天然拉高
+      if (vectorHits.length === 0 && lexical.length === 0) return [];
 
       // 3) 还不够 limit 条就补最近的记忆（新世代优先），保证总有素材可用
       if (picked.length < limit) {
-        this.pickRecentByWeight(userStore.memories.filter((m) => eligible(m)), limit, cutoverAt)
+        this.pickRecentByWeight(pool, limit, cutoverAt, now)
           .forEach((memory) => pushOnce(memory));
       }
 
@@ -1615,19 +1794,24 @@ class MemoryModule {
         const t = String((item.memory && item.memory.data) || '').trim();
         if (t && !seenTexts.has(t)) {
           seenTexts.add(t);
+          scores.set(String(item.memory.id), item.score);
           expanded.push(item.memory);
         }
       }
 
-      const finalList = expanded.slice(0, limit + TOPIC_EXPAND_MAX_TOTAL);
+      // 🔁 去重前先过不应期：腾出来的位置让没上过场的候选补上（字面直中的条目豁免）
+      const literalIds = new Set(lexical.map((item) => String((item.memory && item.memory.id) || '')));
+      const fresh = this.filterRecentlyRecalled(key, expanded, literalIds);
+      const merged = this.dedupeAndQuota(fresh, limit);
+      const finalList = merged.map((entry) => entry.memory);
+      // 记账只记真正注入的几条（含被合并掉的兄弟 id）
+      this.markRecalled(key, merged);
       // 🧠 提取即强化：召回命中的记忆权重上升，并把归档条目唤醒（内存改 + 节流落盘）
       this.reinforceRecalled(key, finalList);
-      return finalList
-        .map((memory) => String((memory && memory.data) || '').trim())
-        .filter((text, index, arr) => text.length > 0 && arr.indexOf(text) === index);
+      return merged.map((entry) => this.toRecallRecord(entry.memory, scores.get(String(entry.memory.id)), entry.mergedIds));
     } catch (error) {
       console.warn('[Memory] 向量召回异常，退回字面召回:', error.message);
-      return this.getRelevantMemories(userId, keyword, limit, { cutoverAt });
+      return this.getRelevantMemoryRecords(key, keyword, limit, recallOpts);
     }
   }
 
@@ -1844,7 +2028,9 @@ class MemoryModule {
   getMemoryLifecycleStats(userId = 'default') {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
-    return memoryLifecycle.lifecycleStats(userStore, Date.now());
+    // 基线：她最近一次被注入了哪几条记忆（纯内存，重启即空）
+    const lastRecall = (this._recallSnapshots && this._recallSnapshots.get(key)) || null;
+    return { ...memoryLifecycle.lifecycleStats(userStore, Date.now()), lastRecall };
   }
 
   // 从情绪对象里取主情绪强度（0~1），缺失/非法一律回 0：只作为 salience 的一个弱信号

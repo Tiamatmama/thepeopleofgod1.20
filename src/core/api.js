@@ -347,10 +347,13 @@ class UnifiedAPI {
                     console.log(`[API响应] 响应头无法解析: ${e.message}`);
                 }
 
+                // 必须让流自己按 UTF-8 解码：直接 chunk.toString() 会把跨 TCP 分片的中文
+                // 从字节中间切断，变成替换字符 U+FFFD；而 JSON 仍能解析，乱码会静默落库
+                res.setEncoding('utf8');
                 let data = '';
                 res.on('data', chunk => {
                     data += chunk;
-                    console.log(`[API响应] 接收数据: ${chunk.length}字节`);
+                    console.log(`[API响应] 接收数据: ${chunk.length}字符`);
                 });
 
                 res.on('end', () => {
@@ -516,10 +519,12 @@ class UnifiedAPI {
                     return;
                 }
 
+                // 同上：流式分片也必须按 UTF-8 解码，否则跨片的中文会被截成替换字符
+                res.setEncoding('utf8');
                 let buffer = '';
                 res.on('data', (chunk) => {
                     armIdle();
-                    buffer += chunk.toString();
+                    buffer += chunk;
                     let newlineIndex;
                     while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
                         const line = buffer.slice(0, newlineIndex).trim();

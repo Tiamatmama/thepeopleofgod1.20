@@ -36,17 +36,19 @@ const RESOLVE_MATCH_MAX = 5;            // 一次最多判定 5 条到期事件�
 const RESOLVED_KEEP_DAYS = 14;          // 已了结的结果保留多久仍注入提示词（让她记得住结论）
 
 class AppointmentBook {
-    constructor({ unifiedAPI = null } = {}) {
+    constructor({ unifiedAPI = null, dataPath = DATA_PATH } = {}) {
         // 复用全局 API 配置（DeepSeek），不单独维护密钥
         this.unifiedAPI = unifiedAPI || new UnifiedAPI();
+        // 落盘路径可注入：测试必须走临时文件，不能读写真实的 data/appointments.json
+        this.dataPath = dataPath;
         this.appointments = [];
         this.load();
     }
 
     load() {
         try {
-            if (fs.existsSync(DATA_PATH)) {
-                const raw = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
+            if (fs.existsSync(this.dataPath)) {
+                const raw = JSON.parse(fs.readFileSync(this.dataPath, 'utf8'));
                 this.appointments = Array.isArray(raw.appointments) ? raw.appointments : [];
                 // 老数据没有 status 字段，按「未了结」补齐；已有的保持原样
                 this.appointments.forEach((a) => {
@@ -62,7 +64,7 @@ class AppointmentBook {
 
     save() {
         try {
-            writeJsonAtomicSync(DATA_PATH, { appointments: this.appointments });
+            writeJsonAtomicSync(this.dataPath, { appointments: this.appointments });
         } catch (error) {
             console.error('[事件簿] 保存失败:', error.message);
         }
@@ -253,9 +255,20 @@ ${list}
     getPendingText(userId) {
         const now = Date.now();
         const horizon = now + PROMPT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-        const pending = this.appointments
-            .filter((a) => a.userId === String(userId) && a.dueAt > now && a.dueAt < horizon)
+        const mine = this.appointments.filter(
+            (a) => a.userId === String(userId) && a.status !== STATUS_RESOLVED
+        );
+        const pending = mine
+            .filter((a) => a.dueAt > now && a.dueAt < horizon)
             .sort((a, b) => a.dueAt - b.dueAt)
+            .slice(0, PROMPT_MAX_ITEMS);
+
+        // 已经过点、还没拿到结果的事：从过点那一刻到「追问窗口」之间原本是个空白，
+        // 事情可能正在进行，提示词里却什么都没有——她只能当没这回事，或者一小时后补问一遍。
+        const overdueStart = now - RESOLVE_WINDOW_MIN * 60 * 1000;
+        const overdue = mine
+            .filter((a) => a.dueAt <= now && a.dueAt >= overdueStart)
+            .sort((a, b) => b.dueAt - a.dueAt)
             .slice(0, PROMPT_MAX_ITEMS);
 
         // 最近了结的事：把结论也喂回上下文，别追问完就把结果忘了
@@ -270,16 +283,24 @@ ${list}
             .sort((a, b) => (b.resolvedAt || 0) - (a.resolvedAt || 0))
             .slice(0, PROMPT_MAX_ITEMS);
 
-        if (pending.length === 0 && resolved.length === 0) return '';
+        if (pending.length === 0 && overdue.length === 0 && resolved.length === 0) return '';
 
         let out = '';
         if (pending.length > 0) {
             const lines = pending.map((a) => {
                 const d = new Date(a.dueAt);
                 const week = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
-                return `- ${a.event}：${p(d.getMonth() + 1)}月${p(d.getDate())}日（周${week}）${p(d.getHours())}:${p(d.getMinutes())}`;
+                return `- ${a.event}：${p(d.getMonth() + 1)}月${p(d.getDate())}日（周${week}）${p(d.getHours())}:${p(d.getMinutes())}（${relativeHint(a.dueAt, now)}）`;
             });
             out += `\n【你记着对方的事】这些事你知道但还没发生，聊天时可以自然地关心、叮嘱或追问，像真人惦记着一样，但别生硬背日程表：\n${lines.join('\n')}\n`;
+        }
+        if (overdue.length > 0) {
+            const lines = overdue.map((a) => {
+                const d = new Date(a.dueAt);
+                const week = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
+                return `- ${a.event}：${p(d.getMonth() + 1)}月${p(d.getDate())}日（周${week}）${p(d.getHours())}:${p(d.getMinutes())}（${relativeHint(a.dueAt, now)}，可能还没结束）`;
+            });
+            out += `\n【时间已经过了、你还没等到回音的事】这些事的时间点已经过去，对方可能还在做，也可能已经结束了；别把它当成还没发生的事，也别把对方刚在对话里说过的结果再问一遍：\n${lines.join('\n')}\n`;
         }
         if (resolved.length > 0) {
             const lines = resolved.map((a) => `- ${a.event}：${a.result}`);
@@ -318,6 +339,20 @@ ${list}
 // 提示词里格式化日期用的 pad（getPendingText 里用）
 function p(n) {
     return String(n).padStart(2, '0');
+}
+
+// 相对现在的时间标注：只给绝对日期时，模型得拿提示词末尾的时间层反算，
+// 一旦算错就会把明天的事当今天、把刚过的事当还没发生。
+function relativeHint(dueAt, now) {
+    const diffMin = Math.round((dueAt - now) / 60000);
+    const abs = Math.abs(diffMin);
+    const span =
+        abs < 60
+            ? `${abs} 分钟`
+            : abs < 24 * 60
+              ? `${Math.round(abs / 60)} 小时`
+              : `${Math.round(abs / (24 * 60))} 天`;
+    return diffMin >= 0 ? `还有约 ${span}` : `已过约 ${span}`;
 }
 
 module.exports = AppointmentBook;

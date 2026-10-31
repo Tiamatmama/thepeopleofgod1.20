@@ -15,17 +15,22 @@
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_MAX_ATTEMPTS = 2;
 const TICK_INTERVAL_MS = 5000;
+// 在跑表的兜底寿命：只在「查不到自己那次运行」时生效（历史被裁剪 / 工作区被别的运行顶掉）。
+// 只要还能看见自己那次没跑完，就不按这个判死——否则长任务会被当成失联。
+const DEFAULT_INFLIGHT_TTL_MS = 45 * 60 * 1000;
 const LOG_KEEP = 50;
 
 class WorkerPool {
   // coding: CodingCenter（任务板读写）；codingLoop: 编码闭环（唯一执行入口，不另开执行路径）
-  constructor({ coding, codingLoop, sandboxAgents = null, concurrency = DEFAULT_CONCURRENCY, maxAttempts = DEFAULT_MAX_ATTEMPTS, intervalMs = TICK_INTERVAL_MS } = {}) {
+  constructor({ coding, codingLoop, sandboxAgents = null, concurrency = DEFAULT_CONCURRENCY, maxAttempts = DEFAULT_MAX_ATTEMPTS, intervalMs = TICK_INTERVAL_MS, inflightTtlMs = DEFAULT_INFLIGHT_TTL_MS, now = Date.now } = {}) {
     this.coding = coding;
     this.codingLoop = codingLoop;
     this.sandboxAgents = sandboxAgents;
     this.concurrency = Math.max(1, parseInt(concurrency, 10) || DEFAULT_CONCURRENCY);
     this.maxAttempts = Math.max(1, parseInt(maxAttempts, 10) || DEFAULT_MAX_ATTEMPTS);
     this.intervalMs = Math.max(1000, parseInt(intervalMs, 10) || TICK_INTERVAL_MS);
+    this.inflightTtlMs = Math.max(1000, parseInt(inflightTtlMs, 10) || DEFAULT_INFLIGHT_TTL_MS);
+    this.now = typeof now === 'function' ? now : Date.now;
     this.inflight = new Map(); // runTaskId → { boardTaskId, runTaskId, runId, userId, goal, startedAt }
     this.auto = false;
     this.timer = null;
@@ -91,11 +96,13 @@ class WorkerPool {
   }
 
   // 同一工作区是否正被沙箱里的 Claude Code 占用：占用了就不再派给编码闭环
-  claudeBusy(task) {
+  // snapshot 可选：调用方已取过 runningRuns() 就传进来，避免在 filter 里 N 次重复取
+  claudeBusy(task, snapshot) {
     if (!this.sandboxAgents || typeof this.sandboxAgents.runningRuns !== 'function') return false;
+    const runs = Array.isArray(snapshot) ? snapshot : (this.sandboxAgents.runningRuns() || []);
     const owner = String((task && task.createdBy) || '').trim();
     const taskId = this.runTaskIdFor(task);
-    return this.sandboxAgents.runningRuns().some(run => run.owner === owner && run.taskId === taskId);
+    return runs.some(run => run.owner === owner && run.taskId === taskId);
   }
 
   // 可自动领单的任务清单：待办 + 有归属 + 可派 + 未在跑 + 重派未超限
@@ -106,13 +113,17 @@ class WorkerPool {
     } catch {
       return [];
     }
+    // 沙箱在跑列表只取一次：纯读、无副作用，放 filter 里就是 N×M 次数组分配
+    const running = this.sandboxAgents && typeof this.sandboxAgents.runningRuns === 'function'
+      ? (this.sandboxAgents.runningRuns() || [])
+      : null;
     return tasks.filter(t => {
       if (!t || !t.id) return false;
       if (!String(t.createdBy || '').trim()) return false; // 不知道记到谁名下 → 不自动跑
       const attempts = Number((t.params || {}).attempts) || 0;
       if (attempts >= this.maxAttempts) return false;       // 反打转：超限回落人工
       if (this.inflight.has(this.runTaskIdFor(t))) return false;
-      if (this.claudeBusy(t)) return false;
+      if (this.claudeBusy(t, running)) return false;
       return this.isDispatchable(t);
     });
   }
@@ -171,7 +182,7 @@ class WorkerPool {
       runId,
       userId,
       goal: this.buildGoal(task).slice(0, 200),
-      startedAt: new Date().toISOString()
+      startedAt: new Date(this.now()).toISOString() // 走注入的时钟：否则寿命判定对注入无效、用例没法测
     });
     this.coding.updateTask(task.id, { status: 'doing', result: `工人已领单开跑（${runTaskId}）` });
     this.note({ action: 'dispatch', taskId: task.id, runTaskId, userId });
@@ -181,21 +192,24 @@ class WorkerPool {
   // 领单一次：先收工（把跑完的回写任务板），再按剩余名额派新单。
   // 各工人是独立工作区 + 独立闭环，一个慢/失败不影响其他（互不 await）。
   async tick() {
-    this.lastTickAt = new Date().toISOString();
+    this.lastTickAt = new Date(this.now()).toISOString();
     if (this.ticking) return { dispatched: [], running: this.inflight.size, pending: this.eligibleTasks().length, skipped: 'busy' };
     this.ticking = true;
     try {
       this.reapFinished();
+      // 一个 tick 只读一次任务板：派谁、还剩几单，都从同一份快照里算（原先是 3 次重复读）
+      const eligible = this.eligibleTasks();
       const slots = this.concurrency - this.inflight.size;
-      const pending = this.eligibleTasks().length;
-      if (slots <= 0) return { dispatched: [], running: this.inflight.size, pending };
+      if (slots <= 0) return { dispatched: [], running: this.inflight.size, pending: eligible.length };
       const dispatched = [];
       // 名额内逐条派；await 的是「起跑」而非「跑完」——start 立即返回，drive 在后台
-      for (const task of this.eligibleTasks().slice(0, slots)) {
+      for (const task of eligible.slice(0, slots)) {
         const r = await this.dispatchOne(task);
         if (r && r.dispatched) dispatched.push(r);
       }
-      return { dispatched, running: this.inflight.size, pending: this.eligibleTasks().length };
+      // 派单失败的还留在待办里，pending 要算上，不能直接用快照长度
+      const taken = new Set(dispatched.map(r => r.taskId));
+      return { dispatched, running: this.inflight.size, pending: eligible.filter(t => !taken.has(t.id)).length };
     } finally {
       this.ticking = false;
     }
@@ -206,11 +220,23 @@ class WorkerPool {
     const settled = [];
     for (const [runTaskId, w] of Array.from(this.inflight.entries())) {
       const snap = this.codingLoop.latestRun(runTaskId);
-      // 还在跑（无 finishedAt）/ 还没落盘（id 对不上）→ 下一轮再看
-      if (!snap || snap.id !== w.runId || !snap.finishedAt) continue;
+      const mine = snap && snap.id === w.runId;
+      // 看得见自己那次且还没跑完 → 继续等（长任务不按寿命判死）
+      if (mine && !snap.finishedAt) continue;
+      if (mine) {
+        this.inflight.delete(runTaskId);
+        this.settleTask(w, snap);
+        settled.push({ taskId: w.boardTaskId, runTaskId, status: snap.status });
+        continue;
+      }
+      // 查不到（历史被裁剪）或 id 对不上（工作区被别的运行顶掉）→ 按墙钟寿命兜底摘除。
+      // 没有这条，inflight 只增不减，漏两格 concurrency=3 就永远停摆。
+      const startedAt = Date.parse(w.startedAt);
+      const age = Number.isFinite(startedAt) ? this.now() - startedAt : Infinity;
+      if (age < this.inflightTtlMs) continue;
       this.inflight.delete(runTaskId);
-      this.settleTask(w, snap);
-      settled.push({ taskId: w.boardTaskId, runTaskId, status: snap.status });
+      this.settleTask(w, { status: 'lost', error: '运行记录已不可见，按超时摘除' });
+      settled.push({ taskId: w.boardTaskId, runTaskId, status: 'lost' });
     }
     return settled;
   }

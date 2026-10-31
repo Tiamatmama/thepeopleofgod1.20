@@ -140,6 +140,8 @@ function makeNarrator({ enabled, drive }) {
   const calls = [];
   const narrator = Object.create(SystemNarrator.prototype);
   narrator.sessions = new Map();
+  // Object.create 绕过构造函数，这里补上 noteUserMessage 会碰到的计时器表
+  narrator.excitedTimers = new Map();
   narrator.sessionManager = null;
   narrator.cide = {
     getDrive: () => drive,

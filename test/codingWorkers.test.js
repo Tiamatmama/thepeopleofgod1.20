@@ -13,7 +13,9 @@ function makeCoding(tasks) {
     const store = tasks.map(t => ({ ...t, params: { ...(t.params || {}) } }));
     return {
         store,
+        listTasksCalls: 0, // 计数器：没有它，「一个 tick 只读一次任务板」这条验收写不出来
         listTasks(status) {
+            this.listTasksCalls++;
             return store
                 .filter(t => !status || t.status === status)
                 .map(t => ({ ...t, params: { ...(t.params || {}) } }));
@@ -35,10 +37,14 @@ function makeLoop({ taskIdFor, fail } = {}) {
     return {
         calls: [],
         runs,
+        seq: 0, // runId 用独立序号：原先取 calls.length，插一个用例就会改掉后续所有 runId，用例间存在顺序耦合
+        nextRunId() {
+            return `r${++this.seq}`;
+        },
         async start(params) {
             this.calls.push({ fn: 'start', params });
             if (fail) return fail;
-            const runId = `r${this.calls.length}`;
+            const runId = this.nextRunId();
             runs.set(params.taskId, { id: runId, taskId: params.taskId, finishedAt: '', status: '' });
             return { success: true, taskId: params.taskId, run: { id: runId } };
         },
@@ -46,7 +52,7 @@ function makeLoop({ taskIdFor, fail } = {}) {
             this.calls.push({ fn: 'startFromTask', params });
             if (fail) return fail;
             const runTaskId = deriveId(params);
-            const runId = `r${this.calls.length}`;
+            const runId = this.nextRunId();
             runs.set(runTaskId, { id: runId, taskId: runTaskId, finishedAt: '', status: '' });
             return { success: true, taskId: runTaskId, run: { id: runId } };
         },
@@ -202,3 +208,81 @@ test('start / stop：定时开关幂等，stop 后不再自动领单（在跑的
     assert.equal(pool.stop().auto, false);
     assert.equal(pool.timer, null);
 });
+
+// ---- 以下四条是「加任何新维度之前」的守卫：先红，再修 ----
+
+test('reapFinished：运行记录彻底不可见时按墙钟超时摘除，不永久占槽', async () => {
+    const coding = makeCoding([BASE_TASKS[1]]);
+    const loop = makeLoop();
+    let clock = Date.parse('2026-01-01T00:00:00Z');
+    // maxAttempts=1：摘除后会立刻重派（合法），钉死它只为看「槽位是否释放」这一个变量
+    const pool = new WorkerPool({ coding, codingLoop: loop, inflightTtlMs: 1000, now: () => clock, maxAttempts: 1 });
+
+    await pool.dispatchOne(coding.listTasks('todo')[0]);
+    assert.equal(pool.status().running, 1);
+    loop.runs.delete('c_2'); // 模拟历史被裁剪：那条 run 再也查不到
+
+    await pool.tick(); // 还没超时 → 继续等，不误杀
+    assert.equal(pool.status().running, 1);
+
+    clock += 2000;
+    await pool.tick(); // 超时 → 摘掉并记一次尝试
+    assert.equal(pool.status().running, 0);
+    const task = coding.store.find(t => t.id === 'c_2');
+    assert.equal(task.status, 'todo');
+    assert.equal(task.params.attempts, 1);
+});
+
+test('reapFinished：有记录但 id 对不上，同样不静默卡死', async () => {
+    const coding = makeCoding([BASE_TASKS[1]]);
+    const loop = makeLoop();
+    let clock = Date.parse('2026-01-01T00:00:00Z');
+    const pool = new WorkerPool({ coding, codingLoop: loop, inflightTtlMs: 1000, now: () => clock, maxAttempts: 1 });
+
+    await pool.dispatchOne(coding.listTasks('todo')[0]);
+    // 工作区被别的运行顶掉：latestRun 能返回，但 id 不是我们那次
+    loop.runs.set('c_2', { id: 'other', taskId: 'c_2', finishedAt: new Date().toISOString(), status: 'passed' });
+
+    await pool.tick();
+    assert.equal(pool.status().running, 1, 'id 不匹配时不能当成自己跑完，照样占槽等超时');
+
+    clock += 2000;
+    await pool.tick();
+    assert.equal(pool.status().running, 0);
+    assert.equal(coding.store.find(t => t.id === 'c_2').params.attempts, 1);
+});
+
+test('settleTask：任务已被删除时不抛异常、不造幽灵任务', async () => {
+    const coding = makeCoding([BASE_TASKS[1]]);
+    const loop = makeLoop();
+    const pool = new WorkerPool({ coding, codingLoop: loop });
+
+    await pool.dispatchOne(coding.listTasks('todo')[0]);
+    coding.store.length = 0; // 开跑后任务被删
+    finish(loop, 'c_2', 'failed', '测试没过');
+
+    assert.doesNotThrow(() => pool.reapFinished());
+    assert.equal(coding.store.length, 0);
+    assert.equal(pool.status().running, 0);
+});
+
+test('tick：重入保护——两次并发 tick 不会把同一条派两次', async () => {
+    const coding = makeCoding(BASE_TASKS);
+    const loop = makeLoop({ taskIdFor: () => 'spike_i1' });
+    const pool = new WorkerPool({ coding, codingLoop: loop, concurrency: 2 });
+
+    const [a, b] = await Promise.all([pool.tick(), pool.tick()]);
+    const runIds = [...a.dispatched, ...b.dispatched].map(r => r.runTaskId);
+    assert.ok(runIds.length <= 2, `并发派单数 ${runIds.length} 超过名额`);
+    assert.equal(new Set(runIds).size, runIds.length, '同一条任务被派了两次');
+});
+
+test('tick：一个 tick 只读一次任务板（任务数增长也不放大 IO）', async () => {
+    const coding = makeCoding(BASE_TASKS);
+    const loop = makeLoop({ taskIdFor: () => 'spike_i1' });
+    const pool = new WorkerPool({ coding, codingLoop: loop, concurrency: 2 });
+
+    await pool.tick();
+    assert.equal(coding.listTasksCalls, 1);
+});
+

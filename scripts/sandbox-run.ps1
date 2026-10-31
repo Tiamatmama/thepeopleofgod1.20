@@ -179,7 +179,8 @@ function Write-Result {
     [string]$AccountMode,
     [string]$StartError,
     [long]$DurationMs,
-    [long]$CpuMs
+    [long]$CpuMs,
+    [bool]$JobReady
   )
   $payload = [ordered]@{
     exitCode    = $Code
@@ -188,6 +189,8 @@ function Write-Result {
     startError  = $StartError
     durationMs  = $DurationMs
     cpuMs       = $CpuMs
+    # Job Object 是否真的挂上了（内存/进程数/杀树都靠它）。false 表示约束已失效，调用方必须当降级看
+    jobReady    = $JobReady
   }
   $json = $payload | ConvertTo-Json -Compress
   $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -211,6 +214,7 @@ $reason = 'exited'
 $startError = ''
 $accountMode = 'local'
 $job = [IntPtr]::Zero
+$jobReady = $false
 $proc = $null
 $started = $false
 $cpuMs = 0
@@ -314,39 +318,20 @@ try {
       $psi.EnvironmentVariables['HOMEDRIVE'] = $env:SystemDrive
       $psi.EnvironmentVariables['HOMEPATH'] = "\Users\" + $RunAsUser
     } catch {
-      # 账户模式起不来就退回当前用户，避免整条命令执行失败
-      $accountMode = 'account_fallback'
-      $psi.UserName = ''
-      $psi.Password = $null
-      $psi.LoadUserProfile = $false
+      # 凭据解不开就直接判失败：静默退回当前用户会绕过整套低权隔离
+      $startError = '低权限账户凭据不可用: ' + $_.Exception.Message
+      $reason = 'start_failed'
     }
   }
 
-  $proc = New-Object System.Diagnostics.Process
-  $proc.StartInfo = $psi
-  try {
-    $started = $proc.Start()
-  } catch {
-    $firstError = $_.Exception.Message
-    if ($accountMode -eq 'account') {
-      # 低权限账户起不来（凭据失效 / seclogon 被禁用）时退回当前用户，不让整条命令失败
-      try {
-        $psi.UserName = ''
-        $psi.Password = $null
-        $psi.LoadUserProfile = $false
-      } catch { }
-      $accountMode = 'account_fallback'
-      $proc = New-Object System.Diagnostics.Process
-      $proc.StartInfo = $psi
-      try {
-        $started = $proc.Start()
-      } catch {
-        $startError = '低权限账户启动失败: ' + $firstError + '；当前用户启动也失败: ' + $_.Exception.Message
-        $reason = 'start_failed'
-        $started = $false
-      }
-    } else {
-      $startError = $firstError
+  if (-not $startError) {
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+      $started = $proc.Start()
+    } catch {
+      # 低权限账户起不来（凭据失效 / seclogon 被禁用）时直接判失败，禁止退回当前用户执行
+      $startError = '沙箱账户启动失败: ' + $_.Exception.Message
       $reason = 'start_failed'
       $started = $false
     }
@@ -354,7 +339,8 @@ try {
 
   if ($started) {
     if ($job -ne [IntPtr]::Zero) {
-      try { [void][PogJob]::Assign($job, $proc.Handle) } catch { }
+      # 挂不上就等于没有约束：这里是唯一能证明「限制真的生效」的地方，失败不能只吞掉
+      try { $jobReady = [bool][PogJob]::Assign($job, $proc.Handle) } catch { $jobReady = $false }
     }
 
     $lastActivity = Get-Date
@@ -383,10 +369,10 @@ try {
     }
 
     if (-not $proc.HasExited) {
-      if ($job -ne [IntPtr]::Zero) {
+      if ($jobReady) {
         [void][PogJob]::TerminateJobObject($job, 124)
       } else {
-        # 拿不到 Job Object 时退化为 taskkill 杀整棵树
+        # Job 没建成或没挂上时，TerminateJobObject 杀不到任何成员，必须退化为 taskkill 杀整棵树
         try { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null } catch { }
       }
       try { $proc.Kill() } catch { }
@@ -417,5 +403,5 @@ try {
 }
 
 $duration = ((Get-Date) - $startAt).TotalMilliseconds
-Write-Result -Code $exitCode -Reason $reason -AccountMode $accountMode -StartError $startError -DurationMs $duration -CpuMs $cpuMs
+Write-Result -Code $exitCode -Reason $reason -AccountMode $accountMode -StartError $startError -DurationMs $duration -CpuMs $cpuMs -JobReady $jobReady
 exit $exitCode

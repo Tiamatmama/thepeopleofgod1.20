@@ -129,6 +129,140 @@
             border-radius: 2px;
         }
 
+        /* ==================== 分区块 / 引导 / 折叠 ==================== */
+        .section-label {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            font-size: 0.78rem;
+            letter-spacing: 0.08em;
+            color: #718096;
+            margin: 0.25rem 0 0.25rem;
+        }
+
+        .section-label::after {
+            content: '';
+            flex: 1;
+            height: 1px;
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .guide-box {
+            background: rgba(102, 126, 234, 0.1);
+            border: 1px solid rgba(102, 126, 234, 0.22);
+            border-left: 3px solid #667eea;
+            border-radius: 8px;
+            padding: 0.7rem 0.9rem;
+            font-size: 0.82rem;
+            line-height: 1.65;
+            color: #cbd5e0;
+            margin-bottom: 1rem;
+        }
+
+        .guide-box b {
+            color: #e2e8f0;
+        }
+
+        .guide-box .guide-steps {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem 1.2rem;
+            margin-top: 0.35rem;
+        }
+
+        .panel-note {
+            font-size: 0.78rem;
+            line-height: 1.6;
+            color: #718096;
+        }
+
+        details.fold-panel > summary {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        details.fold-panel > summary::-webkit-details-marker {
+            display: none;
+        }
+
+        details.fold-panel > summary .panel-title {
+            margin-bottom: 0;
+            flex: 1;
+        }
+
+        details.fold-panel > summary .fold-hint {
+            font-size: 0.75rem;
+            color: #718096;
+        }
+
+        details.fold-panel > summary .fold-arrow {
+            color: #667eea;
+            font-size: 1.1rem;
+            line-height: 1;
+            transition: transform 0.2s ease;
+        }
+
+        details[open] > summary .fold-arrow {
+            transform: rotate(90deg);
+        }
+
+        details.fold-panel[open] > summary {
+            margin-bottom: 1rem;
+        }
+
+        /* 面板内部的小折叠：不抢标题，只作分区 */
+        details.fold-sub {
+            margin-top: 1rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            padding-top: 1rem;
+        }
+
+        details.fold-sub > summary {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            cursor: pointer;
+            list-style: none;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: #a0aec0;
+        }
+
+        details.fold-sub > summary::-webkit-details-marker {
+            display: none;
+        }
+
+        details.fold-sub > summary .fold-arrow {
+            color: #667eea;
+            line-height: 1;
+            transition: transform 0.2s ease;
+        }
+
+        details.fold-sub[open] > summary {
+            margin-bottom: 1rem;
+        }
+
+        details.fold-sub .fold-tag {
+            font-weight: 400;
+            color: #718096;
+        }
+
+        .char-layout {
+            display: grid;
+            grid-template-columns: 300px 1fr;
+            gap: 1.5rem;
+            align-items: start;
+        }
+
+        @media (max-width: 1100px) {
+            .char-layout {
+                grid-template-columns: 1fr;
+            }
+        }
+
         .stat-card {
             background: rgba(255, 255, 255, 0.05);
             border-radius: 8px;
@@ -637,12 +771,15 @@
             <button class="nav-tab active" onclick="showTab('developer')">开发者控制台</button>
             <button class="nav-tab" onclick="showTab('pseudo-dev')">伪开发者界面</button>
             <button class="nav-tab" onclick="showTab('user-chat')" id="user-chat-tab" style="display: none;">用户对话</button>
+            <button class="nav-tab" onclick="showTab('feed')" id="feed-tab">她的动态</button>
+            <button class="nav-tab" onclick="showTab('games')" id="games-tab">陪她玩</button>
             <button class="nav-tab" onclick="showTab('semantic')" id="semantic-tab">语义分析</button>
             <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
             <button class="nav-tab" onclick="showTab('settings')" id="settings-tab-btn">⚙️ 设置</button>
             <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">🔬 研究平台</button>
             <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">💻 编程沙箱</button>
             <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">💬 社交平台</button>
+            <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">🎙️ 大神圆桌</button>
         </div>
         <div id="user-info" style="display: none; align-items: center; gap: 1rem;">
             <span style="color: #a0aec0; font-size: 0.9rem;">欢迎, <span style="color: #667eea;" id="current-user"></span></span>
@@ -653,6 +790,10 @@
     <div id="developer-tab" class="main-content">
         <div class="panel" style="grid-column: span 2;">
             <div class="panel-title">系统状态概览</div>
+            <div class="guide-box">
+                <b>这一页是运行状态看板。</b>四个数字是实时状态，下面是情绪、关系、当前 API 和日志。
+                想验证回复效果用「测试输入」；定时任务、备份、语音这类低频功能收在页面下方，点标题展开。
+            </div>
             <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem;">
                 <div class="stat-card">
                     <div class="stat-value" id="memory-count">0</div>
@@ -704,6 +845,8 @@
             </div>
         </div>
 
+        <div class="section-label" style="grid-column: 1 / -1;">调试工具</div>
+
         <div class="panel">
             <div class="panel-title">测试输入</div>
             <div class="form-group">
@@ -713,8 +856,14 @@
             <button class="btn btn-primary" onclick="sendTestInput()">发送测试</button>
         </div>
 
-        <div class="panel">
-            <div class="panel-title">开发者设置</div>
+        <div class="section-label" style="grid-column: 1 / -1;">维护工具（低频，点标题展开）</div>
+
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">开发者设置</div>
+                <span class="fold-hint">骂人开关 · 好感度日志</span>
+                <span class="fold-arrow">›</span>
+            </summary>
             <div class="toggle-switch">
                 <label>允许角色骂人</label>
                 <div class="toggle" id="swear-toggle" onclick="toggleSwear()"></div>
@@ -723,10 +872,14 @@
             <div class="btn-group" style="margin-top: 1rem;">
                 <button class="btn btn-secondary" onclick="loadAffectionLogs()">查看好感度日志</button>
             </div>
-        </div>
+        </details>
 
-        <div class="panel">
-            <div class="panel-title">定时任务（角色自己的时间表）</div>
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">定时任务（角色自己的时间表）</div>
+                <span class="fold-hint">默认关闭</span>
+                <span class="fold-arrow">›</span>
+            </summary>
             <div class="toggle-switch">
                 <label>到点由角色自己开口</label>
                 <div class="toggle" id="schedule-toggle" onclick="toggleScheduleEnabled()"></div>
@@ -737,25 +890,33 @@
                 <button class="btn btn-secondary" onclick="addScheduleTask()">加一条</button>
                 <button class="btn btn-primary" onclick="saveSchedule()">保存</button>
             </div>
-            <div style="margin-top: 0.5rem; font-size: 0.8rem; color: #a0aec0;">
+            <div class="panel-note" style="margin-top: 0.5rem;">
                 内容可以留空：留空就到点让角色自己决定说什么。默认关闭，不开不会打扰。
             </div>
-        </div>
+        </details>
 
-        <div class="panel">
-            <div class="panel-title">备份存档（数据目录原样打包）</div>
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">备份存档（数据目录原样打包）</div>
+                <span class="fold-hint">建议定期备份</span>
+                <span class="fold-arrow">›</span>
+            </summary>
             <div class="btn-group">
                 <button class="btn btn-primary" onclick="createBackup()">立刻备份一份</button>
                 <button class="btn btn-secondary" onclick="loadBackups()">刷新</button>
             </div>
             <div id="backup-list" style="margin-top: 1rem; display: grid; gap: 0.5rem;"></div>
-            <div id="backup-hint" style="margin-top: 0.5rem; font-size: 0.8rem; color: #a0aec0;">
+            <div id="backup-hint" class="panel-note" style="margin-top: 0.5rem;">
                 把 data/ 连画板草稿一起打包成 zip 放进 backups/，不加密，解压就能读；只保留最近几份。
             </div>
-        </div>
+        </details>
 
-        <div class="panel">
-            <div class="panel-title">文本转语音 (GLM-TTS)</div>
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">文本转语音 (GLM-TTS)</div>
+                <span class="fold-hint">试听 / 复刻音色</span>
+                <span class="fold-arrow">›</span>
+            </summary>
             
             <div class="form-group">
                 <label class="form-label">输入文本</label>
@@ -809,24 +970,31 @@
                     <audio id="tts-audio" controls style="width: 100%;"></audio>
                 </div>
             </div>
-        </div>
+        </details>
     </div>
 
     <div id="pseudo-dev-tab" class="main-content hidden">
-        <div style="display: grid; grid-template-columns: 300px 1fr; gap: 1.5rem;">
-            <div class="panel" style="height: fit-content;">
+        <div class="char-layout">
+            <div class="panel" style="height: fit-content; position: sticky; top: 1rem;">
                 <div class="panel-title" style="display: flex; justify-content: space-between; align-items: center;">
                     <span>我的角色</span>
                     <button class="btn btn-primary" onclick="createNewCharacter()" style="padding: 0.3rem 0.75rem; font-size: 0.8rem;">新建角色</button>
+                </div>
+                <div class="guide-box" style="padding: 0.55rem 0.75rem; font-size: 0.78rem;">
+                    点选一个角色，右边的设定会自动载入；改完点<b>保存角色</b>才生效。
                 </div>
                 <div id="character-list" style="max-height: 500px; overflow-y: auto;">
                     <div style="color: #a0aec0; text-align: center; padding: 2rem;">暂无角色，点击新建</div>
                 </div>
             </div>
             
-            <div style="display: flex; flex-direction: column; gap: 1.5rem;">
+            <div style="display: flex; flex-direction: column; gap: 1.25rem;">
+                <div class="section-label">1 · 角色设定</div>
                 <div class="panel">
                     <div class="panel-title" id="character-form-title">新建角色</div>
+                    <div class="guide-box">
+                        只有<b>角色名称</b>必填。背景权重、思考模式可以先保持默认，之后随时回来调整。
+                    </div>
                     <input type="hidden" id="char-session-id">
                     <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5rem;">
                         <div>
@@ -881,8 +1049,13 @@
                     </div>
                 </div>
 
+                <div class="section-label">2 · 对话风格（可选）</div>
+
                 <div class="panel">
             <div class="panel-title">示例对话</div>
+            <div class="guide-box" style="margin-bottom: 1rem;">
+                写几组「用户说 → 她怎么回」的样例，能明显拉近语气。不写也能用，先保存角色即可。
+            </div>
             <div style="background: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1rem; max-height: 300px; overflow-y: auto;" id="example-dialogs">
                 <div style="color: #a0aec0; text-align: center; padding: 2rem;">暂无示例对话，点击下方添加</div>
             </div>
@@ -898,41 +1071,6 @@
             </div>
             <button class="btn btn-primary" onclick="addExampleDialog()">添加示例对话</button>
             <button class="btn btn-secondary" onclick="clearExampleDialogs()" style="margin-left: 0.5rem;">清空示例</button>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title">当前角色</div>
-            <div id="current-character">
-                <div style="text-align: center; color: #a0aec0; padding: 2rem;">暂无角色设定</div>
-            </div>
-        </div>
-
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
-            <div class="panel">
-                <div class="panel-title">最近记忆</div>
-                <div id="recent-memories" style="max-height: 400px; overflow-y: auto;"></div>
-                <button class="btn btn-secondary" onclick="loadRecentMemories()" style="margin-top: 1rem;">刷新记忆</button>
-            </div>
-
-            <div class="panel">
-                <div class="panel-title">学习数据</div>
-                <div id="learned-examples" style="max-height: 400px; overflow-y: auto;"></div>
-                <button class="btn btn-secondary" onclick="loadLearnedExamples()" style="margin-top: 1rem;">刷新学习数据</button>
-            </div>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title">跨话题联想（观察）</div>
-            <div style="color: #a0aec0; font-size: 0.8rem; margin-bottom: 0.5rem;">REM 阶段自发串出的跨话题关联，仅供观察，不参与对话。</div>
-            <div id="memory-associations" style="max-height: 300px; overflow-y: auto;"></div>
-            <button class="btn btn-secondary" onclick="loadMemoryAssociations()" style="margin-top: 1rem;">刷新联想</button>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title">去重合并（可恢复）</div>
-            <div style="color: #a0aec0; font-size: 0.8rem; margin-bottom: 0.5rem;">巩固期把「正文完全相同」的记忆合并成一条。这里可一键撤销：被并入的条会复原、保留条权重扣回。</div>
-            <div id="memory-merged-groups" style="max-height: 300px; overflow-y: auto;"></div>
-            <button class="btn btn-secondary" onclick="loadMemoryMergedGroups()" style="margin-top: 1rem;">刷新合并记录</button>
         </div>
 
         <div class="panel">
@@ -954,11 +1092,64 @@
             </div>
         </div>
 
-        <div class="panel">
-            <div class="panel-title">摄像头（AI 态看图）</div>
-            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
-                只有 AI 态人格能调用，看不看由她自己决定；这里只管开关和两次抓拍之间的最小间隔。抓帧由本页面完成，需要浏览器授权摄像头。
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">当前角色</div>
+                <span class="fold-hint">只读预览</span>
+                <span class="fold-arrow">›</span>
+            </summary>
+            <div id="current-character">
+                <div style="text-align: center; color: #a0aec0; padding: 2rem;">暂无角色设定</div>
             </div>
+        </details>
+
+        <div class="section-label">3 · 记忆与学习</div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
+            <div class="panel">
+                <div class="panel-title">最近记忆</div>
+                <div id="recent-memories" style="max-height: 400px; overflow-y: auto;"></div>
+                <button class="btn btn-secondary" onclick="loadRecentMemories()" style="margin-top: 1rem;">刷新记忆</button>
+            </div>
+
+            <div class="panel">
+                <div class="panel-title">学习数据</div>
+                <div id="learned-examples" style="max-height: 400px; overflow-y: auto;"></div>
+                <button class="btn btn-secondary" onclick="loadLearnedExamples()" style="margin-top: 1rem;">刷新学习数据</button>
+            </div>
+        </div>
+
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">跨话题联想（观察）</div>
+                <span class="fold-hint">仅供观察</span>
+                <span class="fold-arrow">›</span>
+            </summary>
+            <div class="panel-note">REM 阶段自发串出的跨话题关联，不参与对话。</div>
+            <div id="memory-associations" style="max-height: 300px; overflow-y: auto;"></div>
+            <button class="btn btn-secondary" onclick="loadMemoryAssociations()" style="margin-top: 1rem;">刷新联想</button>
+        </details>
+
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">去重合并（可恢复）</div>
+                <span class="fold-hint">可一键撤销</span>
+                <span class="fold-arrow">›</span>
+            </summary>
+            <div class="panel-note">巩固期把「正文完全相同」的记忆合并成一条。被并入的条会复原、保留条权重扣回。</div>
+            <div id="memory-merged-groups" style="max-height: 300px; overflow-y: auto;"></div>
+            <button class="btn btn-secondary" onclick="loadMemoryMergedGroups()" style="margin-top: 1rem;">刷新合并记录</button>
+        </details>
+
+        <div class="section-label">4 · 感知与规则</div>
+
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">摄像头（AI 态看图）</div>
+                <span class="fold-hint">默认关闭</span>
+                <span class="fold-arrow">›</span>
+            </summary>
+            <div class="panel-note">只有 AI 态人格能调用，看不看由她自己决定；这里只管开关和两次抓拍之间的最小间隔。抓帧由本页面完成，需要浏览器授权摄像头。</div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                 <div>
                     <label class="form-label">允许她用摄像头</label>
@@ -977,11 +1168,15 @@
                 <button class="btn btn-secondary" onclick="loadCameraConfig()">刷新</button>
                 <span id="camera-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
             </div>
-        </div>
+        </details>
 
-        <div class="panel">
-            <div class="panel-title">屏幕（AI 态看屏幕）</div>
-            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">屏幕（AI 态看屏幕）</div>
+                <span class="fold-hint">默认关闭</span>
+                <span class="fold-arrow">›</span>
+            </summary>
+            <div class="panel-note">
                 只有 AI 态人格能调用，看不看由她自己决定；这里只管开关和两次抓屏之间的最小间隔。抓屏由本页面完成，需要你在浏览器弹出的「选择共享内容」里选一个屏幕或窗口。<strong>抓到的画面不会保存原图</strong>，只留一段文字描述；屏幕上的密码、密钥、验证码等也不会被记下来。
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
@@ -1002,17 +1197,22 @@
                 <button class="btn btn-secondary" onclick="loadScreenConfig()">刷新</button>
                 <span id="screen-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
             </div>
-        </div>
+        </details>
 
-        <div class="panel">
-            <div class="panel-title">好感度判定规则</div>
+        <details class="panel fold-panel">
+            <summary>
+                <div class="panel-title">好感度判定规则</div>
+                <span class="fold-hint">改错可重置</span>
+                <span class="fold-arrow">›</span>
+            </summary>
+            <div class="panel-note">每条规则决定「什么行为 → 好感度加减多少」。拿不准就保持默认。</div>
             <div id="affection-rules-container" style="max-height: 300px; overflow-y: auto; margin-bottom: 1rem;"></div>
             <div class="btn-group">
                 <button class="btn btn-primary" onclick="addAffectionRule()">添加规则</button>
                 <button class="btn btn-secondary" onclick="saveAffectionRules()">保存规则</button>
                 <button class="btn btn-danger" onclick="resetAffectionRules()">重置默认</button>
             </div>
-        </div>
+        </details>
 
             </div>
         </div>
@@ -1079,12 +1279,19 @@
         </div>
 
         <div class="panel">
-            <div class="panel-title">全局服务配置（默认API / Embedding / Qdrant / TTS）</div>
-            <div style="color: #a0aec0; font-size: 0.85rem; margin-bottom: 1rem;">
-                全局一份，作用于整个服务端（替代 .env 里的硬编码密钥）。密钥以打码回显，留空表示沿用已保存的值；保存后立即生效，无需重启。
+            <div class="panel-title">全局服务配置</div>
+            <div class="guide-box">
+                最少只填一套默认 API：<b>豆包</b>或 <b>DeepSeek</b>，填好密钥和模型 ID 就能聊。
+                <div class="guide-steps">
+                    <span>1. 选一个填地址 + 密钥</span>
+                    <span>2. 填模型 ID</span>
+                    <span>3. 点「保存全局配置」</span>
+                </div>
+                Embedding / Qdrant / TTS 是记忆检索与语音的高级项，不填也能正常对话，需要时再展开。
             </div>
+            <div class="panel-note" style="margin-bottom: 1rem;">全局一份，作用于整个服务端（替代 .env 里的硬编码密钥）。密钥以打码回显，留空表示沿用已保存的值；保存后立即生效，无需重启。</div>
 
-            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem;">
+            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem;">
                 <div>
                     <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">豆包（默认API）</div>
                     <div class="form-group">
@@ -1115,6 +1322,15 @@
                         <input type="text" class="form-input" id="gc-deepseek-model">
                     </div>
                 </div>
+            </div>
+
+            <details class="fold-sub">
+                <summary>
+                    <span class="fold-arrow">›</span>
+                    <span>高级：Embedding / Qdrant / TTS</span>
+                    <span class="fold-tag">不填也能用</span>
+                </summary>
+            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem;">
                 <div>
                     <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">Embedding（向量化）</div>
                     <div class="form-group">
@@ -1130,10 +1346,14 @@
                         <input type="text" class="form-input" id="gc-embedding-model">
                     </div>
                 </div>
-            </div>
-
-            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: 1rem;">
-                <div style="grid-column: span 2;">
+                <div>
+                    <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">TTS（智谱语音）</div>
+                    <div class="form-group">
+                        <label class="form-label">API密钥</label>
+                        <input type="password" class="form-input" id="gc-tts-key">
+                    </div>
+                </div>
+                <div style="grid-column: 1 / -1;">
                     <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">Qdrant（向量库）</div>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                         <div class="form-group">
@@ -1154,14 +1374,8 @@
                         </div>
                     </div>
                 </div>
-                <div>
-                    <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">TTS（智谱语音）</div>
-                    <div class="form-group">
-                        <label class="form-label">API密钥</label>
-                        <input type="password" class="form-input" id="gc-tts-key">
-                    </div>
-                </div>
             </div>
+            </details>
 
             <div class="btn-group" style="margin-top: 1rem;">
                 <button class="btn btn-primary" onclick="saveGlobalConfig()">保存全局配置</button>
@@ -1230,6 +1444,19 @@
                     <button class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.2rem 0.6rem;" onclick="closeOneBotDetail()">关闭</button>
                 </div>
                 <div id="ob-detail-body"></div>
+            </div>
+
+            <div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #2d3748;">
+                <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">QQ 管理指令</div>
+                <div style="color: #a0aec0; font-size: 0.85rem; line-height: 1.6; margin-bottom: 0.75rem;">
+                    开启后，管理员在群里或私聊里发的指令（切换角色、改人设、改记忆、禁言、群友蒸馏等）才会被解析执行；关闭后一律当普通聊天。
+                    改动立即生效，无需重启。
+                </div>
+                <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; cursor: pointer;">
+                    <input type="checkbox" id="qq-admin-commands-toggle" onchange="toggleQQAdminCommands(this.checked)">
+                    <span id="qq-admin-commands-state">加载中...</span>
+                </label>
+                <div id="qq-admin-commands-result" style="margin-top: 0.5rem; font-size: 0.85rem; display: none;"></div>
             </div>
 
             <div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #2d3748;">
@@ -1387,6 +1614,10 @@
     <div id="semantic-tab-content" class="main-content hidden">
         <div class="panel" style="grid-column: span 2;">
             <div class="panel-title">本地语义分析</div>
+            <div class="guide-box">
+                输入一句话，看系统把它理解成了什么：<b>情绪</b>、<b>强度</b>、<b>关系</b>，以及她会怎么回。
+                下方结果会实时刷新；想改她的回法，用页面底部的「训练」。
+            </div>
             <div style="display: flex; gap: 0.5rem;">
                 <input type="text" class="form-input" id="semantic-input" placeholder="输入一句话，例如：我今天真的很开心" style="flex: 1;" onkeypress="if(event.key==='Enter'){runSemanticAnalysis()}">
                 <button class="btn btn-primary" onclick="runSemanticAnalysis()">分析</button>
@@ -1422,19 +1653,15 @@
                     <div class="stat-label">关系</div>
                 </div>
             </div>
-        </div>
 
-        <div class="panel" style="grid-column: span 2;">
-            <div class="panel-title">场景</div>
+            <div class="section-label" style="margin-top: 1.5rem;">场景</div>
             <div id="semantic-scene" style="color: #e2e8f0;">-</div>
-        </div>
 
-        <div class="panel" style="grid-column: span 2;">
-            <div class="panel-title" style="justify-content: space-between;">
-                <span>语言回应</span>
+            <div style="display: flex; align-items: center; gap: 1rem; margin-top: 1.5rem;">
+                <div class="section-label" style="flex: 1; margin: 0;">语言回应</div>
                 <button class="btn btn-secondary" onclick="rerollSemanticReply()" style="padding: 0.25rem 0.75rem; font-size: 0.8rem;">重掷</button>
             </div>
-            <div id="semantic-reply" style="font-size: 1.1rem; color: #667eea; min-height: 1.5rem;">-</div>
+            <div id="semantic-reply" style="font-size: 1.1rem; color: #667eea; min-height: 1.5rem; margin-top: 0.75rem;">-</div>
             <div style="margin-top: 0.5rem;">
                 <span style="font-size: 0.85rem; color: #a0aec0;">来源: </span>
                 <span id="semantic-reply-source" style="font-size: 0.85rem; color: #a0aec0;">-</span>
@@ -1444,6 +1671,7 @@
 
         <div class="panel" style="grid-column: span 2;">
             <div class="panel-title">训练（语义分析专用，与角色扮演数据分离）</div>
+            <div class="panel-note" style="margin-bottom: 0.75rem;">它学的是<b>上面输入框里的那句话</b>：先分析，再在这里写你期望的回法。下次遇到相似输入会优先使用。</div>
             <div style="display: flex; gap: 0.5rem;">
                 <input type="text" class="form-input" id="semantic-teach-reply" placeholder="教它：这句话应该怎么回？" style="flex: 1;" onkeypress="if(event.key==='Enter'){teachSemanticReply()}">
                 <button class="btn btn-primary" onclick="teachSemanticReply()">记住这条</button>
@@ -1499,6 +1727,54 @@
         </div>
     </div>
 
+    <div id="feed-tab-content" class="main-content hidden">
+        <div class="panel" style="grid-column: span 2;">
+            <div class="panel-title" style="justify-content: space-between;">
+                <span>她的动态</span>
+                <span id="feed-role" style="font-size: 0.8rem; font-weight: normal; color: #a0aec0;">--</span>
+            </div>
+            <div class="guide-box">
+                她每天有自己的日子要过，晚上把想说的话发在这里。你可以点赞、评论，她会回你。
+                这些内容不会进入聊天记录，是她在对话之外的另一面。
+            </div>
+            <div id="feed-list" style="display: flex; flex-direction: column; gap: 1rem; max-height: 640px; overflow-y: auto; padding-right: 0.25rem;">
+                <div style="color: #a0aec0; font-size: 0.9rem;">正在加载…</div>
+            </div>
+        </div>
+        <div class="panel" style="grid-column: span 2;">
+            <div class="panel-title" style="justify-content: space-between;">
+                <span>她们的闲话</span>
+                <span id="gossip-peers" style="font-size: 0.8rem; font-weight: normal; color: #a0aec0;">--</span>
+            </div>
+            <div class="guide-box">
+                她和其他角色在「社交平台」里聊天时，会记住对方说过的话。这里是她在那种时候留下的印象——不是你的聊天记录，也不进正式记忆。
+            </div>
+            <div id="gossip-list" style="display: flex; flex-direction: column; gap: 0.75rem; max-height: 360px; overflow-y: auto;">
+                <div style="color: #a0aec0; font-size: 0.9rem;">正在加载…</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="games-tab-content" class="main-content hidden">
+        <div class="panel" style="grid-column: span 2;">
+            <div class="panel-title" style="justify-content: space-between;">
+                <span>陪她玩</span>
+                <span id="games-role" style="font-size: 0.8rem; font-weight: normal; color: #a0aec0;">--</span>
+            </div>
+            <div class="guide-box">
+                输赢由系统按规则判定，不是她说了算。但输赢不换分数：每天第一局玩完，好感 +1；
+                之后再玩只是陪她，分数不动。这些对局不会进入聊天记录。
+            </div>
+            <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem;">
+                <button class="btn btn-primary" onclick="startGame('dice')">骰子比大小</button>
+                <button class="btn btn-primary" onclick="startGame('rps')">猜拳</button>
+                <button class="btn btn-primary" onclick="startGame('guess')">猜数字</button>
+            </div>
+            <div id="games-log" style="background: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 0.75rem; height: 280px; overflow-y: auto; font-size: 0.9rem;"></div>
+            <div id="games-controls" style="display: flex; gap: 0.5rem; margin-top: 0.75rem; flex-wrap: wrap;"></div>
+        </div>
+    </div>
+
     <script>
         let ws;
         let currentTab = 'developer';
@@ -1514,6 +1790,8 @@
             document.getElementById('user-chat-tab-content').classList.toggle('hidden', tab !== 'user-chat');
             document.getElementById('semantic-tab-content').classList.toggle('hidden', tab !== 'semantic');
             document.getElementById('canvas-tab-content').classList.toggle('hidden', tab !== 'canvas');
+            document.getElementById('feed-tab-content').classList.toggle('hidden', tab !== 'feed');
+            document.getElementById('games-tab-content').classList.toggle('hidden', tab !== 'games');
             document.getElementById('settings-tab').classList.toggle('hidden', tab !== 'settings');
             
             if (tab === 'pseudo-dev') {
@@ -1532,6 +1810,11 @@
             } else if (tab === 'canvas') {
                 initCanvas();
                 loadCanvasList();
+            } else if (tab === 'feed') {
+                loadFeed();
+                loadGossips();
+            } else if (tab === 'games') {
+                loadGames();
             } else if (tab === 'settings') {
                 loadCustomApiConfig();
                 loadGlobalConfig();
@@ -1539,6 +1822,7 @@
                 if (secUser) secUser.textContent = localStorage.getItem('username') || '--';
                 if (currentUserRole === 'admin') loadOneBotConfig();
                 if (currentUserRole === 'admin') loadQQChatRules();
+                if (currentUserRole === 'admin') loadQQAdminCommands();
             } else if (tab === 'developer') {
                 loadSchedule();
                 loadBackups();
@@ -4036,6 +4320,66 @@
         box.textContent = message;
     }
 
+    function showQQAdminCommandsResult(message, isError) {
+        const box = document.getElementById('qq-admin-commands-result');
+        if (!box) return;
+        box.style.display = 'block';
+        box.style.color = isError ? '#fc8181' : '#68d391';
+        box.textContent = message;
+    }
+
+    function renderQQAdminCommands(enabled) {
+        const toggle = document.getElementById('qq-admin-commands-toggle');
+        if (toggle) toggle.checked = !!enabled;
+        const state = document.getElementById('qq-admin-commands-state');
+        if (state) {
+            state.textContent = enabled ? '已开启：管理员指令会被执行' : '已关闭：管理员说的话按普通聊天处理';
+            state.style.color = enabled ? '#68d391' : '#a0aec0';
+        }
+    }
+
+    async function loadQQAdminCommands() {
+        const state = document.getElementById('qq-admin-commands-state');
+        if (state) state.textContent = '加载中...';
+        try {
+            const response = await secureFetch('/api/qq/admin-commands', {
+                headers: { 'x-session-id': currentSessionId }
+            });
+            const result = await response.json();
+            if (!result.success) {
+                showQQAdminCommandsResult(result.message || '加载失败', true);
+                return;
+            }
+            renderQQAdminCommands(result.enabled);
+        } catch (error) {
+            showQQAdminCommandsResult(error.message, true);
+        }
+    }
+
+    async function toggleQQAdminCommands(enabled) {
+        try {
+            const response = await secureFetch('/api/qq/admin-commands', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-session-id': currentSessionId
+                },
+                body: JSON.stringify({ enabled: !!enabled })
+            });
+            const result = await response.json();
+            if (!result.success) {
+                renderQQAdminCommands(!enabled);
+                showQQAdminCommandsResult(result.message || '保存失败', true);
+                return;
+            }
+            renderQQAdminCommands(result.enabled);
+            showQQAdminCommandsResult(`管理指令已${result.enabled ? '开启' : '关闭'}`, false);
+        } catch (error) {
+            renderQQAdminCommands(!enabled);
+            showQQAdminCommandsResult(error.message, true);
+        }
+    }
+
     async function loadQQChatRules() {
         const box = document.getElementById('qq-rule-list');
         if (!box) return;
@@ -4717,6 +5061,357 @@
             }
             sendToServer(data);
             input.value = '';
+        }
+
+        // ==================== 她的动态（朋友圈）====================
+        // 内容来自后端私生活档案，不进聊天记录；点赞与评论也都落在档案里
+        function feedSession() {
+            if (currentSession && currentSession.sessionId) return currentSession;
+            try {
+                return JSON.parse(localStorage.getItem('current-session') || 'null');
+            } catch {
+                return null;
+            }
+        }
+
+        function feedSessionId() {
+            const session = feedSession();
+            return session && session.sessionId ? session.sessionId : null;
+        }
+
+        function feedWho() {
+            const session = feedSession();
+            return (session && session.characterConfig && session.characterConfig.name) || '她';
+        }
+
+        function feedTime(ts) {
+            const d = new Date(Number(ts) || Date.now());
+            return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        }
+
+        async function loadFeed() {
+            const list = document.getElementById('feed-list');
+            const roleEl = document.getElementById('feed-role');
+            const sessionId = feedSessionId();
+
+            if (!sessionId) {
+                if (roleEl) roleEl.textContent = '未选择角色';
+                if (list) list.innerHTML = '<div style="color: #a0aec0; font-size: 0.9rem;">请先在「伪开发者界面」里选择一个角色，再回来看她的动态。</div>';
+                return;
+            }
+
+            if (roleEl) roleEl.textContent = feedWho();
+            if (list) list.innerHTML = '<div style="color: #a0aec0; font-size: 0.9rem;">正在加载…</div>';
+
+            try {
+                const response = await secureFetch(`/api/feed/${encodeURIComponent(sessionId)}`);
+                const result = await response.json();
+                if (!result.success) throw new Error(result.message || '加载失败');
+                renderFeed(result.posts || []);
+            } catch (error) {
+                if (list) list.innerHTML = `<div style="color: #fc8181; font-size: 0.9rem;">${sanitizeHTML(error.message || '加载失败')}</div>`;
+            }
+        }
+
+        function renderFeed(posts) {
+            const list = document.getElementById('feed-list');
+            if (!list) return;
+
+            if (posts.length === 0) {
+                list.innerHTML = '<div style="color: #a0aec0; font-size: 0.9rem;">她还没发过什么。等她过完今天，这里就会有第一条。</div>';
+                return;
+            }
+
+            list.innerHTML = posts.map(post => {
+                const comments = (post.comments || []).map(c => `
+                    <div style="font-size: 0.82rem; color: ${c.role === 'assistant' ? '#90cdf4' : '#cbd5e0'}; margin-top: 0.35rem;">
+                        <b>${sanitizeHTML(c.role === 'assistant' ? feedWho() : '我')}</b>：${sanitizeHTML(c.text)}
+                    </div>`).join('');
+
+                return `
+                <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 1rem;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; color: #a0aec0;">
+                        <span>${sanitizeHTML(post.tag || '生活')}${post.mood ? ' · ' + sanitizeHTML(post.mood) : ''}</span>
+                        <span>${feedTime(post.at)}</span>
+                    </div>
+                    <div style="margin-top: 0.6rem; font-size: 0.95rem; line-height: 1.65; color: #e2e8f0;">${sanitizeHTML(post.text)}</div>
+                    <div style="margin-top: 0.7rem; display: flex; gap: 0.75rem; align-items: center;">
+                        <button class="btn btn-secondary" style="padding: 0.2rem 0.6rem; font-size: 0.8rem;" onclick="toggleFeedLike('${post.id}')">${post.liked ? '♥ 已赞' : '♡ 点赞'}</button>
+                        <span style="font-size: 0.78rem; color: #718096;">${(post.comments || []).length} 条评论</span>
+                    </div>
+                    ${comments}
+                    <div style="display: flex; gap: 0.5rem; margin-top: 0.6rem;">
+                        <input type="text" class="form-input" id="feed-input-${post.id}" placeholder="说点什么…" style="flex: 1; font-size: 0.85rem;" onkeypress="handleFeedCommentKey(event, '${post.id}')">
+                        <button class="btn btn-primary" style="padding: 0.2rem 0.7rem; font-size: 0.8rem;" onclick="submitFeedComment('${post.id}')">发送</button>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        async function toggleFeedLike(postId) {
+            const sessionId = feedSessionId();
+            if (!sessionId) return;
+            try {
+                const response = await secureFetch(`/api/feed/${encodeURIComponent(sessionId)}/${encodeURIComponent(postId)}/like`, { method: 'POST' });
+                const result = await response.json();
+                if (result.success) await loadFeed();
+            } catch (error) {
+                console.error('点赞失败:', error);
+            }
+        }
+
+        function handleFeedCommentKey(event, postId) {
+            if (event.key === 'Enter') submitFeedComment(postId);
+        }
+
+        async function submitFeedComment(postId) {
+            const sessionId = feedSessionId();
+            const input = document.getElementById(`feed-input-${postId}`);
+            if (!sessionId || !input) return;
+
+            const text = (input.value || '').trim();
+            if (!text) return;
+
+            input.value = '';
+            input.disabled = true;
+            input.placeholder = '她正在看…';
+
+            try {
+                const response = await secureFetch(`/api/feed/${encodeURIComponent(sessionId)}/${encodeURIComponent(postId)}/comment`, {
+                    method: 'POST',
+                    body: JSON.stringify({ text })
+                });
+                const result = await response.json();
+                if (!result.success) console.warn('评论失败:', result.message);
+            } catch (error) {
+                console.error('评论失败:', error);
+                input.disabled = false;
+                input.placeholder = '说点什么…';
+                return;
+            }
+
+            await loadFeed();
+        }
+
+        // ==================== 她们的闲话 ====================
+        // 数据来自群聊大厅的影子印象（服务端只读），这里不发起任何生成。
+        async function loadGossips() {
+            const list = document.getElementById('gossip-list');
+            const peersEl = document.getElementById('gossip-peers');
+            const sessionId = feedSessionId();
+
+            if (!list) return;
+            if (!sessionId) {
+                if (peersEl) peersEl.textContent = '未选择角色';
+                list.innerHTML = '<div style="color: #a0aec0; font-size: 0.9rem;">请先选择一个角色。</div>';
+                return;
+            }
+
+            try {
+                const response = await secureFetch(`/api/gossip/${encodeURIComponent(sessionId)}`);
+                const result = await response.json();
+                if (!result.success) throw new Error(result.message || '加载失败');
+
+                const peers = result.peers || [];
+                if (peersEl) {
+                    peersEl.textContent = peers.length ? `认识 ${peers.map(p => p.name).join('、')}` : '还没有熟人';
+                }
+
+                const subjects = result.subjects || [];
+                if (subjects.length === 0) {
+                    list.innerHTML = peers.length
+                        ? '<div style="color: #a0aec0; font-size: 0.9rem;">她们还没在一起聊过。去「社交平台」把她和别人放进同一个房间，这里就会长出来。</div>'
+                        : '<div style="color: #a0aec0; font-size: 0.9rem;">她还没有可以说起的人。多建一个角色，这里就不会空着。</div>';
+                    return;
+                }
+
+                list.innerHTML = subjects.map(subject => {
+                    const notes = (subject.notes || []).map(n => `
+                        <div style="font-size: 0.86rem; color: #cbd5e0; margin-top: 0.4rem; line-height: 1.6;">
+                            ${sanitizeHTML(n.text)}
+                            ${n.at ? `<span style="color: #4a5568; font-size: 0.75rem; margin-left: 0.4rem;">${feedTime(n.at)}</span>` : ''}
+                        </div>`).join('');
+
+                    return `
+                    <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 0.85rem 1rem;">
+                        <div style="font-size: 0.86rem; color: #90cdf4; font-weight: 600;">${sanitizeHTML(subject.name)}</div>
+                        ${notes}
+                    </div>`;
+                }).join('');
+            } catch (error) {
+                if (peersEl) peersEl.textContent = '--';
+                list.innerHTML = `<div style="color: #fc8181; font-size: 0.9rem;">${sanitizeHTML(error.message || '加载失败')}</div>`;
+            }
+        }
+
+        // ==================== 陪她玩 ====================
+        // 判定在服务端（src/core/gameTable.js），这里只发指令、显示结果。
+        // 与朋友圈共用同一个「当前角色会话」，但不动聊天记录。
+        const GAME_RPS_LABELS = { rock: '石头', scissors: '剪刀', paper: '布' };
+        let gameRound = null;
+
+        function gameUserId() {
+            if (currentUser && currentUser.userId) return currentUser.userId;
+            const session = feedSession();
+            return (session && session.creatorId) || '';
+        }
+
+        function gameLog(text, who) {
+            const log = document.getElementById('games-log');
+            if (!log) return;
+            const line = document.createElement('div');
+            line.style.marginBottom = '0.45rem';
+            line.style.color = who === 'her' ? '#90cdf4' : who === 'sys' ? '#718096' : '#cbd5e0';
+            line.innerHTML = who === 'sys'
+                ? sanitizeHTML(text)
+                : `<b>${sanitizeHTML(who === 'her' ? feedWho() : '我')}</b>：${sanitizeHTML(text)}`;
+            log.appendChild(line);
+            log.scrollTop = log.scrollHeight;
+        }
+
+        function loadGames() {
+            const roleEl = document.getElementById('games-role');
+            const sessionId = feedSessionId();
+            if (roleEl) roleEl.textContent = sessionId ? feedWho() : '未选择角色';
+
+            const log = document.getElementById('games-log');
+            if (log && !sessionId && log.dataset.hinted !== '1') {
+                log.dataset.hinted = '1';
+                gameLog('请先在「伪开发者界面」里选择一个角色，再来找她玩。', 'sys');
+            }
+        }
+
+        function gameControls() {
+            const box = document.getElementById('games-controls');
+            if (!box) return;
+            if (!gameRound) {
+                box.innerHTML = '';
+                return;
+            }
+            if (gameRound.finished) {
+                box.innerHTML = `<button class="btn btn-primary" onclick="startGame('${gameRound.game}')">再来一局</button>`;
+                return;
+            }
+
+            const quit = '<button class="btn btn-secondary" onclick="quitGame()">认输</button>';
+            if (gameRound.game === 'dice') {
+                box.innerHTML = `<button class="btn btn-primary" onclick="gameMove('')">掷骰子</button>${quit}`;
+            } else if (gameRound.game === 'rps') {
+                box.innerHTML = ['rock', 'scissors', 'paper']
+                    .map(key => `<button class="btn btn-primary" onclick="gameMove('${key}')">${GAME_RPS_LABELS[key]}</button>`)
+                    .join('') + quit;
+            } else {
+                box.innerHTML = `<input type="number" class="form-input" id="guess-input" min="1" max="100" placeholder="1-100" style="width: 110px;" onkeypress="handleGuessKey(event)">
+                    <button class="btn btn-primary" onclick="gameMove(document.getElementById('guess-input').value)">猜</button>${quit}`;
+            }
+        }
+
+        async function startGame(game) {
+            const sessionId = feedSessionId();
+            const userId = gameUserId();
+            if (!sessionId || !userId) {
+                gameLog('请先选择一个角色。', 'sys');
+                return;
+            }
+
+            const log = document.getElementById('games-log');
+            if (log) {
+                log.innerHTML = '';
+                log.dataset.hinted = '';
+            }
+
+            gameRound = { game, finished: false, busy: false };
+            gameControls();
+
+            try {
+                const response = await secureFetch(`/api/games/${encodeURIComponent(sessionId)}/start`, {
+                    method: 'POST',
+                    body: JSON.stringify({ game, userId })
+                });
+                const result = await response.json();
+                if (!result.success) throw new Error(result.message || '开局失败');
+                gameLog(`【${result.state.gameLabel}】${result.state.prompt}`, 'her');
+            } catch (error) {
+                gameLog(error.message || '开局失败', 'sys');
+                gameRound = null;
+                gameControls();
+            }
+        }
+
+        function handleGuessKey(event) {
+            if (event.key === 'Enter') gameMove(document.getElementById('guess-input').value);
+        }
+
+        async function gameMove(move) {
+            const sessionId = feedSessionId();
+            const userId = gameUserId();
+            if (!sessionId || !userId || !gameRound || gameRound.busy) return;
+            gameRound.busy = true;
+
+            try {
+                const response = await secureFetch(`/api/games/${encodeURIComponent(sessionId)}/move`, {
+                    method: 'POST',
+                    body: JSON.stringify({ move, userId })
+                });
+                const result = await response.json();
+                if (!result.success) {
+                    gameLog(result.message || '这一步没走成', 'sys');
+                    return;
+                }
+
+                const detail = result.detail || {};
+                if (gameRound.game === 'dice' && Array.isArray(detail.yours)) {
+                    gameLog(`我 ${detail.yours.join('+')}=${detail.yoursTotal}，她 ${detail.hers.join('+')}=${detail.hersTotal}`, 'me');
+                } else if (gameRound.game === 'rps' && detail.yoursLabel) {
+                    gameLog(`我出${detail.yoursLabel}，她出${detail.hersLabel}`, 'me');
+                } else if (gameRound.game === 'guess') {
+                    gameLog(`我猜 ${detail.guess}`, 'me');
+                }
+
+                if (result.herLine) gameLog(result.herLine, 'her');
+
+                if (result.finished) {
+                    gameRound.finished = true;
+                    const label = { win: '你赢了', lose: '你输了', draw: '平了' }[result.result] || '这局结束';
+                    gameLog(`—— ${label} ——`, 'sys');
+                    const affection = result.affection || {};
+                    if (affection.delta && affection.relationship) {
+                        gameLog(`好感 +${affection.delta}，现在 ${affection.relationship.score}（今天第一局）`, 'sys');
+                    }
+                }
+                gameControls();
+            } catch (error) {
+                console.error('出招失败:', error);
+                gameLog('网络出错，这一步没算成。', 'sys');
+            } finally {
+                gameRound.busy = false;
+            }
+        }
+
+        async function quitGame() {
+            const sessionId = feedSessionId();
+            const userId = gameUserId();
+            if (!sessionId || !userId || !gameRound) return;
+
+            try {
+                const response = await secureFetch(`/api/games/${encodeURIComponent(sessionId)}/quit`, {
+                    method: 'POST',
+                    body: JSON.stringify({ userId })
+                });
+                const result = await response.json();
+                if (!result.success) {
+                    gameLog(result.message || '认输失败', 'sys');
+                    return;
+                }
+                if (result.detail && result.detail.answer) gameLog(`答案是 ${result.detail.answer}`, 'sys');
+                if (result.herLine) gameLog(result.herLine, 'her');
+                gameRound.finished = true;
+                gameLog('—— 你认输了 ——', 'sys');
+                gameControls();
+            } catch (error) {
+                console.error('认输失败:', error);
+                gameLog('网络出错，认输没记上。', 'sys');
+            }
         }
 
         async function loadSessionsList() {
