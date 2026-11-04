@@ -144,8 +144,12 @@ class CodeIntegrity {
         totalValid: 0
       };
       
+      const signedEntries = signatureData.files && typeof signatureData.files === 'object'
+        ? Object.entries(signatureData.files)
+        : [];
+
       // 检查已签名的文件是否被修改
-      for (const [file, info] of Object.entries(signatureData.files)) {
+      for (const [file, info] of signedEntries) {
         const fullPath = path.join(this.projectRoot, file);
         results.totalChecked++;
         
@@ -167,9 +171,15 @@ class CodeIntegrity {
         }
       }
       
+      // 空签名（{"files":{}}）或字段缺失不能算通过：没有任何基线可比时是「无法验证」，不是「验证通过」
+      if (results.totalChecked === 0) {
+        results.valid = false;
+        results.message = '签名文件不含任何文件条目，无法验证';
+      }
+
       // 检查是否有新增文件
       const currentFiles = this.scanProjectFiles();
-      const signedFiles = Object.keys(signatureData.files);
+      const signedFiles = Object.keys(signatureData.files || {});
       
       for (const file of currentFiles) {
         if (!signedFiles.includes(file)) {

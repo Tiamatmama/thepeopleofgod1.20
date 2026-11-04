@@ -11,7 +11,7 @@ class DeveloperTool {
   // 初始化日志文件
   initializeLog() {
     if (!fs.existsSync(this.logFile)) {
-      fs.writeFileSync(this.logFile, '情感中枢系统 - 开发者日志\n\n');
+      fs.writeFileSync(this.logFile, 'thepeopleofgod1.20 - 开发者日志\n\n');
     }
   }
 
@@ -61,7 +61,7 @@ class DeveloperTool {
 
   // 清空日志
   clearLog() {
-    fs.writeFileSync(this.logFile, '情感中枢系统 - 开发者日志\n\n');
+    fs.writeFileSync(this.logFile, 'thepeopleofgod1.20 - 开发者日志\n\n');
     console.log('日志已清空');
   }
 

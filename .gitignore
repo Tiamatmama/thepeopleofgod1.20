@@ -10,9 +10,6 @@
 node_modules/
 yarn.lock
 
-# 内置便携版 Node 运行时（体积大，不进版本库）
-runtime/
-
 # 日志文件
 *.log
 logs/
@@ -67,3 +64,5 @@ certs/
 
 # 功能文档（如果不需要的话）
 FUNCTIONALITY.md
+# 便携运行时（副本自带 node.exe，不进版本库）
+runtime/

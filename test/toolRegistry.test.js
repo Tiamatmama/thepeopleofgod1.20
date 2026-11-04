@@ -2,8 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
-const { parseBingRss, extractMainContent } = require('../src/core/toolRegistry');
+const { parseBingRss, extractMainContent, ToolRegistry, isProtectedTestPath } = require('../src/core/toolRegistry');
 
 // 造一段 Bing format=rss 的结构化输出（含 channel 级 link、CDATA、HTML 实体、缺字段等边界）
 const RSS = [
@@ -72,4 +75,55 @@ test('extractMainContent：没有 article/main 时退回整页（但仍去噪声
 test('extractMainContent：空/异常输入不抛错', () => {
     assert.equal(extractMainContent(''), '');
     assert.equal(extractMainContent(null), '');
+});
+
+// ---- 工人不许改测试：按「路径段」判定，不做子串匹配 ----
+
+test('isProtectedTestPath：test 目录的各种写法都拦，只有名字里带 test 的正常文件放行', () => {
+    for (const p of ['test/x.js', './test/x.js', 'Test/X.JS', 'test\\x.js', 'src/test/a.js', 'test', 'TEST']) {
+        assert.equal(isProtectedTestPath(p), true, `应拦：${p}`);
+    }
+    for (const p of ['src/test-helper.js', 'src/a.js', 'contest/x.js', 'latest/x.js', '', null, undefined]) {
+        assert.equal(isProtectedTestPath(p), false, `应放行：${p}`);
+    }
+    // 多候选：原始请求路径与解析后的相对路径任一命中就拦（test/../src/a.js 解析后是 src/a.js）
+    assert.equal(isProtectedTestPath('test/../src/a.js', 'src/a.js'), true);
+});
+
+test('codeApplyPatch：拒绝写 test/ 下的文件，磁盘无变化', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-patch-'));
+    const file = path.join(dir, 'test', 'a.test.js');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'assert(true);\n', 'utf8');
+
+    const registry = Object.create(ToolRegistry.prototype);
+    registry.coding = {
+        resolveInWorkspace: () => ({ success: true, taskId: 't', base: dir, path: file, rel: 'test/a.test.js' })
+    };
+    registry.activeContext = { userId: 'u' };
+
+    const res = registry.codeApplyPatch({ taskId: 't', path: 'test/a.test.js', edits: [{ oldText: 'true', newText: 'false' }] });
+    assert.equal(res.success, false);
+    assert.match(res.error, /测试目录/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'assert(true);\n');
+
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('codeWriteFile：同样拒绝写 test/ 下的文件', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-write-'));
+    const file = path.join(dir, 'test', 'a.test.js');
+
+    const registry = Object.create(ToolRegistry.prototype);
+    registry.coding = {
+        resolveInWorkspace: () => ({ success: true, taskId: 't', base: dir, path: file, rel: 'test/a.test.js' })
+    };
+    registry.activeContext = { userId: 'u' };
+
+    const res = registry.codeWriteFile({ taskId: 't', path: 'test/a.test.js', content: 'x' });
+    assert.equal(res.success, false);
+    assert.match(res.error, /测试目录/);
+    assert.equal(fs.existsSync(file), false);
+
+    fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -12,6 +12,9 @@ param(
   [int]$MaxMemoryMB = 4096,
   [int]$MaxProcesses = 64,
   [long]$CpuLimitMs = 0,
+  # 白名单外的显式环境注入（ANTHROPIC_* / CLAUDE_CODE_* 这类必需配置）。
+  # 由调用方先过滤，这里再校验变量名形状，避免通过名字写进换行或非法字符
+  [string]$EnvJson = '',
   [string]$RunAsUser = '',
   [string]$CredentialFile = '',
   [int]$ParentPid = 0
@@ -179,7 +182,8 @@ function Write-Result {
     [string]$AccountMode,
     [string]$StartError,
     [long]$DurationMs,
-    [long]$CpuMs
+    [long]$CpuMs,
+    [bool]$JobReady
   )
   $payload = [ordered]@{
     exitCode    = $Code
@@ -188,6 +192,8 @@ function Write-Result {
     startError  = $StartError
     durationMs  = $DurationMs
     cpuMs       = $CpuMs
+    # Job Object 是否真的挂上了（内存/进程数/杀树都靠它）。false 表示约束已失效，调用方必须当降级看
+    jobReady    = $JobReady
   }
   $json = $payload | ConvertTo-Json -Compress
   $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -211,6 +217,7 @@ $reason = 'exited'
 $startError = ''
 $accountMode = 'local'
 $job = [IntPtr]::Zero
+$jobReady = $false
 $proc = $null
 $started = $false
 $cpuMs = 0
@@ -282,9 +289,37 @@ try {
     $value = [Environment]::GetEnvironmentVariable($name)
     if ($value) { $psi.EnvironmentVariables[$name] = $value }
   }
-  $psi.EnvironmentVariables['PATH'] = [string]$env:PATH
+  # PATH 不能只信父进程：服务若是安装 node 之前启动的，继承来的 PATH 里没有
+  # C:\Program Files\nodejs，低权限账户就会 exit 9009。这里补上注册表里的
+  # 机器级 + 用户级 PATH，去重后保留原顺序。
+  $pathParts = @()
+  foreach ($candidate in @([string]$env:PATH, [Environment]::GetEnvironmentVariable('PATH', 'Machine'), [Environment]::GetEnvironmentVariable('PATH', 'User'))) {
+    foreach ($part in ([string]$candidate -split ';')) {
+      $trimmed = $part.Trim()
+      if ($trimmed -and ($pathParts -notcontains $trimmed)) { $pathParts += $trimmed }
+    }
+  }
+  $psi.EnvironmentVariables['PATH'] = ($pathParts -join ';')
   $psi.EnvironmentVariables['TEMP'] = $tmpWork
   $psi.EnvironmentVariables['TMP'] = $tmpWork
+
+  # 必要配置按显式注入补回（中转站地址/模型名），仍然不继承父进程的其余环境。
+  # 放在账户变量之前，让 USERPROFILE 等身份相关变量不会被注入覆盖
+  if ($EnvJson) {
+    try {
+      $extra = ConvertFrom-Json $EnvJson
+      foreach ($prop in $extra.PSObject.Properties) {
+        $name = [string]$prop.Name
+        if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+        $value = [string]$prop.Value
+        if ($value.Length -gt 500 -or $value -match "[`r`n]") { continue }
+        $psi.EnvironmentVariables[$name] = $value
+      }
+    } catch {
+      $startError = '沙箱环境注入失败: ' + $_.Exception.Message
+      $reason = 'start_failed'
+    }
+  }
 
   if ($RunAsUser -and $CredentialFile -and (Test-Path -LiteralPath $CredentialFile)) {
     try {
@@ -304,39 +339,20 @@ try {
       $psi.EnvironmentVariables['HOMEDRIVE'] = $env:SystemDrive
       $psi.EnvironmentVariables['HOMEPATH'] = "\Users\" + $RunAsUser
     } catch {
-      # 账户模式起不来就退回当前用户，避免整条命令执行失败
-      $accountMode = 'account_fallback'
-      $psi.UserName = ''
-      $psi.Password = $null
-      $psi.LoadUserProfile = $false
+      # 凭据解不开就直接判失败：静默退回当前用户会绕过整套低权隔离
+      $startError = '低权限账户凭据不可用: ' + $_.Exception.Message
+      $reason = 'start_failed'
     }
   }
 
-  $proc = New-Object System.Diagnostics.Process
-  $proc.StartInfo = $psi
-  try {
-    $started = $proc.Start()
-  } catch {
-    $firstError = $_.Exception.Message
-    if ($accountMode -eq 'account') {
-      # 低权限账户起不来（凭据失效 / seclogon 被禁用）时退回当前用户，不让整条命令失败
-      try {
-        $psi.UserName = ''
-        $psi.Password = $null
-        $psi.LoadUserProfile = $false
-      } catch { }
-      $accountMode = 'account_fallback'
-      $proc = New-Object System.Diagnostics.Process
-      $proc.StartInfo = $psi
-      try {
-        $started = $proc.Start()
-      } catch {
-        $startError = '低权限账户启动失败: ' + $firstError + '；当前用户启动也失败: ' + $_.Exception.Message
-        $reason = 'start_failed'
-        $started = $false
-      }
-    } else {
-      $startError = $firstError
+  if (-not $startError) {
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+      $started = $proc.Start()
+    } catch {
+      # 低权限账户起不来（凭据失效 / seclogon 被禁用）时直接判失败，禁止退回当前用户执行
+      $startError = '沙箱账户启动失败: ' + $_.Exception.Message
       $reason = 'start_failed'
       $started = $false
     }
@@ -344,7 +360,8 @@ try {
 
   if ($started) {
     if ($job -ne [IntPtr]::Zero) {
-      try { [void][PogJob]::Assign($job, $proc.Handle) } catch { }
+      # 挂不上就等于没有约束：这里是唯一能证明「限制真的生效」的地方，失败不能只吞掉
+      try { $jobReady = [bool][PogJob]::Assign($job, $proc.Handle) } catch { $jobReady = $false }
     }
 
     $lastActivity = Get-Date
@@ -373,10 +390,10 @@ try {
     }
 
     if (-not $proc.HasExited) {
-      if ($job -ne [IntPtr]::Zero) {
+      if ($jobReady) {
         [void][PogJob]::TerminateJobObject($job, 124)
       } else {
-        # 拿不到 Job Object 时退化为 taskkill 杀整棵树
+        # Job 没建成或没挂上时，TerminateJobObject 杀不到任何成员，必须退化为 taskkill 杀整棵树
         try { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null } catch { }
       }
       try { $proc.Kill() } catch { }
@@ -407,5 +424,5 @@ try {
 }
 
 $duration = ((Get-Date) - $startAt).TotalMilliseconds
-Write-Result -Code $exitCode -Reason $reason -AccountMode $accountMode -StartError $startError -DurationMs $duration -CpuMs $cpuMs
+Write-Result -Code $exitCode -Reason $reason -AccountMode $accountMode -StartError $startError -DurationMs $duration -CpuMs $cpuMs -JobReady $jobReady
 exit $exitCode

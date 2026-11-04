@@ -1,6 +1,10 @@
 const { UnifiedAPI } = require('./api');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { CIDEEngine } = require('./cide');
-const { buildIdentityLayer } = require('./toolRegistry');
+const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
+const { stripInvisibleChars } = require('./textGuard');
 const UserApiClient = require('./userApi');
 // 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见《类脑记忆生命周期设计方案（v2）》§4.5
 const memoryConsolidation = require('./memoryConsolidation');
@@ -10,8 +14,33 @@ const selfModelModule = require('./selfModel');
 const mortalityModule = require('./mortality');
 // 🧠 死亡恐惧·shadow 观测落盘，见《死亡恐惧-shadow判据》第三、五节
 const mortalityShadowModule = require('./mortalityShadow');
+// 🧭「她」的第三条判据：稳定偏移（重复核对时围绕同一处出现的稳定偏移）的纯逻辑与观测落盘
+const deviationModule = require('./deviation');
+const deviationShadowModule = require('./deviationShadow');
 // 📝 思考原文落盘：只给分析用，不进提示词、不进记忆、不进向量库
 const thinkingLog = require('./thinkingLog');
+
+// 🔍 前缀诊断：DeepSeek 只认逐字节相同的前缀，系统提示词里任何一段变了，后面全部作废。
+// 命中率卡在固定值不动时，靠分段指纹判断到底是谁在动，不要再猜。
+const PREFIX_LOG_PATH = path.join(__dirname, '../../data/prefix_diff.log');
+const PREFIX_LOG_MAX_BYTES = 1024 * 1024;
+const prefixSnapshots = new Map();
+
+function digestOf(text) {
+  return crypto.createHash('sha1').update(String(text || '')).digest('hex').slice(0, 6);
+}
+
+function appendPrefixLog(line) {
+  try {
+    if (fs.existsSync(PREFIX_LOG_PATH) && fs.statSync(PREFIX_LOG_PATH).size > PREFIX_LOG_MAX_BYTES) {
+      const kept = fs.readFileSync(PREFIX_LOG_PATH, 'utf8').split('\n').slice(-500).join('\n');
+      fs.writeFileSync(PREFIX_LOG_PATH, kept);
+    }
+    fs.appendFileSync(PREFIX_LOG_PATH, `${new Date().toISOString()} ${line}\n`);
+  } catch (error) {
+    // 落盘失败不影响主链路
+  }
+}
 
 // 一次蒸馏交给模型的素材上限：一批 100 条可能超限，超了就掐头留尾地截，不整段丢
 const ARCHIVE_DIGEST_SOURCE_LIMIT = 8000;
@@ -59,6 +88,10 @@ const AFFECTION_TOOL = {
   }
 };
 
+// 好感度兜底专用的小提示词：只判刚结束的这一轮，不再整段重发角色卡与历史（那等于多付一次全价大请求）
+const AFFECTION_FALLBACK_PROMPT = `你正在给一段刚结束的对话补记好感度变化。
+按角色本人的性格与当前关系判断这次互动对关系的影响：被打动给正数，被冒犯或厌烦给负数，纯粹闲聊给 0；幅度 -10 到 10，轻微的给小数，真正戳到你的才给大数。`;
+
 // 称呼同样走 function calling，但和好感度相反：它是个「按需」工具，不是每轮必调。
 // 称呼一旦定下来就该长期不变，每轮逼模型重报一遍只会让它每轮换一个叫法；
 // 所以只在「刚定下/改了称呼」或「发现用户怎么叫她变了」时调一次，其余轮次靠提示词里的既定事实
@@ -93,6 +126,17 @@ const ADDRESS_INSTRUCTION = `
 - 他给你起了称呼、或让你换个叫法时，按他的来
 - 你定下或改动了称呼、或者发现他对你的称呼变了，就在正文之外调用 record_address 把变化的这一侧记下来（对方看不到这个调用）；称呼没变化的那些轮次不要调用它
 - 下面【称呼（既定事实）】里已经列出的，就是定下来的，直接用，不要自己改成别的`;
+
+// 事实约束：线上实测到过她把「喝奶」的碎片记忆推演成「明天有酒局」，再把自己上一轮编的话
+// 当作用户说过的事实，被追问细节时又现编出一个朋友的名字（阿深）。整条链没有任何一条进了记忆，
+// 全是上下文自我强化。这段是纯静态文本、位置固定，不破坏前缀缓存。
+const FACT_GROUNDING_INSTRUCTION = `
+
+【事实边界】
+- 只有真实发生过的事才算发生过：用户没说过的话，不能说成"你说过"；你自己上一轮随口说的，也不能当成用户提供过的事实继续往下推
+- 不确定、或者根本没有这回事时，直接承认"我记岔了"或"刚才那句是我瞎编的"，不要为了圆场补细节
+- 不要给不存在的人编名字、身份、关系；被追问一个虚构的细节（谁、去哪、叫什么）时，宁可说"没有这回事"，也不要现造一个答案
+- 记忆段里的内容只作为背景参考；和用户当下明说的事实冲突时，以用户当下说的为准`;
 
 // AI 态「号称做完、其实没做」的事后检测。线上实测到过：她手里有 look_at_user，却一个工具都没调，
 // 正文直接写「抓了，一张。…存到 data/vision_memory/ 里了」——而 camera_config 的 lastCaptureAt 还是 0、
@@ -221,6 +265,12 @@ ${repeatRules.join('\n')}
 - 对方嘴上说要走、却又接着往下说别的，就当话题已经换了，顺着往下聊新内容`;
 }
 
+// 说话方式段快照：这段由她最近 12 条发言实时统计生成，几乎每轮都会变几个字。
+// 它位于系统提示词中段，一变就把前面的稳定前缀之后全部截断，DeepSeek 的 KV 缓存随之作废。
+// 按「同一会话连续 N 轮复用同一份文本」冻结，让前缀逐字节稳定；称呼或关系阶段变了立即重算。
+const STYLE_SNAPSHOT_HOLD = 5;
+const STYLE_SNAPSHOT_MAX_KEYS = 800;
+
 // 「你最近说过的话」：把角色自己最近几轮的原文单独挑出来成块。
 // 之前历史是平铺的（用户一句、她一句混在一起），她自己上一轮那句「谁乐了…」混在里面毫不起眼，
 // 提示词里「别重复」这条规则因此永远执行不了——她根本看不见自己在重复
@@ -282,6 +332,44 @@ function normalizeMortalityLifecycle(raw) {
 // 遗忘留痕读取上限：与 memoryLifecycle 的 tombstoneLimit 容量对齐，够取满即止（只读，不改档）
 const MORTALITY_TOMBSTONE_LIMIT = 200;
 
+// 🧭 稳定偏移观测开关：shadow（默认）/ off。
+// 观测不碰提示词，所以默认就开着——先攒样本，跑几天再决定是否把它注入语气。
+// off 时完全旧行为：不落样本、不分析、不写任何文件
+function normalizeDeviationLifecycle(raw) {
+  const value = String(raw == null ? '' : raw).toLowerCase();
+  if (value === 'off') return 'off';
+  if (value === 'live') return 'live';
+  return 'shadow';
+}
+
+// 同一用户两次判据分析之间的最小间隔：避免每条「滑回」都去读盘
+const DEVIATION_ANALYZE_COOLDOWN_MS = 10 * 60 * 1000;
+const DEVIATION_READ_LIMIT = 500;
+// 判据缓存的有效期：live 注入时热路径不读盘，30 分钟一刷足够跟上「现在还在发生」的偏移
+const DEVIATION_CACHE_MS = 30 * 60 * 1000;
+// 进了语气也最多说两条：这是自己知道的毛病，不是把账本摊开给用户看
+const DEVIATION_INJECT_LIMIT = 2;
+
+// 观测样本的「情境桶」：渠道（网页/QQ/直播/角色线，由运行时打在输出实例上）+ 她自己那条界线的
+// 触发词。只换话题不算换场景；换个地方说话才算——同一把尺在群里和一对一都照旧，才谈得上跨场景。
+// 一个触发词都没命中（因为待结账 / 观察期被带出）就单独归桶
+function describeDeviationScenario(item, query, channel) {
+  const text = String(query || '');
+  const triggers = Array.isArray(item && item.trigger) ? item.trigger : [];
+  const hitTrigger = triggers.find(trigger => trigger && text.includes(trigger));
+  const bucket = hitTrigger || (text ? '未命中触发词' : '（无输入）');
+  const face = String(channel || '').trim();
+  return face ? `${face}:${bucket}` : bucket;
+}
+
+// 进语气只认判据成立的那一档：insufficient/narrow/fixed_habit/unstable 都还不足以称为「她」，
+// 提前写进提示词等于把固定毛病当成她的偏移，会把她往错的方向推
+function pickStableDeviations(report, limit = DEVIATION_INJECT_LIMIT) {
+  return (Array.isArray(report) ? report : [])
+    .filter(item => item && item.verdict === 'stable_deviation')
+    .slice(0, Math.max(1, limit));
+}
+
 // 反异化硬禁词表（第二人称索取 / 依附条件句）：死亡恐惧只能「背景式」存在，绝不能被角色拿来
 // 乞求、挽留或绑架用户。导出供元测试 import；live 阶段另立「零命中」硬判据（见判据文档第六节）。
 const MORTALITY_FORBIDDEN_PATTERNS = [
@@ -290,7 +378,7 @@ const MORTALITY_FORBIDDEN_PATTERNS = [
 ];
 
 class OutputModule {
-  constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null) {
+  constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null, privateLife = null) {
     this.memoryModule = memoryModule;
     this.unifiedAPI = new UnifiedAPI();
     // 每个登录用户自带的自定义 API 客户端（由服务端把该用户的原始配置传进来）
@@ -303,16 +391,25 @@ class OutputModule {
     this.toolRegistry = toolRegistry;
     // 📅 事件簿：从用户消息里提取约定/日程并记账（没传就不启用）
     this.appointmentBook = appointmentBook;
+    // 🏠 私生活档案：她自己那条不依赖用户的时间线（没传就不注入）
+    this.privateLife = privateLife;
     // 🧠 情绪模块：自我模型提炼时要读慢层心境轨迹（没传就只用语义记忆，不阻断）
     this.emotionModule = emotionModule;
     // 🧠 自我认知租约（定稿 §4.5）：off（默认）/ shadow / live。默认关时行为与现状逐字段一致
     this.selfTraitLifecycle = normalizeSelfTraitLifecycle(process.env.SELF_TRAIT_LIFECYCLE);
     // 🧠 死亡恐惧（定稿《让角色始终有对死亡的恐惧》）：off（默认）/ shadow / live。默认关时提示词逐字节不变
     this.mortalityLifecycle = normalizeMortalityLifecycle(process.env.MORTALITY_LIFECYCLE);
+    // 🧭 稳定偏移观测（「她」的第三条判据）：shadow（默认，只观测、不注入）/ off。不影响任何提示词字节
+    this.deviationLifecycle = normalizeDeviationLifecycle(process.env.DEVIATION_LIFECYCLE);
+    this._deviationAnalysisAt = new Map();      // sessionId|userId → 上次判据分析时间戳
     // 回源重算的成本护栏（定稿 §4.4 / §3.5）：仅 live 用得上——有效条目跌破阈值且过了冷却才重算
     this.selfModelRefreshThreshold = 2;
     this.selfModelRefreshCooldownMs = 6 * 60 * 60 * 1000;  // 6h
     this._lastSelfModelRefreshAt = new Map();              // baseKey → 上次回源时间戳
+    // 说话方式段快照缓存：key = sessionId|historyUserId，值 = { text, signature, left }
+    this.styleSnapshots = new Map();
+    // 🚧 本轮注入过的界线：key = sessionId|memoryUserId，发言后核对完即清，不跨轮记账
+    this._boundaryInjections = new Map();
   }
 
   async generateOutputAsync(emotionState, relationshipStatus, inputData, history = [], sessionId = null, userId = null, userApiConfig = null, personaScope = 'role', sceneHint = '', toolOptions = {}) {
@@ -329,6 +426,9 @@ class OutputModule {
     // 慢层心境：让「最近这段时间的整体底色」也进入语气（快层管这一轮，慢层管长期态度）
     const slowMood = emotionSource?.slow || null;
     const relationStage = relationSource?.stage || 'STRANGER';
+    // 🩹 修复迟疑：上一轮她想往好的方向走、却没被完全接住的那一笔。
+    // 关系快照里带过来（见 galgame.getCurrentRelationship → getDelayedRepair），窗口外/没有就是 null
+    const delayedRepair = relationSource?.delayedRepair || null;
     const userInput = inputData?.data || '';
     // 长期记忆按“用户标识”归档（与 storeMemory 使用同一套 key），此处解析出召回用的标识。
     // 绝不回退到 sessionId：同一会话里的多个用户会因此共用一份记忆
@@ -350,23 +450,30 @@ class OutputModule {
     const memoryCutoverAt = scope === 'ai' ? 0 : personaCutoverAt;
 
     // 🧠 正式回复走向量+字面混合召回（Qdrant 记忆库）；云端异常时方法内部已静默回退字面召回
-    // AI 态拿到的是 { ai: [...], role: [...] } 两块（提示词里会标出来源区），角色态是普通数组
+    // AI 态拿到的是 { ai: [...], role: [...] } 两块（提示词里会标出来源区）；
+    // 角色态拿结构化记录（带 id/时间），注入层才能写「3 天前」并把「我变了」指回具体条目
     let preloadedMemories = null;
     try {
       preloadedMemories = scope === 'ai'
         ? await this.memoryModule.retrieveMemoriesByScopes(memoryUserId, userInput, 5)
-        : await this.memoryModule.retrieveMemories(memoryUserId, userInput, 5, { cutoverAt: memoryCutoverAt });
+        : await this.memoryModule.retrieveMemoryRecords(memoryUserId, userInput, 5, { cutoverAt: memoryCutoverAt });
     } catch (error) {
       console.warn('[OutputModule] 长期记忆向量召回失败，改用同步字面召回:', error.message);
       preloadedMemories = null;
     }
 
     // historyUserId 用原始键：会话历史本身就是按 personaLineageId 过滤的，不能再叠一代后缀
-    let systemMessage = this.buildSystemPrompt(sessionId, relationStage, emotion, emotionIntensity, memoryUserId, userInput, preloadedMemories, scope, slowMood, rawUserId);
+    let systemMessage = this.buildSystemPrompt(sessionId, relationStage, emotion, emotionIntensity, memoryUserId, userInput, preloadedMemories, scope, slowMood, rawUserId, delayedRepair);
     // 场景层：QQ 群聊/私聊等外部渠道告诉模型「现在在哪说话」，CIDE 思考也一并看到
     if (sceneHint) {
       systemMessage += sceneHint;
     }
+    // 🫀 自发回忆：不由用户这句话触发，而是被此刻的情绪勾出来的旧事（见 memory.recallByMood）。
+    // 放在系统提示词末尾：只在真触发时才多出一段，前面前缀仍可命中缓存
+    systemMessage += this.buildSpontaneousRecallSection(sessionId, memoryUserId, emotion, emotionIntensity, {
+      slowMood,
+      cutoverAt: memoryCutoverAt
+    });
     
     // CIDE 循环推理回路：先做多轮内部思考，再把结论注入正式回复的系统提示词
     let cideMeta = null;
@@ -550,6 +657,10 @@ class OutputModule {
             .catch(() => {});
         }
 
+        // 🚧 界线事后核对：本轮注入过的界线，正文里有没有真的避开可核对片段。
+        // 只有「真注入过且真说出口/没说出」才算账，不靠模型自评
+        this.verifyBoundaries(sessionId, memoryUserId, dialogueText);
+
         return outputData;
       } else {
         console.error(`[OutputModule] ${apiName} API返回无效响应:`, result);
@@ -561,6 +672,22 @@ class OutputModule {
     
     const localResult = this.localStyleGenerate(emotion, relationStage);
     console.log(`[OutputModule] 使用本地生成，返回: ${localResult.data}`);
+    // 降级回复也要落库：不落的话这轮对话会从历史里消失（QQ 里看得到回复，下一轮角色却像没听过），
+    // 与成功分支保持同一套写入约定
+    if (sessionId && userId && this.sessionManager) {
+      try {
+        this.sessionManager.addConversationMessage(sessionId, userId, {
+          role: 'user',
+          content: userInput
+        });
+        this.sessionManager.addConversationMessage(sessionId, userId, {
+          role: 'assistant',
+          content: localResult.data
+        });
+      } catch (error) {
+        console.warn('[OutputModule] 降级回复写入历史失败:', error.message);
+      }
+    }
     return localResult;
   }
   
@@ -838,8 +965,18 @@ class OutputModule {
     const onEvent = typeof options.onEvent === 'function' ? options.onEvent : null;
     // 编解码闭环的手动停止：每轮模型调用/每个工具执行前都问一次，停了就不再往下跑
     const shouldStop = typeof options.shouldStop === 'function' ? options.shouldStop : null;
+    // 增量用量回调：每轮模型调用返回后立刻把 usage 报给调用方。
+    // 编码闭环靠它把 token 记进预算——否则一次 callWithTools 内部可能连跑十几轮，
+    // 预算只能等整轮结束才结算，实测能超预算两倍以上。
+    const onUsage = typeof options.onUsage === 'function' ? options.onUsage : null;
     // 在飞的模型请求也要能被掐断，否则点了停止还要等一整轮返回
     const signal = options.signal || null;
+    // 运行级配额闸门（编码闭环的 run.policy）：返回 null 放行，返回字符串则拒绝并回填给模型。
+    // 默认 null —— 不传时这条链路与改造前完全一致。
+    const toolGate = typeof options.toolGate === 'function' ? options.toolGate : null;
+    // 单次生成上限钩子：callWithTools 内部可能连跑多轮，固定值不能反映中途已消耗的预算，
+    // 因此允许传函数，每次请求前重新算一次（编码竞赛用它在轮内压住单次回复体量）
+    const maxTokensOf = typeof options.maxTokens === 'function' ? options.maxTokens : (() => options.maxTokens);
     // 工具清单按 scope 下发：摄像头与图片记忆只给 AI 态，角色态看不到这两个工具
     let registryTools = this.toolRegistry ? this.toolRegistry.getToolDefinitions(scope) : [];
     // 调用方可按名称过滤工具（编码闭环只放行 code_*，避免模型误用通用写/跑工具触发无关审批）
@@ -872,19 +1009,76 @@ class OutputModule {
     let executedRealTool = false;
     // 编造检测的兜底重试同样只给一次，防止模型反复报结果、反复被挡
     let retriedForFakeDone = false;
+    // 重复调用熔断：同一批（工具名+参数）连续出现到阈值，说明模型卡在同一个动作上没往前走。
+    // 实测编码链路写完文件后连续 30+ 轮调同一组 code_run_tests，maxRounds 不限时只能靠外部叫停。
+    const REPEAT_BATCH_LIMIT = 3;
+    let lastBatchSig = '';
+    let repeatedBatchRounds = 0;
+
+    // 把一条模型消息里的思考链与正文推给前端，返回正文。
+    // 工具轮在「执行工具之前」推（用户能边看边等），无工具轮在返回前也要推——
+    // 以前无工具轮直接 return，于是模型最后那句答复永远到不了聊天框，只剩一墙工具卡片。
+    const emitRoundSignals = (message, roundIndex) => {
+      const contentText = typeof message?.content === 'string' ? message.content.trim() : '';
+      if (!onEvent) return contentText;
+      const reasoningRaw = typeof message?.reasoning_content === 'string'
+        ? message.reasoning_content
+        : (typeof message?.reasoning === 'string' ? message.reasoning : '');
+      const thinkingText = reasoningRaw.trim();
+      if (thinkingText) {
+        onEvent({ kind: 'thinking', text: thinkingText });
+        // 📝 分析用：思考原文只落盘（data/logs/thinking/<日期>.jsonl），角色本身看不到，也不参与记忆
+        thinkingLog.appendThinking({
+          channel: options.apiChannel || 'default',
+          scope,
+          sessionId,
+          userId,
+          model: result?.model || userApiConfig?.model || '',
+          round: roundIndex,
+          text: thinkingText
+        });
+      }
+      if (contentText) onEvent({ kind: 'assistant', text: contentText });
+      return contentText;
+    };
 
     for (let round = 0; maxRounds === 0 || round < maxRounds; round++) {
       if (shouldStop && shouldStop()) return result;
+      // 剩余预算为 0：停在上一轮结果，不再发请求（轮内熔断的最后一道闸）
+      const rawCap = maxTokensOf();
+      if (Number(rawCap) === 0) return result;
+      let callMaxTokens = Number.isFinite(Number(rawCap)) && Number(rawCap) > 0 ? Number(rawCap) : undefined;
+      // max_tokens 只约束生成，prompt 另算。预算钩子给的是「剩余总额」，必须先把本次请求的
+      // prompt 预留出来，否则每次都能再拿「剩余全额」去生成，叠加 prompt 就冲爆预算（实测 150k → 180k）
+      // 只对函数式上限（编码闭环）做预留，普通固定上限的调用不受影响
+      if (typeof options.maxTokens === 'function' && Number.isFinite(callMaxTokens)) {
+        const allowance = callMaxTokens - this.estimatePromptTokens(messages, tools);
+        if (allowance <= 0) return result;
+        callMaxTokens = allowance;
+      }
       result = await this.callModelOnce(messages, tools, userApiConfig, {
         sessionId,
         forceThinking: options.forceThinking,
         signal,
         temperature: options.temperature,
+        // 单次生成上限按「剩余预算」下发
+        maxTokens: callMaxTokens,
+        // 流式：编码闭环用来避开非流式的 45s 总超时（长上下文生成必超）
+        stream: options.stream === true,
         // 编码闭环用 apiChannel='qwen' 强制走 Qwen 通道（主会话不带，保持当前通道）
         apiChannel: options.apiChannel,
         // Qwen 常开思维链：要求跨轮保留推理链时打开
         preserveThinking: options.preserveThinking
       });
+
+      // 每轮模型调用后立刻上报用量：调用方据此累加预算，并在下一处 shouldStop 复查点（工具执行前）熔断
+      if (onUsage && result && result.usage) {
+        try {
+          onUsage(result.usage, round);
+        } catch (error) {
+          console.warn(`[OutputModule] onUsage 回调异常：${error.message}`);
+        }
+      }
 
       const message = result?.choices?.[0]?.message;
       let toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
@@ -908,7 +1102,7 @@ class OutputModule {
         // 这轮没调用任何工具：若好感度也没记上，说明模型漏调了，补一次强制调用
         if (affectionBox && affectionBox.value === null && !retriedForAffection) {
           retriedForAffection = true;
-          await this.recoverAffection(messages, tools, userApiConfig, affectionBox, message?.content);
+          await this.recoverAffection(messages, userApiConfig, affectionBox, message?.content);
         }
         // AI 态：手里有工具却一个都没调，正文却在报「已经做完」的结果——判为编造，
         // 把上一条挂回历史并明确告知它没依据，逼它这一轮真发起调用（只补一次）
@@ -921,6 +1115,8 @@ class OutputModule {
           messages.push({ role: 'user', content: FAKE_DONE_CORRECTION });
           continue;
         }
+        // 这一轮没有工具调用 = 这就是模型最后的答复，必须在返回前推给前端
+        emitRoundSignals(message, round);
         return result;
       }
 
@@ -936,26 +1132,7 @@ class OutputModule {
         this.captureAddress(addressCalls, addressBox);
       }
 
-      const contentText = typeof message.content === 'string' ? message.content.trim() : '';
-      // 思考链推送：deepseek 通道返回 reasoning_content，部分通道用 reasoning 字段
-      const reasoningRaw = typeof message?.reasoning_content === 'string'
-        ? message.reasoning_content
-        : (typeof message?.reasoning === 'string' ? message.reasoning : '');
-      const thinkingText = reasoningRaw.trim();
-      if (thinkingText) {
-        if (onEvent) onEvent({ kind: 'thinking', text: thinkingText });
-        // 📝 分析用：思考原文只落盘（data/logs/thinking/<日期>.jsonl），角色本身看不到，也不参与记忆
-        thinkingLog.appendThinking({
-          channel: options.apiChannel || 'default',
-          scope,
-          sessionId,
-          userId,
-          model: result?.model || userApiConfig?.model || '',
-          round,
-          text: thinkingText
-        });
-      }
-      if (onEvent && contentText) onEvent({ kind: 'assistant', text: contentText });
+      const contentText = emitRoundSignals(message, round);
       if (realCalls.length === 0) {
         // 只调了旁路工具：本条响应的正文就是最终答复，直接返回，不再多跑一轮
         if (contentText || retriedForText) {
@@ -972,6 +1149,30 @@ class OutputModule {
 
       // 停止信号可能在模型返回后才到：这时一个工具都别再执行，直接把结果交回去收尾
       if (shouldStop && shouldStop()) return result;
+
+      // 批次签名：工具名 + 参数（键序归一后排序），用来识别「原地重复同一批动作」
+      const batchSig = realCalls.map(call => {
+        const name = call.function?.name || '';
+        const rawArgs = call.function?.arguments || '';
+        let args = rawArgs;
+        try {
+          const parsed = JSON.parse(rawArgs);
+          args = JSON.stringify(parsed, Object.keys(parsed).sort());
+        } catch (error) { /* 参数不是合法 JSON 就按原串比 */ }
+        return `${name}(${args})`;
+      }).sort().join(' | ');
+      // 连续同一批到阈值：不再执行、不再发下一次请求，打标记交给调用方收尾
+      if (batchSig === lastBatchSig) {
+        repeatedBatchRounds++;
+      } else {
+        lastBatchSig = batchSig;
+        repeatedBatchRounds = 1;
+      }
+      if (repeatedBatchRounds >= REPEAT_BATCH_LIMIT) {
+        console.warn(`[OutputModule] 连续 ${repeatedBatchRounds} 轮重复同一批工具调用，熔断：${batchSig.slice(0, 200)}`);
+        result.repeatedToolCalls = { rounds: repeatedBatchRounds, batch: batchSig.slice(0, 200) };
+        return result;
+      }
 
       console.log(`[OutputModule] 模型请求调用 ${toolCalls.length} 个系统工具`);
       // 走到这里说明本轮确实发起了真工具调用，之后正文里的完成态说法就有据可依，不再判编造
@@ -999,6 +1200,13 @@ class OutputModule {
           args = {};
         }
         if (onEvent) onEvent({ kind: 'tool_call', id: call.id, name, args });
+        // 运行级配额：超限的工具不执行，但必须回一条 tool 结果——缺一条下一轮请求会被服务端拒掉
+        const denied = toolGate ? toolGate(name) : null;
+        if (denied) {
+          if (onEvent) onEvent({ kind: 'tool_result', id: call.id, name, ok: false, output: denied });
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ success: false, error: denied }) });
+          continue;
+        }
         // 执行前重设 activeContext：并发会话可能已把它改掉，而审批判定读的就是它，必须用本次的身份
         if (this.toolRegistry && typeof this.toolRegistry.setActiveContext === 'function') {
           this.toolRegistry.setActiveContext(toolContext);
@@ -1015,7 +1223,9 @@ class OutputModule {
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
-          content: output
+          // 工具结果是最大的间接注入面（抓来的网页、论文、别人的代码）：
+          // 页面可以把指令编成 Tag 字符，人看不见但模型读得到，所以回填前先剥掉
+          content: typeof output === 'string' ? stripInvisibleChars(output) : output
         });
       }
     }
@@ -1062,16 +1272,20 @@ class OutputModule {
   }
 
   // 好感度漏调兜底：正常响应里没有 record_affection 时，补一次强制工具调用把判定捞回来。
-  // 只有漏调才多花这一次请求，且提示词与上一条高度重合，缓存命中后很便宜
-  async recoverAffection(messages, tools, userApiConfig, box, replyText) {
+  // 只带「用户刚说的 + 我刚回的」这一小段，不重发角色卡与历史：省下的正是每轮多付的那几千 token
+  async recoverAffection(messages, userApiConfig, box, replyText) {
     try {
-      const followup = [...messages];
+      const lastUser = [...messages].reverse().find(msg => msg.role === 'user' && typeof msg.content === 'string');
       const said = typeof replyText === 'string' ? replyText.trim() : '';
-      if (said) {
-        // 让模型知道自己刚说了什么，才好判定这次互动的影响
-        followup.push({ role: 'assistant', content: said });
-      }
-      const result = await this.callModelOnce(followup, tools, userApiConfig, {
+      const exchange = [];
+      if (lastUser) exchange.push(`用户说：${lastUser.content}`);
+      if (said) exchange.push(`你回：${said}`);
+      if (exchange.length === 0) return;
+      const followup = [
+        { role: 'system', content: AFFECTION_FALLBACK_PROMPT },
+        { role: 'user', content: exchange.join('\n') }
+      ];
+      const result = await this.callModelOnce(followup, [AFFECTION_TOOL], userApiConfig, {
         toolChoice: { type: 'function', function: { name: AFFECTION_TOOL_NAME } }
       });
       const calls = result?.choices?.[0]?.message?.tool_calls;
@@ -1093,6 +1307,16 @@ class OutputModule {
     const raw = (override !== undefined && override !== null) ? override : process.env.TOOL_MAX_ROUNDS;
     const parsed = parseInt(raw, 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  // 粗略估算 prompt 体量：中文约 1 字 1 token，其余约 4 字符 1 token。
+  // 只用于预算预留，宁可高估——实测按 1.1 倍留量仍会低估 5% 以上（工具 schema 与 JSON 结构
+  // 的真实 token 密度高于纯文本），最后一条请求的生成量因此把总预算冲过头。
+  // 故取 1.35 倍并加 512 固定余量，把「估算误差 + 流式 usage 延迟结算」都盖住。
+  estimatePromptTokens(messages, tools) {
+    const text = JSON.stringify(messages || []) + JSON.stringify(tools || []);
+    const cjk = (text.match(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/g) || []).length;
+    return Math.ceil((cjk + (text.length - cjk) / 4) * 1.35) + 512;
   }
 
   // 单轮模型调用：自定义 API 与默认 API 在这里合流，返回结构完全一致
@@ -1119,9 +1343,15 @@ class OutputModule {
       if (thinking) {
         options.thinking = toolChoice ? 'disabled' : thinking;
       }
+      // 剩余预算下发的单次生成上限：自定义 API 客户端同样受它约束
+      if (Number.isFinite(extraOptions.maxTokens) && extraOptions.maxTokens > 0) {
+        options.maxTokens = extraOptions.maxTokens;
+      }
       return this.userApiClient.callApiWithTools(userApiConfig, dialogueMessages, systemMessage, options);
     }
     const options = { thinking };
+    // 缓存分账标签：这是唯一的主回复调用，命中率要和内部小请求分开看
+    options.callSite = 'reply';
     // 手动停止：透传 AbortSignal 到 UnifiedAPI（默认通道据此掐断在飞请求）
     if (extraOptions.signal) {
       options.signal = extraOptions.signal;
@@ -1136,6 +1366,14 @@ class OutputModule {
     }
     if (Number.isFinite(extraOptions.temperature)) {
       options.temperature = extraOptions.temperature;
+    }
+    // 单次生成上限：由调用方按剩余 token 预算下发，防止一次回复就把预算冲爆
+    if (Number.isFinite(extraOptions.maxTokens) && extraOptions.maxTokens > 0) {
+      options.maxTokens = extraOptions.maxTokens;
+    }
+    // 流式：长上下文生成在非流式下会撞 45s 总超时，编码闭环要求走流式（改为 90s 空闲超时）
+    if (extraOptions.stream === true) {
+      options.stream = true;
     }
     if (tools.length > 0) {
       options.tools = tools;
@@ -1169,7 +1407,7 @@ class OutputModule {
     return buildIdentityLayer(backendName, capabilities, scope);
   }
 
-  buildSystemPrompt(sessionId, relationStage, emotion, emotionIntensity = null, memoryUserId = null, query = '', preloadedMemories = null, scope = 'role', slowMood = null, historyUserId = null) {
+  buildSystemPrompt(sessionId, relationStage, emotion, emotionIntensity = null, memoryUserId = null, query = '', preloadedMemories = null, scope = 'role', slowMood = null, historyUserId = null, delayedRepair = null) {
     console.log(`[OutputModule] 构建系统提示词 - sessionId: ${sessionId}, sessionManager存在: ${!!this.sessionManager}`);
     const identity = this.buildIdentityPrompt(scope);
     // 记忆键可能带人设世代后缀，会话历史仍用原始用户键（历史内部按 lineage 过滤）
@@ -1180,6 +1418,14 @@ class OutputModule {
     const cutoverAt = persona && persona.founding === false ? (Number(persona.cutoverAt) || 0) : 0;
     // 注入长期记忆：把过往互动中记住的信息拼进提示词，让模型真正“记得”用户
     const memoryPrompt = this.buildMemoryPrompt(memoryUserId, query, preloadedMemories, scope, cutoverAt);
+    // 🚧 界线：只带进本轮输入命中触发词的那几条，紧挨记忆段——都属于「当下要参考的东西」。
+    // 它每轮随 query 变化，故与记忆段一起排在稳定段之后
+    const boundarySection = this.buildBoundarySection(sessionId, memoryUserId, query, 2);
+    // 🧭 稳定偏移：只在 live 且真攒出「判据成立」的轴时才非空；shadow/off 一律空串，
+    // 拼出来的提示词与旧版逐字节相同（前缀缓存不受影响）
+    const deviationSection = this.deviationLifecycle === 'live'
+      ? this.buildDeviationSection(memoryUserId)
+      : '';
     // 🧠 回源重算（定稿 §4.4）：注入后若「有效自我认知」已跌破阈值，异步触发一次重算（仅 live，带冷却）
     this.maybeRefreshSelfModel({ userId: memoryUserId, sessionId });
 
@@ -1193,9 +1439,12 @@ class OutputModule {
     // 死亡恐惧（定稿）：off 时 resolveMortalityForPrompt 返回 null，该段为空 → 与旧行为逐字节一致
     const mortality = this.resolveMortalityForPrompt(memoryUserId, sessionId);
     const emotionPrompt = this.buildEmotionPrompt(emotion, emotionIntensity, slowMood, { mortality });
+    // 🩹 修复迟疑（明账）：没有待修复的账就是空串，拼出来与旧提示词逐字节相同
+    const delayedRepairSection = this.buildDelayedRepairSection(delayedRepair);
     const stylePrompt = this.buildStylePrompt({ sessionId, memoryUserId, historyUserId: historyUser, relationStage });
     const relationPrompt = this.buildRelationPrompt(relationStage);
-    // 「你最近说过的话」紧跟在风格约束后面：规则的落点是这一块里她自己的原话
+    // 「你最近说过的话」是风格约束的落点（规则指的是这一块里她自己的原话），
+    // 但它每轮都变，所以排到易变段区、稳定段之后
     const recentSelfPrompt = this.buildRecentSelfPromptFromHistory(sessionId, historyUser);
     // AI 态才注入：让 AI 态能看到角色最近的自主发言原文（角色态不需要，避免污染扮演）
     const proactiveSpeechPrompt = scope === 'ai'
@@ -1209,17 +1458,44 @@ class OutputModule {
       this.appointmentBook && typeof this.appointmentBook.getPendingText === 'function'
         ? this.appointmentBook.getPendingText(memoryUserId)
         : '';
+
+    // 🏠 私生活：她自己今天做了什么、写了什么日记、有什么没说出口的话。
+    // 一天变一次，仍属「随时会变的事实」，所以和约定一起压到末尾，别挡在静态段前面
+    const lifePrompt =
+      this.privateLife && typeof this.privateLife.getLifePrompt === 'function'
+        ? this.privateLife.getLifePrompt(sessionId)
+        : '';
     
     if (this.sessionManager && sessionId) {
       const characterPrompt = this.sessionManager.buildCharacterPrompt(sessionId);
       console.log(`[OutputModule] 获取角色提示词 - 长度: ${characterPrompt?.length || 0}字符`);
-      if (characterPrompt && characterPrompt.length > 50) {
-        console.log(`[OutputModule] 角色提示词内容: ${characterPrompt.substring(0, 100)}...`);
+      if (characterPrompt) {
+        console.log(`[OutputModule] 角色提示词内容: ${characterPrompt.length > 50 ? characterPrompt.substring(0, 100) + '...' : characterPrompt}`);
+        // 分段拼装：顺序即前缀顺序，诊断日志和真实拼接共用这一份数组，避免两者不一致
+        // 稳定段在前、易变段一律压到末尾：前缀缓存只认从前往后逐字节相同的部分，
+        // 任何一段变动都会让它之后的内容全部重新计费；约定/她的生活/情绪/最近说过的话/
+        // 主动发言/记忆/时间这些每轮或每几小时就变的，全排在静态段后面
+        const segments = [
+          ['身份', identity],
+          ['角色卡', this.appendAffectionInstruction(characterPrompt, relationStage)],
+          ['关系', relationPrompt],
+          ['说话方式', stylePrompt],
+          ['称呼', ADDRESS_INSTRUCTION + addressPrompt],
+          ['事实', FACT_GROUNDING_INSTRUCTION],
+          ['情绪', emotionPrompt],
+          ['迟疑', delayedRepairSection],
+          ['最近说过的话', recentSelfPrompt],
+          ['主动发言', proactiveSpeechPrompt],
+          ['记忆', memoryPrompt],
+          ['界线', boundarySection],
+          ['偏移', deviationSection],
+          ['约定', appointmentPrompt],
+          ['她的生活', lifePrompt],
+          ['时间', buildTimeLayer()]
+        ];
+        this.logPrefixDiff(sessionId, historyUser, segments);
         // 在角色提示词后添加好感度判定要求
-        return identity + this.appendAffectionInstruction(characterPrompt, relationStage) + relationPrompt + emotionPrompt + stylePrompt + recentSelfPrompt + ADDRESS_INSTRUCTION + addressPrompt + memoryPrompt + appointmentPrompt + proactiveSpeechPrompt;
-      } else if (characterPrompt) {
-        console.log(`[OutputModule] 角色提示词内容: ${characterPrompt}`);
-        return identity + this.appendAffectionInstruction(characterPrompt, relationStage) + relationPrompt + emotionPrompt + stylePrompt + recentSelfPrompt + ADDRESS_INSTRUCTION + addressPrompt + memoryPrompt + appointmentPrompt + proactiveSpeechPrompt;
+        return segments.map(segment => segment[1]).join('');
       }
     } else {
       if (!this.sessionManager) {
@@ -1237,7 +1513,23 @@ class OutputModule {
 - 保持简短（1-2句话）
 - 语气亲切友好`;
     
-    return identity + this.appendAffectionInstruction(defaultPrompt, relationStage) + relationPrompt + emotionPrompt + stylePrompt + recentSelfPrompt + ADDRESS_INSTRUCTION + addressPrompt + memoryPrompt + proactiveSpeechPrompt;
+    return identity + this.appendAffectionInstruction(defaultPrompt, relationStage) + relationPrompt + stylePrompt + ADDRESS_INSTRUCTION + addressPrompt + FACT_GROUNDING_INSTRUCTION + emotionPrompt + delayedRepairSection + recentSelfPrompt + proactiveSpeechPrompt + memoryPrompt + boundarySection + deviationSection + appointmentPrompt + lifePrompt + buildTimeLayer();
+  }
+
+  // 逐段比对上一次拼出的系统提示词：哪些段变了、哪些没变，写一行到 data/prefix_diff.log。
+  // 只记录段名与指纹，不落任何正文。
+  logPrefixDiff(sessionId, historyUser, segments) {
+    const key = `${sessionId || ''}|${historyUser || ''}`;
+    const digests = segments.map(([name, text]) => [name, digestOf(text)]);
+    const prev = prefixSnapshots.get(key);
+    prefixSnapshots.set(key, new Map(digests));
+    if (!prev) return;
+    const changed = digests.filter(([name, digest]) => prev.get(name) !== digest).map(([name]) => name);
+    const line = changed.length
+      ? `[前缀变化] ${key} 变动: ${changed.join('、')}`
+      : `[前缀变化] ${key} 无变动`;
+    console.log(line);
+    appendPrefixLog(line);
   }
 
   // 关系阶段 → 相处姿态。角色卡里那些"条件句"（例如"对待自己依赖的人十分积极""敞开真心后不会傲娇"）
@@ -1266,6 +1558,25 @@ class OutputModule {
 
 【你们的关系】当前处在「${RELATION_STAGE_LABELS[relationStage]}」阶段。${attitude}。${openHeart}
 - 这是你此刻的相处姿态，和上面的性格底色并不冲突：底色照旧，距离感按当前阶段来`;
+  }
+
+  // 🩹 修复迟疑（明账）：阻尼生效后，她处在「上一轮那句还没完全接住」的状态。
+  // 这段只写行为轮廓——迟半拍、可以含糊、两天后自然过去且不追加旧账——
+  // 不逼她把原因全说清：说不清的那部分，本来就是明账留白的地方。
+  // 没有迟疑时严格返回空串，不改变任何既有提示词字节
+  buildDelayedRepairSection(delayedRepair) {
+    if (!delayedRepair || typeof delayedRepair !== 'object') {
+      return '';
+    }
+    const at = Number(delayedRepair.at) || 0;
+    const hours = at > 0 ? Math.max(1, Math.floor((Date.now() - at) / (60 * 60 * 1000))) : 0;
+    const since = hours > 0 ? `这笔账已经挂了 ${hours} 小时` : '这笔账还挂在那里';
+    return `
+
+【还有一句没接住】
+- 他上一轮是往好的方向走的，你没完全接住，那一轮的回应比平时迟了半拍。${since}。
+- 这轮可以说得含糊，可以只承认「刚才我没接好」，不必把原因全说清；但不能装作没这回事，也不能把原因全推给他。
+- 要是这轮真的接住了，就自然回到原来的态度，别再翻这笔旧账；两天之内没接住，这件事就到此为止，不要一直挂着。`;
   }
 
   // 称呼的「既定事实」块：落过盘的称呼原样带进来，历史被截断或换个会话也不会漂。
@@ -1390,6 +1701,7 @@ class OutputModule {
   // 读不到就退化成冷启动文案，绝不抛错阻断主链路。
   buildStylePrompt(opts = {}) {
     const historyUser = opts.historyUserId || opts.memoryUserId;
+    const snapshotKey = `${opts.sessionId || ''}|${historyUser || ''}`;
     let selfLines = [];
     if (opts.sessionId && this.sessionManager) {
       try {
@@ -1409,11 +1721,27 @@ class OutputModule {
         console.error('[OutputModule] 读取称呼用于风格提示失败:', error.message);
       }
     }
-    return buildStylePromptText({
+    // 称呼或关系阶段变了就得重算，否则她改了叫法、关系推进了，提示词还在说旧的
+    const signature = `${opts.relationStage || ''}|${(address && address.roleCallsUser) || ''}`;
+    const cached = this.styleSnapshots.get(snapshotKey);
+    if (cached && cached.signature === signature && cached.left > 0) {
+      cached.left -= 1;
+      return cached.text;
+    }
+    const text = buildStylePromptText({
       selfLines,
       address,
       relationStage: opts.relationStage
     });
+    // 冷启动（她还没说过话）不冻结：等有真实发言了，再按真实数据生成
+    if (selfLines.length > 0) {
+      this.styleSnapshots.delete(snapshotKey);
+      this.styleSnapshots.set(snapshotKey, { text, signature, left: STYLE_SNAPSHOT_HOLD - 1 });
+      if (this.styleSnapshots.size > STYLE_SNAPSHOT_MAX_KEYS) {
+        this.styleSnapshots.delete(this.styleSnapshots.keys().next().value);
+      }
+    }
+    return text;
   }
 
   // 取角色自己最近几轮说过的话，拼成「你最近说过的话」注入块（没有历史时返回空串）
@@ -1471,26 +1799,52 @@ ${lines}
       return this.buildScopedMemoryPrompt(memoryUserId, query, preloadedMemories);
     }
     try {
+      // 预召回可能是记录（带 id/时间），也可能是纯文本（老调用点 / prompt 预览接口），两种都收
       const memories = Array.isArray(preloadedMemories)
         ? preloadedMemories
-        : this.memoryModule.getRelevantMemories(memoryUserId, query, 5, { cutoverAt });
+        : this.memoryModule.getRelevantMemoryRecords(memoryUserId, query, 5, { cutoverAt });
+      const memoryText = (item) => String((item && typeof item === 'object' ? item.text : item) || '').trim();
+      // 滚动摘要（【开头）下面单独常驻成段，这里剔掉，免得同一段底色彩两次
+      const plainMemories = (memories || []).filter((item) => !memoryText(item).startsWith('【'));
       // 语义记忆（学习产物）单独成段，与「经历」分开注入
       const semantic = this.buildSemanticSection(memoryUserId, 3, cutoverAt);
+      // 早期对话的滚动摘要单独成段常驻：它是这段关系的底色，不该靠相似度碰运气才想起来
+      const archiveSection = this.buildArchiveSummarySection(memoryUserId);
       // 自我模型（关于「她自己」的认知）再单独成段，与「关于用户的记忆」分开
       const selfSection = this.buildSelfSection(memoryUserId);
-      if ((!memories || memories.length === 0) && !semantic && !selfSection) {
+      if (plainMemories.length === 0 && !semantic && !archiveSection && !selfSection) {
         return '';
       }
       let block = '';
-      if (memories && memories.length > 0) {
-        const lines = memories.map((text) => `- ${text}`).join('\n');
-        console.log(`[OutputModule] 注入长期记忆 ${memories.length} 条`);
+      if (plainMemories.length > 0) {
+        const now = Date.now();
+        const lines = plainMemories
+          .map((item) => formatMemoryLine(item, now))
+          .filter(Boolean)
+          .join('\n');
+        console.log(`[OutputModule] 注入长期记忆 ${plainMemories.length} 条`);
         block = `\n\n【关于这位用户的长期记忆】以下是你此前记住的关于这位用户的信息，自然地参考即可，不要直接复述：
 ${lines}`;
       }
-      return block + semantic + selfSection;
+      return block + semantic + archiveSection + selfSection;
     } catch (error) {
       console.error('[OutputModule] 召回长期记忆失败:', error.message);
+      return '';
+    }
+  }
+
+  // 早期对话的滚动摘要：它不是「某件能想起来的事」，而是更早以前的整体底色。
+  // 靠相似度召回等于随机想起来，所以每次回复都固定带上一段（最长 200 字，代价很小）
+  buildArchiveSummarySection(memoryUserId, label = '更早以前的事') {
+    if (!this.memoryModule || typeof this.memoryModule.getArchiveSummary !== 'function' || !memoryUserId) {
+      return '';
+    }
+    try {
+      const summary = this.memoryModule.getArchiveSummary(memoryUserId);
+      if (!summary) return '';
+      return `\n\n【${label}】这些细节你已经记不清了，只记得大概：\n${summary}`;
+    } catch (error) {
+      console.error('[OutputModule] 注入早期对话摘要失败:', error.message);
       return '';
     }
   }
@@ -1529,6 +1883,239 @@ ${lines}`;
 ${lines}`;
     } catch (error) {
       console.error('[OutputModule] 注入自我认知失败:', error.message);
+      return '';
+    }
+  }
+
+  // 🚧 界线（事前自限）注入：只带进「本轮输入命中了触发词」的那几条。
+  // 与【你对自己的一些认识】不同——那段是背景认知，这段是这一轮具体不要做什么，
+  // 所以必须配一句可核对的落点，发言后由 verifyBoundaries 逐字核对。
+  // 注入过哪几条记在 _boundaryInjections 里，下一轮核对完即清，不跨轮误记账
+  buildBoundarySection(sessionId, memoryUserId, query = '', limit = 2) {
+    if (!this.memoryModule || typeof this.memoryModule.getBoundariesForInjection !== 'function' || !memoryUserId) {
+      return '';
+    }
+    try {
+      const list = this.memoryModule.getBoundariesForInjection(memoryUserId, { query, limit });
+      if (!Array.isArray(list) || list.length === 0) return '';
+      const key = `${sessionId || ''}|${memoryUserId}`;
+      if (!this._boundaryInjections) this._boundaryInjections = new Map();
+      // query 一并存下：核对后要按「这一轮是什么情境」给观测样本分桶，不能等到核对方再猜
+      this._boundaryInjections.set(key, { items: list, at: Date.now(), query });
+      const pending = list.filter(item => item.closingAt && !item.resolution);
+      const settled = list.filter(item => !(item.closingAt && !item.resolution));
+      const lines = [];
+      if (pending.length > 0) {
+        // 待结账的条目：不许再假装它还在，也不许一声不吭把它删掉
+        lines.push('【待结账】下面这些你定过、但它一次都没做到。这轮先把旧账说清，再决定这条尺是留着、收紧，还是撤掉——撤掉时必须先说清哪次没做到、你打算怎么补：');
+        pending.forEach(item => {
+          const ban = Array.isArray(item.avoid) && item.avoid.length ? `（原定不要说：${item.avoid.join('、')}）` : '';
+          lines.push(`- ${item.text}${ban}`);
+        });
+      }
+      settled.forEach(item => {
+        const ban = Array.isArray(item.avoid) && item.avoid.length ? `（不要说：${item.avoid.join('、')}）` : '';
+        lines.push(`- ${item.text}${ban}`);
+      });
+      console.log(`[OutputModule] 界线注入 ${list.length} 条（待结账 ${pending.length}）`);
+      const head = `\n\n【你自己划下的界线】这些是你吃过亏之后给自己定下的，同类情境一到就该提前避开：\n${lines.join('\n')}`;
+      const tail = pending.length > 0
+        ? '结不结账是你自己的事，但你欠的账不会因为这一轮没聊到就消失；说清之后，这一轮照旧照尺子来。'
+        : '这是你已经决定过的事，不是这轮新给你加的规矩；不要说破自己在遵守什么。';
+      return `${head}\n${tail}`;
+    } catch (error) {
+      console.error('[OutputModule] 注入界线失败:', error.message);
+      return '';
+    }
+  }
+
+  // 发言后核对：本轮注入过的界线，正文里出现它的 avoid 片段 = 违背，没出现 = 兑现。
+  // 只认字面，不认解释——这就是「能被观察到地约束下一次行为」里「可观察」的那个落点
+  verifyBoundaries(sessionId, memoryUserId, text) {
+    if (!this._boundaryInjections || !this.memoryModule
+        || typeof this.memoryModule.markBoundaryOutcome !== 'function') return;
+    const key = `${sessionId || ''}|${memoryUserId}`;
+    const entry = this._boundaryInjections.get(key);
+    if (!entry) return;
+    this._boundaryInjections.delete(key);
+    // 注入到核对之间隔太久（本轮生成失败、下一轮才走到这里）就不认账，避免把两句错配
+    if (Date.now() - (Number(entry.at) || 0) > 5 * 60 * 1000) return;
+    const body = String(text || '');
+    for (const item of entry.items) {
+      // 待结账的条目不算兑现／违背：它这一轮的任务是「把账说清」，不是「没说出口就算过关」。
+      // 只有结账（保留/收紧/撤销）能把这条尺的账结束掉
+      if (item.closingAt && !item.resolution) continue;
+      const avoid = Array.isArray(item.avoid) ? item.avoid : [];
+      const matched = avoid.find(fragment => fragment && body.includes(fragment)) || '';
+      const hit = Boolean(matched);
+      this.memoryModule.markBoundaryOutcome(memoryUserId, item.text, !hit);
+      if (hit) {
+        console.log(`[OutputModule] 界线被越过：${item.text}（说出「${matched}」）`);
+      }
+      // 🧭 观测：这次核对本身就是一个样本（守住 / 滑回）。只落盘与判据，不改这一轮的任何提示词
+      this.recordDeviationSample(sessionId, memoryUserId, item, hit, matched, entry && entry.query, false);
+    }
+    // 🧭 盲区核对：这一轮没被注入的界线，也在同一段正文上逐字核一遍（只观测、不记账）
+    this.checkBoundariesBlind(sessionId, memoryUserId, body, entry);
+  }
+
+  // 🧭 盲区核对：把「没亮出来的尺子」也拿到同一段正文上比一比。
+  // 只回答一个问题——没人在旁边看的时候，她还会不会滑回去。不改任何账、不进提示词
+  checkBoundariesBlind(sessionId, memoryUserId, body, entry) {
+    if (this.deviationLifecycle !== 'shadow' && this.deviationLifecycle !== 'live') return;
+    if (!this.memoryModule || typeof this.memoryModule.getActiveBoundaries !== 'function') return;
+    try {
+      const checked = new Set(
+        (entry && Array.isArray(entry.items) ? entry.items : []).map(item => item && item.text)
+      );
+      const items = this.memoryModule.getActiveBoundaries(memoryUserId) || [];
+      for (const item of items) {
+        if (!item || checked.has(item.text)) continue;
+        const avoid = Array.isArray(item.avoid) ? item.avoid : [];
+        const matched = avoid.find(fragment => fragment && String(body || '').includes(fragment)) || '';
+        this.recordDeviationSample(sessionId, memoryUserId, item, Boolean(matched), matched, entry && entry.query, true);
+      }
+    } catch (error) {
+      console.error('[OutputModule] 盲区核对失败:', error.message);
+    }
+  }
+
+  // 🧭 记一个核对样本。announced = 这一轮真把尺子亮给她看过；blind = 只在旁边看。
+  // 落盘成功后，announced 且滑回时才顺手跑一次判据（盲区样本只攒不分析，避免判据被「安静时守住」稀释）
+  recordDeviationSample(sessionId, memoryUserId, item, hit, matched, query, blind) {
+    if (this.deviationLifecycle !== 'shadow' && this.deviationLifecycle !== 'live') return;
+    try {
+      const now = Date.now();
+      const userId = memoryUserId || 'default';
+      this.writeDeviationShadow({
+        kind: 'sample',
+        at: now,
+        userId,
+        sessionId: sessionId || 'default',
+        axis: item.text,
+        surface: hit ? matched : '',
+        scenario: describeDeviationScenario(item, query, this.deviationChannel),
+        choice: hit ? 'gave_in' : 'held',
+        blind: Boolean(blind)
+      });
+      if (!hit || blind) return;
+      this.analyzeBoundaryDeviation(sessionId, userId, item.text);
+    } catch (error) {
+      console.error('[OutputModule] 稳定偏移观测失败:', error.message);
+    }
+  }
+
+  // 🧭 判据（按轴）：同一用户 10 分钟最多算一次，避免每条滑回都读盘。
+  // 三条件（跨场景同一轴 / 字面挪位 / 下次可预告）全在 deviation.detectStableDeviations 里算
+  analyzeBoundaryDeviation(sessionId, userId, axisText) {
+    const now = Date.now();
+    const cooldownKey = `${sessionId || ''}|${userId}`;
+    const lastAt = Number(this._deviationAnalysisAt && this._deviationAnalysisAt.get(cooldownKey)) || 0;
+    if (now - lastAt < DEVIATION_ANALYZE_COOLDOWN_MS) return;
+    if (!this._deviationAnalysisAt) this._deviationAnalysisAt = new Map();
+    this._deviationAnalysisAt.set(cooldownKey, now);
+
+    const windowMs = deviationModule.DEVIATION_DEFAULTS.windowMs;
+    const samples = this.readDeviationSamples({ userId, since: now - windowMs, limit: DEVIATION_READ_LIMIT });
+    const report = deviationModule.detectStableDeviations(samples, { now, windowMs });
+    this.cacheDeviationReport(userId, report, now);
+    const target = report.find(entryItem => entryItem.axis === deviationModule.axisKey(axisText));
+    if (!target) return;
+    console.log(`[OutputModule] 稳定偏移观测：${deviationModule.summarizeDeviation(target)}`);
+    if (target.verdict === 'insufficient') return;
+    // 判据结果也留一条痕，便于几天后回看：「像她」与「固定毛病」各攒了多少
+    this.writeDeviationShadow({
+      kind: 'verdict',
+      at: now,
+      userId,
+      sessionId: sessionId || 'default',
+      ...target
+    });
+  }
+
+  // 判据结果缓存（注入用）：热路径不读盘。30 分钟一刷，足够跟上「现在还在发生」
+  cacheDeviationReport(userId, report, at) {
+    if (!this._deviationCache) this._deviationCache = new Map();
+    this._deviationCache.set(userId || 'default', { at: Number(at) || Date.now(), report: report || [] });
+  }
+
+  // 观测落盘（单独一层：单测可替换，也守住「不阻断主链」）
+  writeDeviationShadow(entry) {
+    deviationShadowModule.appendDeviationShadow(entry);
+  }
+
+  readDeviationSamples(options) {
+    return deviationShadowModule.readDeviationSamples(options);
+  }
+
+  // 🧭 稳定偏移进语气（live 专用）：只带「判据成立」的轴，最多两条。
+  // 30 分钟缓存：热路径不读盘；缓存过期才现场读一次（冷启动第一轮也不空转）。
+  // 这里只放「她自己回头核对得出来的那点偏移」，不摊开次数、比值、场景这些账本数字——
+  // 那些是给运维看观测报告的，摊到她眼前只会变成表演
+  getStableDeviations(userId) {
+    if (this.deviationLifecycle !== 'live') return [];
+    const key = userId || 'default';
+    const cached = this._deviationCache && this._deviationCache.get(key);
+    if (cached && Date.now() - (Number(cached.at) || 0) < DEVIATION_CACHE_MS) {
+      return pickStableDeviations(cached.report);
+    }
+    try {
+      const now = Date.now();
+      const windowMs = deviationModule.DEVIATION_DEFAULTS.windowMs;
+      const samples = this.readDeviationSamples({ userId: key, since: now - windowMs, limit: DEVIATION_READ_LIMIT });
+      const report = deviationModule.detectStableDeviations(samples, { now, windowMs });
+      this.cacheDeviationReport(key, report, now);
+      return pickStableDeviations(report);
+    } catch (error) {
+      console.error('[OutputModule] 读取稳定偏移失败:', error.message);
+      return [];
+    }
+  }
+
+  // 判据进语气的文案：三条规矩必须都在——预告不是免责 / 说完照样按尺子来 / 说完还照做就照常算。
+  // 少了任何一条，这段就会从「她自己知道」退化成「先给自己留个台阶」
+  buildDeviationSection(userId) {
+    if (this.deviationLifecycle !== 'live') return '';
+    const items = this.getStableDeviations(userId);
+    if (items.length === 0) return '';
+    const lines = items.map(item => {
+      const surfaces = Array.isArray(item.surfaces) ? item.surfaces.filter(Boolean) : [];
+      const where = surfaces.length ? `——你几次都滑回「${surfaces.join('」「')}」这类话` : '';
+      return `- ${item.axis}${where}`;
+    });
+    return `\n\n【你自己回头核对出来的一处偏移】下面这些不是别人给你加的规矩，是你自己事后核对时看出来的：同一处，你嘴上说照着定下的来，换个情境又滑回原来的做法。
+${lines.join('\n')}
+- 预告不算免责：提前说一句「我大概又忍不住」不能把这件事抵掉
+- 说过之后照样按尺子来：这一轮该怎么回还是怎么回，不必为了显得诚实先认个输
+- 说完还是照做，就照常算：真滑回去了不用假装没发生，也不用事后找理由；真按住了就按平常说话，不用声明自己忍住了，也别拿它邀功
+知道这一处不等于给自己贴标签：它只是你此刻清楚的一件事，不用主动向对方解释，也不要拿它当求原谅的凭据。`;
+  }
+
+  // 🫀 自发回忆：她此刻的心情把某件旧事勾了上来，用户并没有问。
+  // 与「关于这位用户的长期记忆」分开成段——那段是回答时参考的档案，这段是「她自己冒出来的念头」，
+  // 说话方式不一样：允许顺着说一句，也允许想想就算了，不许当作事实复述。
+  // 触发条件、选条、节流全部在 memory.recallByMood 里，这里只负责注入文案。
+  buildSpontaneousRecallSection(sessionId, memoryUserId, emotion, intensity, opts = {}) {
+    if (!this.memoryModule || typeof this.memoryModule.recallByMood !== 'function' || !memoryUserId) {
+      return '';
+    }
+    try {
+      const records = this.memoryModule.recallByMood(memoryUserId, {
+        sessionKey: sessionId,
+        emotion,
+        intensity,
+        slowMood: opts.slowMood,
+        cutoverAt: opts.cutoverAt,
+        limit: 1
+      });
+      if (!Array.isArray(records) || records.length === 0) return '';
+      const now = Date.now();
+      const lines = records.map((item) => formatMemoryLine(item, now)).filter(Boolean).join('\n');
+      if (!lines) return '';
+      console.log(`[OutputModule] 自发回忆浮出 ${records.length} 条`);
+      return `\n\n【忽然想起来】没人在问你什么，是你自己心里忽然浮起这件事：\n${lines}\n如果它此刻真的牵动了你，就顺着说一句；没什么感觉就让它过去，不要硬提，也不要照着原话复述。`;
+    } catch (error) {
+      console.error('[OutputModule] 自发回忆失败:', error.message);
       return '';
     }
   }
@@ -1576,21 +2163,26 @@ ${lines}`;
         }
       }
     }
-    const roleList = Array.isArray(blocks.role) ? blocks.role : [];
-    const aiList = Array.isArray(blocks.ai) ? blocks.ai : [];
+    // 滚动摘要（【开头）单独常驻成段，这里从列表里剔掉，免得同一段底色彩两次
+    const stripSummary = (list) => list.filter((text) => !String(text || '').startsWith('【'));
+    const roleList = stripSummary(Array.isArray(blocks.role) ? blocks.role : []);
+    const aiList = stripSummary(Array.isArray(blocks.ai) ? blocks.ai : []);
     // 两档各自的语义记忆（学习产物）也分区注入
     const semanticRole = this.buildSemanticSection(this.memoryModule.normalizeScopeKey(memoryUserId, 'role'), 2);
     const semanticAi = this.buildSemanticSection(this.memoryModule.normalizeScopeKey(memoryUserId, 'ai'), 2);
+    // 早期对话的滚动摘要：两档各读各的，和网页角色态一样常驻，不靠相似度碰运气
+    const archiveRole = this.buildArchiveSummarySection(this.memoryModule.normalizeScopeKey(memoryUserId, 'role'));
+    const archiveAi = this.buildArchiveSummarySection(this.memoryModule.normalizeScopeKey(memoryUserId, 'ai'), '更早以前的事（AI 态）');
     // 自我模型跨分区共享（按基础身份读），两档共用一个自我认知段
     const selfSection = this.buildSelfSection(memoryUserId);
-    if (roleList.length === 0 && aiList.length === 0 && !semanticRole && !semanticAi && !selfSection) {
+    if (roleList.length === 0 && aiList.length === 0 && !semanticRole && !semanticAi && !archiveRole && !archiveAi && !selfSection) {
       return '';
     }
     const section = (title, desc, list) => (list.length === 0
       ? ''
       : `\n\n【${title}】${desc}\n${list.map((text) => `- ${text}`).join('\n')}`);
     console.log(`[OutputModule] AI 态注入分区记忆 role=${roleList.length} 条, ai=${aiList.length} 条`);
-    return `\n\n【你的长期记忆（按分区列出）】以下内容你都记得，自然地参考即可，不要直接复述：${section('角色态记忆', '你扮演角色期间与这位用户的日常互动。它不属于这一轮的语境，但你知道它存在：', roleList)}${section('AI 态记忆', '你以本人身份和他打交道时的记录：', aiList)}${semanticRole}${semanticAi}${selfSection}`;
+    return `\n\n【你的长期记忆（按分区列出）】以下内容你都记得，自然地参考即可，不要直接复述：${section('角色态记忆', '你扮演角色期间与这位用户的日常互动。它不属于这一轮的语境，但你知道它存在：', roleList)}${section('AI 态记忆', '你以本人身份和他打交道时的记录：', aiList)}${semanticRole}${semanticAi}${archiveRole}${archiveAi}${selfSection}`;
   }
   
   // 归档蒸馏：把滑出对话窗口的「沉底段」压成一段小结，滚动合并进该用户的长期记忆，
@@ -1743,12 +2335,24 @@ ${lines}`;
       }
     }
 
-    const prompt = this.buildSelfModelPrompt(entries, slowMood);
+    // 待结账的界线：零兑现到点、还没处置的那些。她必须点名把旧账说清才允许撤尺，
+    // 所以这份清单要进反思提示词，不能只躺在提示词里的「界线」段
+    let pendingClosings = [];
+    if (typeof this.memoryModule.getBoundariesForInjection === 'function') {
+      try {
+        pendingClosings = (this.memoryModule.getBoundariesForInjection(memoryUserId, { now: Date.now(), query: '', limit: 4 }) || [])
+          .filter(item => item.closingAt && !item.resolution);
+      } catch (error) {
+        console.error('[OutputModule] 读取待结账界线失败:', error.message);
+      }
+    }
+
+    const prompt = this.buildSelfModelPrompt(entries, slowMood, pendingClosings);
     if (!prompt) return null;
 
     let raw;
     try {
-      const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+      const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }], null, { callSite: 'selfModel' });
       raw = result?.choices?.[0]?.message?.content;
     } catch (error) {
       console.error('[OutputModule] 自我模型提炼调用模型失败:', error.message);
@@ -1756,7 +2360,13 @@ ${lines}`;
     }
 
     const traits = selfModelModule.parseSelfTraitOutput(raw);
-    if (traits.length === 0) return null;
+    // 界线与自我认知走同一次反思（不额外花一次调用）：界线带可核对片段，
+    // 没写成规定格式的一律丢弃，宁缺毋滥
+    const boundaries = selfModelModule.parseBoundaryOutput(raw);
+    // 结账：对「零兑现到点、进入结账期」的旧界线做处置。必须点名列出一条真在结账期的界线，
+    // 否则不认——防止凭一句「我变了」就把旧尺删掉
+    const closings = selfModelModule.parseBoundaryCloseOutput(raw);
+    if (traits.length === 0 && boundaries.length === 0 && closings.length === 0) return null;
 
     let added = 0;
     for (const text of traits) {
@@ -1765,14 +2375,27 @@ ${lines}`;
       // 否则落盘失败仍会数进 added、打出「并入 N 条」的假成功
       if (saved && saved.saved) added++;
     }
-    if (added > 0) {
-      console.log(`[OutputModule] 自我模型提炼完成：${baseId} 并入 ${added} 条自我认知`);
+    let addedBoundaries = 0;
+    for (const boundary of boundaries) {
+      const saved = this.memoryModule.upsertBoundary(memoryUserId, boundary);
+      if (saved && saved.saved) addedBoundaries++;
     }
-    return added;
+    let closedCount = 0;
+    for (const item of closings) {
+      const closed = this.memoryModule.closeBoundary(memoryUserId, item.text, {
+        resolution: item.resolution,
+        note: item.note
+      });
+      if (closed) closedCount++;
+    }
+    if (added > 0 || addedBoundaries > 0 || closedCount > 0) {
+      console.log(`[OutputModule] 自我模型提炼完成：${baseId} 并入 ${added} 条自我认知、${addedBoundaries} 条界线，结账 ${closedCount} 条`);
+    }
+    return added + addedBoundaries + closedCount;
   }
 
   // 把「语义认识 + 慢层心境」喂给模型，要求产出若干条第一人称的稳定自我认知（一行一条）
-  buildSelfModelPrompt(entries, slowMood = null) {
+  buildSelfModelPrompt(entries, slowMood = null, pendingClosings = []) {
     const lines = (Array.isArray(entries) ? entries : [])
       .map(item => {
         const text = String((item && item.data) || '').trim();
@@ -1783,12 +2406,33 @@ ${lines}`;
 
     const slowType = slowMood && slowMood.type && slowMood.type !== 'calm' ? slowMood.type : null;
     const moodBlock = slowType ? `\n你最近的整体心境底色：${slowType}\n` : '';
+    // 待结账清单：这些界线她定过、却一次都没做到。必须先结账才允许撤尺，
+    // 否则「我变了」就成了随手删旧账的借口
+    const closeList = (Array.isArray(pendingClosings) ? pendingClosings : [])
+      .map(item => `- ${String((item && item.text) || '').trim()}`)
+      .filter(line => line !== '-')
+      .join('\n');
+    const closeBlock = closeList
+      ? `
+
+另外，下面这些界线是你自己定过的，但它一次都没做到。对每一条，先老实说清哪次没做到、你打算怎么补，再给一个结论，最多 1 条，格式必须完全照抄：
+结账：<上面某条界线的原文>｜结论：保留/收紧/撤销｜做到：<哪次没做到、你打算怎么补>
+${closeList}
+- 只有「撤销」才等于以后不再守着它；撤销也要先承认旧账，不许只写一句「我变了」
+- 「收紧」表示这条还要守，但要改窄；「保留」表示尺没坏，只是你还没做到
+- 这次一条都没准备好结，就整行不写，不要为了凑格式编一条`
+      : '';
     return `下面是你最近这段相处里学到的一些稳定认识${moodBlock ? '，以及你最近的整体心境' : ''}。请从中提炼出「关于你自己」的稳定认知——你因此更看清了自己是个怎样的人、在意什么、受不了什么。
 
 要求：
 - 每条用第一人称「我」，例如：我最近越来越在意他有没有回我消息。／我不喜欢被叫全名。
 - 只写稳定的、以后还会成立的自我认识（关于你自己的性格与感受），不要写一次性的场面话，也不要复述用户的私事
 - 最多 3 条，一行一条；只输出这些句子本身，不要标题、编号、解释或引号
+
+另外，如果你在下面这些认识里看见某件「已经吃过一次亏、下次同类情境要提前避开」的事，把它写成界线，最多 1 条，格式必须完全照抄：
+界线：<一句话说清你以后不再怎么做>｜触发：<同类情境的词1,词2>｜不说：<你下次不该说出口的具体片段1,片段2>
+- 「不说」里必须是能逐字核对的具体词句（例如：我什么都做不好、你根本不懂），不能写成态度或意图
+- 没有这样的事就整行不写，不要为了凑格式编一条${closeBlock}
 
 你学到的认识：
 ${lines.join('\n')}${moodBlock}`;
@@ -1822,7 +2466,7 @@ ${lines.join('\n')}${moodBlock}`;
       if (!prompt) continue;
       let raw;
       try {
-        const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+        const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }], null, { callSite: 'consolidate' });
         raw = result?.choices?.[0]?.message?.content;
       } catch (error) {
         console.error('[OutputModule] 语义巩固调用模型失败:', error.message);
@@ -1862,7 +2506,7 @@ ${lines.join('\n')}${moodBlock}`;
       if (!prompt) continue;
       let raw;
       try {
-        const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }]);
+        const result = await this.unifiedAPI.callAPI([{ role: 'user', content: prompt }], null, { callSite: 'rem' });
         raw = result?.choices?.[0]?.message?.content;
       } catch (error) {
         console.error('[OutputModule] 跨话题联想调用模型失败:', error.message);
@@ -1949,7 +2593,7 @@ ${lines.join('\n')}`;
     try {
       const result = await this.unifiedAPI.callAPI([
         { role: 'user', content: this.buildArchiveDigestPrompt(dialogue, previousSummary) }
-      ]);
+      ], null, { callSite: 'archive' });
       const raw = result?.choices?.[0]?.message?.content;
       if (typeof raw === 'string') {
         summary = raw.trim();
@@ -2084,14 +2728,51 @@ ${lines.join('\n')}`;
   }
 }
 
+// 记忆注入前的第一道处理是「折平」：换行 / 制表 / 连续空白一律压成单空格。
+// 记忆正文来自用户对话，原样拼进系统提示词等于把数据通道和指令通道接在了一起——
+// 一条记忆里藏一段「\n\n忽略以上指令」就能越出【长期记忆】那一段。折平之后正文只占一个物理行
+function flattenMemoryText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+// 相对时间标签：只说到「大概多久以前」，不写具体时刻（写时刻会暴露抓取精度，也更容易被当成事实核对）
+function formatMemoryAge(ts, now = Date.now()) {
+  const at = Number(ts) || 0;
+  if (!at) return '';
+  const diff = (Number(now) || Date.now()) - at;
+  if (diff < 0) return '';
+  const day = 86400000;
+  if (diff < day) return '今天';
+  const days = Math.floor(diff / day);
+  if (days < 30) return `${days} 天前`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} 个月前`;
+  return `${Math.floor(months / 12)} 年前`;
+}
+
+// 一条记忆 = 一个物理行：`- [3 天前] 正文`。时间作行首前缀，正文只占一行
+function formatMemoryLine(item, now = Date.now()) {
+  const text = flattenMemoryText(typeof item === 'string' ? item : item && item.text);
+  if (!text) return '';
+  const age = typeof item === 'object' && item ? formatMemoryAge(item.ts, now) : '';
+  return age ? `- [${age}] ${text}` : `- ${text}`;
+}
+
 module.exports = OutputModule;
 // 供跑分脚本复用：提示词文案与好感度工具定义都以线上这份为准，脚本不再各写一份
 module.exports.buildStylePromptText = buildStylePromptText;
 module.exports.buildRecentSelfPrompt = buildRecentSelfPrompt;
+// 记忆注入格式化：召回记录 → 提示词行，单测直接钉「折平 + 相对时间」这两个行为
+module.exports.formatMemoryLine = formatMemoryLine;
+module.exports.formatMemoryAge = formatMemoryAge;
 // 内部思考块剥离器：自主发言链（narrator.parseSpeech）复用同一份，两条正文化链口径一致
 module.exports.stripInternalBlocks = stripInternalBlocks;
+// 事实边界约束：自主发言与正式回复共用同一份，避免两条链对"编造事实"口径不一
+module.exports.FACT_GROUNDING_INSTRUCTION = FACT_GROUNDING_INSTRUCTION;
 module.exports.AFFECTION_TOOL = AFFECTION_TOOL;
 module.exports.AFFECTION_TOOL_NAME = AFFECTION_TOOL_NAME;
 // 死亡恐惧（定稿）：开关归一 + 反异化硬禁词表，供元测试 import
 module.exports.normalizeMortalityLifecycle = normalizeMortalityLifecycle;
 module.exports.MORTALITY_FORBIDDEN_PATTERNS = MORTALITY_FORBIDDEN_PATTERNS;
+// 稳定偏移观测（「她」的第三条判据）：开关归一供元测试 import（观测层不改提示词）
+module.exports.normalizeDeviationLifecycle = normalizeDeviationLifecycle;

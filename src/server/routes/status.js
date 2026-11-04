@@ -10,7 +10,9 @@ function registerStatusRoutes(app, ctx) {
         emotionModule,
         galgameModule,
         memoryModule,
-        systemNarrator
+        systemNarrator,
+        expressionProjection,
+        deviceLink
     } = ctx;
 
     app.get('/api/status', requireLogin, (req, res) => {
@@ -29,6 +31,29 @@ function registerStatusRoutes(app, ctx) {
             narratorStatus: systemNarrator.getStatus()
         };
         res.json(status);
+    });
+
+    // 表情投影：情绪快照 → VAD / 表情 / 分层动作 / 设备动作。
+    // 纯读：只取 getCurrentEmotions() 的现算结果，不写回情绪，不落盘。
+    app.get('/api/expression', requireLogin, (req, res) => {
+        try {
+            const sessionId = req.query.sessionId;
+            const userId = req.query.userId;
+            const plan = expressionProjection.project(
+                {
+                    at: Date.now(),
+                    sessionId: sessionId || null,
+                    userId: userId || null,
+                    fast: emotionModule.getCurrentEmotions(sessionId, userId)
+                },
+                {
+                    availableActions: deviceLink ? deviceLink.listActionNames() : []
+                }
+            );
+            res.json(plan);
+        } catch (error) {
+            serverError(res, error);
+        }
     });
 
     // 记忆面板的数据源：必须带 userId（由 memory 内部规范化成 __role 档）；

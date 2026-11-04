@@ -1,31 +1,36 @@
 @echo off
-title Emotion Center Server - HTTPS
+title thepeopleofgod1.20 - Server (HTTPS only)
+chcp 65001 >nul
 cls
 
 echo.
 echo ====================================
-echo   Emotion Center - HTTPS only
+echo   thepeopleofgod1.20 - HTTPS only
 echo ====================================
 echo.
 
 cd /d "%~dp0.."
 
-set NODE_PATH=C:\Users\yourname\.local\lib\nodejs\node.exe
+rem 优先用系统 node；没装则回落包内 runtime\node.exe
+set "NODE_PATH="
+where node >nul 2>nul
+if not errorlevel 1 set "NODE_PATH=node"
+if not defined NODE_PATH if exist "runtime\node.exe" set "NODE_PATH=runtime\node.exe"
+
 REM HTTPS only: listen on 41443, do NOT start HTTP 41888
 set SERVER_MODE=https
 
 echo [1/3] Check Node.js...
-if not exist "%NODE_PATH%" (
+if not defined NODE_PATH (
     echo ERROR: Node.js not found!
     echo.
-    echo Please check: %NODE_PATH%
-    echo.
-    echo If path is wrong, edit this file.
+    echo Please install Node.js 18+ from https://nodejs.org
+    echo or keep the bundled runtime\node.exe in this folder.
     echo.
     pause
     exit /b 1
 )
-echo OK: Node.js found
+echo OK: Node.js found (%NODE_PATH%)
 
 echo.
 echo [2/3] Check certs...

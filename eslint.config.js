@@ -26,6 +26,7 @@ const nodeGlobals = {
     TextEncoder: 'readonly',
     TextDecoder: 'readonly',
     AbortController: 'readonly',
+    AbortSignal: 'readonly',
     structuredClone: 'readonly',
     fetch: 'readonly',
     WebSocket: 'readonly'

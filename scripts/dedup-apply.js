@@ -44,7 +44,7 @@ if (APPLY && !SCOPE && !ALL) {
 if (WRITES) {
   const srv = isServerRunning(memory.storagePath);
   if (srv.running) {
-    console.error(`[拒绝] 检测到情感中枢服务正在运行（pid=${srv.pid}），写盘会被其内存快照覆盖（lost-update）。`);
+    console.error(`[拒绝] 检测到thepeopleofgod1.20服务正在运行（pid=${srv.pid}），写盘会被其内存快照覆盖（lost-update）。`);
     console.error('  请先停止服务（面板「关闭服务器」或 Ctrl+C）后再执行。');
     process.exit(1);
   }

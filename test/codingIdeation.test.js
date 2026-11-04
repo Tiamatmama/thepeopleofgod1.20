@@ -86,7 +86,7 @@ test('diverge：狂想→收敛，入选点子落库并标 shortlisted', async (
   const team = makeTeam(center, (messages) => {
     const user = messages.find(m => m.role === 'user').content;
     if (user.includes('请只做发散')) {
-      return '```json\n{"ideas":[{"title":"点子甲","oneLiner":"甲的做法","tags":["a"]}]}\n```';
+      return '```json\n{"ideas":[{"title":"点子甲","oneLiner":"甲的做法","why":"治的是召回重复占位","tags":["a"]}]}\n```';
     }
     if (user.includes('选出最值得做低成本验证')) {
       return '```json\n{"selected":[{"index":1,"votes":9,"reason":"值得试"}]}\n```';
@@ -98,10 +98,12 @@ test('diverge：狂想→收敛，入选点子落库并标 shortlisted', async (
   assert.equal(res.type, 'diverge');
   assert.equal(res.ideas.length, 1);        // 三人都出同名点子 → 同场先去重
   assert.equal(res.selected.length, 1);
+  assert.equal(res.ideas[0].why, '治的是召回重复占位'); // 发散必须交代「治什么病」
   const stored = center.getIdea(res.selected[0]).idea;
   assert.equal(stored.status, 'shortlisted');
   assert.equal(stored.votes, 9);
   assert.equal(stored.reason, '值得试');
+  assert.equal(stored.why, '治的是召回重复占位');      // 与 reason（收敛理由）分开留痕
 });
 
 test('diverge：收敛归纳失败时回退为按生成顺序取前 keep，不整场作废', async () => {

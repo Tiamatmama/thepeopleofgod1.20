@@ -1,6 +1,6 @@
 'use strict';
 
-// 情感中枢便携包启动器（supervisor）：
+// thepeopleofgod1.20便携包启动器（supervisor）：
 //   1) 用当前 node 拉起 src/server/index.js
 //   2) HTTP 探针轮询「服务已就绪」（GET / 任意响应即就绪）
 //   3) 就绪后打开浏览器到 /boot.html（确认过渡页）

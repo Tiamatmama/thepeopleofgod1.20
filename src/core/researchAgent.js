@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { stripInvisibleChars } = require('./textGuard');
 
 // 研究平台里的「她」😀
 // 一头连着真实大模型（复用 output.callWithTools 的工具循环，research_* 工具照常免授权），
@@ -20,7 +21,12 @@ const DEFAULT_CONFIG = {
   sessionId: '',         // 绑定哪个角色（拿角色卡用）
   lastTickAt: 0,         // 上一轮自主工作的时间戳
   running: false,        // 此刻是不是正在跑（前端拿来显示「她正在工作」）
-  lastError: ''
+  lastError: '',
+  // 研究轮默认关思考：DeepSeek 的 CoT 按输出计费，而这一轮的正文只要求「一两句话汇报」，
+  // 开着思考等于把输出大头花在看不见的推理上（实测单次约 950 字推理 / 993 次调用）。
+  thinking: false,
+  // 单次生成上限：脚本正文/笔记正文都算输出，默认给 8k 留足写脚本的余量，同时挡住失控长文
+  maxTokens: 8192
 };
 
 class ResearchAgent {
@@ -95,6 +101,11 @@ class ResearchAgent {
       }
       if (sid) cfg.sessionId = sid;
     }
+    if (typeof patch.thinking === 'boolean') cfg.thinking = patch.thinking;
+    if (patch.maxTokens !== undefined) {
+      const n = parseInt(patch.maxTokens, 10);
+      if (Number.isFinite(n)) cfg.maxTokens = Math.max(512, Math.min(n, 16384));
+    }
     this.saveConfig(cfg);
     return this.getStatus();
   }
@@ -109,6 +120,8 @@ class ResearchAgent {
       lastTickAt: cfg.lastTickAt,
       running: this.busy,
       lastError: cfg.lastError || '',
+      thinking: cfg.thinking === true,
+      maxTokens: cfg.maxTokens,
       bots: this.listBots(),
       nextTickAt: cfg.enabled && cfg.lastTickAt
         ? cfg.lastTickAt + cfg.intervalMin * 60000
@@ -197,7 +210,9 @@ class ResearchAgent {
       userId: RESEARCH_USER_ID,
       scope: 'research',          // 研究平台专属 scope：不下发需要人工审批的原始工具，也不弹审批
       origin: 'research',         // 审批来源标记（研究平台已全程免授权，这里只作兜底）
-      includeAffectionTool: false // 研究平台不计好感度，把旁路工具摘掉
+      includeAffectionTool: false, // 研究平台不计好感度，把旁路工具摘掉
+      forceThinking: cfg.thinking === true ? 'enabled' : 'disabled', // 显式压过角色自己的思考开关
+      maxTokens: cfg.maxTokens   // 单次生成上限（含工具参数），防失控长文
     };
     if (temperature !== null) options.temperature = temperature;
 
@@ -211,7 +226,8 @@ class ResearchAgent {
 
   // 用户在页面上发消息
   async chat(text) {
-    const content = String(text || '').trim();
+    // 同一条输入会进历史落盘，所以先剥隐形字符再存，别指望下一轮再洗
+    const content = stripInvisibleChars(String(text || '')).trim();
     if (!content) throw new Error('消息不能为空');
     if (this.busy) throw new Error('她正在自主干活，等这一轮跑完再说～');
     this.appendMessage({ role: 'user', content });

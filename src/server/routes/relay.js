@@ -5,10 +5,10 @@
 //   /api/relay/*  —— 自家面板用的管理接口（需要登录）
 //
 // 外部入口不要求登录，是因为 Claude Code / Cherry Studio 这类客户端不会带我们的
-// x-session-id；它们能连上来的前提是服务只绑在 127.0.0.1，或者调用方持有 relay token。
+// x-session-id；但它们必须带上 relay token。
 
 function registerRelayRoutes(app, ctx) {
-    const { requireLogin, serverError, relayHub, isHostRequest } = ctx;
+    const { requireLogin, serverError, relayHub } = ctx;
 
     function relayError(res, status, message) {
         return res.status(status).json({
@@ -16,14 +16,12 @@ function registerRelayRoutes(app, ctx) {
         });
     }
 
-    // 配了 token 就只认 token；没配则只允许本机来源
+    // 一律要求 relay token。只认来源 IP 不够：同一台机器上的任何进程
+    // （脚本、被投毒的依赖）都能直接冒用这条通道，读对话、烧 key。
     function relayAuth(req, res, next) {
         const token = String(relayHub.config.authToken || '');
         if (!token) {
-            if (typeof isHostRequest === 'function' && !isHostRequest(req)) {
-                return relayError(res, 403, '中转站未配置 token，且该请求不是来自服务所在机器');
-            }
-            return next();
+            return relayError(res, 403, '中转站未配置访问令牌：请先在「中转站」面板填写，再填到客户端的 API Key 里');
         }
         const header = String(req.headers.authorization || '');
         const apiKey = String(req.headers['x-api-key'] || '');

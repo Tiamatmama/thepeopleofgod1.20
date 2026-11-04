@@ -53,6 +53,22 @@ function endpointToBase(endpoint) {
     return trimSlash(endpoint).replace(/\/chat\/completions$/i, '');
 }
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+// 通道地址一旦走明文 http，apiKey 和整段对话都会裸奔在链路上。本机自建服务例外。
+function assertSecureEndpoint(endpoint) {
+    let parsed;
+    try {
+        parsed = new URL(endpoint);
+    } catch (error) {
+        return;
+    }
+    if (parsed.protocol === 'https:') return;
+    const host = String(parsed.hostname || '').replace(/^\[|\]$/g, '');
+    if (parsed.protocol === 'http:' && LOCAL_HOSTS.has(host)) return;
+    throw new Error(`拒绝明文通道：${endpoint}（公网地址必须使用 https）`);
+}
+
 function maskKey(apiKey) {
     const key = String(apiKey || '');
     if (!key) return '';
@@ -140,6 +156,13 @@ class RelayHub {
     // ---------- 配置 ----------
 
     loadConfig() {
+        // 令牌留空等于中转站对所有人回 403：Claude Code 只会看到一句「认证失败」，
+        // 用户完全不知道要去填令牌。本地中转站按 Jupyter 那套做法：没配置就自动生成
+        // 一枚强随机令牌并落盘（面板随时可替换），RELAY_AUTH_TOKEN 可显式播种。
+        const seedToken = () => {
+            const fromEnv = String(process.env.RELAY_AUTH_TOKEN || '').trim();
+            return fromEnv || crypto.randomBytes(24).toString('hex');
+        };
         let stored = null;
         try {
             stored = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
@@ -149,7 +172,7 @@ class RelayHub {
         if (!stored || typeof stored !== 'object') {
             const seeded = {
                 enabled: true,
-                authToken: '',
+                authToken: seedToken(),
                 channels: seedChannels(),
                 aliases: { main: ['deepseek', 'qwen', 'doubao'] }
             };
@@ -164,6 +187,10 @@ class RelayHub {
         }
         stored.enabled = stored.enabled !== false;
         stored.authToken = String(stored.authToken || '');
+        if (!stored.authToken) {
+            stored.authToken = seedToken();
+            writeJsonAtomicSync(this.configPath, stored);
+        }
         this.config = stored;
         return stored;
     }
@@ -238,6 +265,7 @@ class RelayHub {
                 if (!endpoint) {
                     throw new Error(`通道 ${id} 缺少接口地址`);
                 }
+                assertSecureEndpoint(endpoint);
                 next.push({
                     id,
                     label: String(input.label || previous.label || id).trim(),
@@ -313,6 +341,8 @@ class RelayHub {
     }
 
     async requestChannel(channel, payload, stream, signal) {
+        // 存量配置可能是加校验之前保存的 http 地址，这里再拦一道
+        assertSecureEndpoint(channel.endpoint);
         const timeout = AbortSignal.timeout(Math.max(5000, Number(channel.timeoutMs) || DEFAULT_TIMEOUT_MS));
         const merged = signal ? AbortSignal.any([signal, timeout]) : timeout;
         const started = Date.now();
@@ -630,8 +660,8 @@ class RelayHub {
             task.finishedAt = Date.now();
             this.saveTasks();
             this.emit('task', task);
-            return task;
         }
+        return task;
     }
 
     // 与 chat() 相同，但把中止信号一路传到 fetch，取消任务时能真的断开上游

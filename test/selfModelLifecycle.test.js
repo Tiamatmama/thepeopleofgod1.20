@@ -280,3 +280,70 @@ test('C15：SELF_TRAIT_LIFECYCLE 未设置时默认 off（自主能力默认关�
     else process.env.SELF_TRAIT_LIFECYCLE = prev;
   }
 });
+
+// ---- 界线（事前自限）：注入 + 发言后字面核对 ----
+// 判据只有一条：痕迹必须能被观察到地约束下一次行为，所以这里断言「注入了什么」和「核对了什么」
+
+function boundaryItem(text, avoid = ['我什么都做不好']) {
+  return { text, trigger: ['道歉'], avoid, honoredCount: 0, violatedCount: 0, createdAt: Date.now(), droppedAt: 0 };
+}
+
+test('B1：buildBoundarySection —— 注入成功时把正文与禁止片段都写进提示词，并记下本轮注入条目', () => {
+  const item = boundaryItem('被道歉时别急着认错');
+  const om = makeOutput({ memoryModule: makeMemory({ getBoundariesForInjection: () => [item] }) });
+  om._boundaryInjections = new Map();
+
+  const section = silence(() => om.buildBoundarySection('s1', 'u1', '对不起', 2));
+
+  assert.match(section, /【你自己划下的界线】/);
+  assert.match(section, /被道歉时别急着认错/);
+  assert.match(section, /不要说：我什么都做不好/);
+  assert.equal(om._boundaryInjections.get('s1|u1').items.length, 1);
+});
+
+test('B2：buildBoundarySection —— 无界线 / 无用户键 / 记忆模块不支持时返回空串', () => {
+  const empty = makeOutput({ memoryModule: makeMemory({ getBoundariesForInjection: () => [] }) });
+  empty._boundaryInjections = new Map();
+  assert.equal(silence(() => empty.buildBoundarySection('s1', 'u1', '对不起')), '');
+  assert.equal(silence(() => empty.buildBoundarySection('s1', '', '对不起')), '');
+  const noApi = makeOutput({ memoryModule: makeMemory() });
+  noApi._boundaryInjections = new Map();
+  assert.equal(silence(() => noApi.buildBoundarySection('s1', 'u1', '对不起')), '');
+});
+
+test('B3：verifyBoundaries —— 正文没出现禁止片段记兑现，出现了记违背', () => {
+  const seen = [];
+  const om = makeOutput({
+    memoryModule: makeMemory({ markBoundaryOutcome: (userId, text, honored) => { seen.push([text, honored]); return true; } })
+  });
+  om._boundaryInjections = new Map([
+    ['s1|u1', { at: Date.now(), items: [boundaryItem('被道歉时别急着认错')] }]
+  ]);
+
+  silence(() => om.verifyBoundaries('s1', 'u1', '嗯，我知道了，你别放在心上'));
+  assert.deepEqual(seen, [['被道歉时别急着认错', true]]);
+  // 核对完即清，不跨轮重复记账
+  assert.equal(om._boundaryInjections.has('s1|u1'), false);
+
+  const violated = [];
+  const om2 = makeOutput({
+    memoryModule: makeMemory({ markBoundaryOutcome: (userId, text, honored) => { violated.push([text, honored]); return true; } })
+  });
+  om2._boundaryInjections = new Map([
+    ['s1|u1', { at: Date.now(), items: [boundaryItem('被道歉时别急着认错')] }]
+  ]);
+  silence(() => om2.verifyBoundaries('s1', 'u1', '不用道歉，反正我什么都做不好'));
+  assert.deepEqual(violated, [['被道歉时别急着认错', false]]);
+});
+
+test('B4：verifyBoundaries —— 本轮没注入过 / 距注入过久 都不记账', () => {
+  let calls = 0;
+  const om = makeOutput({ memoryModule: makeMemory({ markBoundaryOutcome: () => { calls++; } }) });
+  om._boundaryInjections = new Map();
+  silence(() => om.verifyBoundaries('s1', 'u1', '随便说点什么'));
+  assert.equal(calls, 0);
+
+  om._boundaryInjections.set('s1|u1', { at: Date.now() - 6 * 60 * 1000, items: [boundaryItem('被道歉时别急着认错')] });
+  silence(() => om.verifyBoundaries('s1', 'u1', '嗯'));
+  assert.equal(calls, 0);
+});

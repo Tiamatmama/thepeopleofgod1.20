@@ -55,7 +55,7 @@ function onListenError(fallbackPort) {
         const port = (err && err.port) || fallbackPort;
         if (err && err.code === 'EADDRINUSE') {
             console.error(`[Server] 端口 ${port} 已被占用，无法启动。`);
-            console.error(`[Server] 可能情感中枢已在运行，或其它程序占用了该端口；请关闭占用该端口的程序，或修改 .env 中的端口配置后重试。`);
+            console.error(`[Server] 可能thepeopleofgod1.20已在运行，或其它程序占用了该端口；请关闭占用该端口的程序，或修改 .env 中的端口配置后重试。`);
         } else {
             console.error('[Server] 服务器启动失败：', (err && err.message) ? err.message : err);
         }

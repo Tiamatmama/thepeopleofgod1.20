@@ -6,8 +6,6 @@
 const path = require('path');
 const fs = require('fs');
 const { describeError: describeOneBotError } = require('../../core/oneBotClient');
-const SessionManager = require('../../session/sessionManager');
-const OutputModule = require('../../core/output');
 const SystemNarrator = require('../../core/narrator');
 const { UnifiedAPI } = require('../../core/api');
 const qqChatRules = require('../../core/qqChatRules');
@@ -32,8 +30,16 @@ const {
 function registerQqBridge(app, ctx) {
     const {
         oneBotClient, memoryModule, sessionManager, cideEngine, toolRegistry,
-        appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule
+        appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule,
+        qqRuntime
     } = ctx;
+    // QQ 运行时由 server/index.js 统一装配：会话库 / 输出实例 / 私生活都在那层建好，
+    // 本文件只消费。这样 QQ 链路不再在路由文件里隐式 new 一套内核。
+    const {
+        sessionManager: qqSessionManager,
+        outputModule: qqOutputModule,
+        privateLife: qqPrivateLife
+    } = qqRuntime;
 
 // 自主发言的启动状态要在最前面声明：registerQqBridge 初始化时就会走到 applyRoleToQQSessions，
 // 那里要读这个开关，放到文件后半段会踩 TDZ。
@@ -53,6 +59,10 @@ const QQ_ADMIN_IDS = new Set(
         .filter(Boolean)
 );
 
+// 管理指令默认值：.env 的 QQ_ADMIN_COMMANDS 只作为首次启动的初始值，
+// 之后以网页开关（落在 data/qq_bridge_state.json 的 adminCommands）为准
+const QQ_ADMIN_COMMANDS_DEFAULT = /^(?:1|true|yes|on)$/i.test(String(process.env.QQ_ADMIN_COMMANDS || '').trim());
+
 // 只给控制台看的：QQ 号只留尾 4 位，截图/旁人看屏幕时别把管理员号露出去 😶
 function maskQQ(id) {
     const s = String(id);
@@ -65,7 +75,13 @@ const QQ_BRIDGE_STATE_PATH = path.join(__dirname, '../../../data/qq_bridge_state
 const QQ_BRIDGE_DEFAULT_ROLE = (process.env.QQ_BRIDGE_ROLE_NAME || '香夜梨').trim();
 
 function loadQQBridgeState() {
-    const fallback = { enabled: true, roleName: QQ_BRIDGE_DEFAULT_ROLE, roleOverrides: {} };
+    const fallback = {
+        enabled: true,
+        roleName: QQ_BRIDGE_DEFAULT_ROLE,
+        lastRoleName: '',
+        roleOverrides: {},
+        adminCommands: QQ_ADMIN_COMMANDS_DEFAULT
+    };
     try {
         if (!fs.existsSync(QQ_BRIDGE_STATE_PATH)) {
             return fallback;
@@ -75,7 +91,11 @@ function loadQQBridgeState() {
             // 总开关：false 时 QQ 桥接既不回消息也不发心跳
             enabled: saved.enabled !== false,
             roleName: (saved.roleName ? String(saved.roleName).trim() : '') || QQ_BRIDGE_DEFAULT_ROLE,
-            roleOverrides: (saved.roleOverrides && typeof saved.roleOverrides === 'object') ? saved.roleOverrides : {}
+            // 上次落盘的roleName：和当前值不一致 = 角色被改过名（不是走「切换角色」指令）
+            lastRoleName: saved.lastRoleName ? String(saved.lastRoleName).trim() : '',
+            roleOverrides: (saved.roleOverrides && typeof saved.roleOverrides === 'object') ? saved.roleOverrides : {},
+            // 管理指令开关：网页上改过就按网页的，没改过才跟 .env 走
+            adminCommands: typeof saved.adminCommands === 'boolean' ? saved.adminCommands : QQ_ADMIN_COMMANDS_DEFAULT
         };
     } catch (error) {
         console.error('[QQ桥接] 读取角色状态失败，改用 .env 默认值:', error.message);
@@ -85,6 +105,9 @@ function loadQQBridgeState() {
 
 function saveQQBridgeState() {
     try {
+        // 每次落盘都把当前角色记成「上次的角色」：之后若有人直接改 state 文件里的 roleName，
+        // 启动时就能凭这个差值认出「改名」，把旧角色的记忆接过来
+        qqBridgeState.lastRoleName = qqBridgeState.roleName;
         fs.writeFileSync(QQ_BRIDGE_STATE_PATH, JSON.stringify(qqBridgeState, null, 2), 'utf8');
     } catch (error) {
         console.error('[QQ桥接] 保存角色状态失败:', error.message);
@@ -93,18 +116,27 @@ function saveQQBridgeState() {
 
 const qqBridgeState = loadQQBridgeState();
 
-const qqSessionManager = new SessionManager({
-    storagePath: path.join(__dirname, '../../../data/qq_sessions'),
-    archivePath: path.join(__dirname, '../../../data/qq_archives'),
-    dedupeByName: false // 同一个角色名对应多个 QQ，按名字去重会删掉别人的存档
-});
-// QQ 回复走自己的输出模块：绑定 QQ 独立存档，写不进网页端的角色会话
-const qqOutputModule = new OutputModule(memoryModule, qqSessionManager, cideEngine, toolRegistry, appointmentBook, emotionModule);
+// 读运行时状态而不是启动快照：网页上拨开关后立刻生效，不必重启
+function adminCommandsEnabled() {
+    return qqBridgeState.adminCommands === true;
+}
+
+// 角色被改名（不是走「切换角色」指令）时，记忆键会跟着换名字，旧记忆就再也读不到。
+// 启动时凭 roleName / lastRoleName 的差值认出改名，把旧名字的档并进新名字（曾用名归并）
+migrateRenamedRoleMemories();
+
+// qqSessionManager / qqPrivateLife / qqOutputModule 已由 src/server/runtimes.js 的
+// createQQRuntime 建好（含归档摘要 → 语义巩固 → 去重 → 自我模型那条串行链）。
+// 这里原先的隐式装配已删除，避免「路由文件自己 new 内核」。QQ 侧私生活与网页端分开。
+// QQ 聊天照旧不下发 61 个框架工具（每次上万 token），但记忆这条要与网页端对齐：
+// 只放行 pin_memory / unpin_memory——「这条别忘」在 QQ 里一样会发生，钉住是长期记忆唯一的人工保险
+const QQ_ALLOWED_TOOLS = new Set(['pin_memory', 'unpin_memory']);
+const qqToolFilter = (def) => QQ_ALLOWED_TOOLS.has(String((def && def.function && def.function.name) || ''));
 
 // QQ 侧自主发言：判定逻辑与网页端同一套 SystemNarrator（CIDE 驱动力闸门、
 // 每小时频率分档、静默期、主题饱和、饭点/深夜禁食），只是把会话库换成 QQ 的、
-// 出口换成管理员私聊。它只跑 tickProactive（主动开口），不接管群聊回复，
-// 也不跑 tickSchedule / tickAppointments——那两条网页端已经在跑，重复会双发。
+// 出口换成管理员私聊。它跑 tickProactive（主动开口）和 tickAppointments（约定到点/过点），
+// 不接管群聊回复；tickSchedule 仍不跑——角色时间表只在网页端生效，两边都跑会双发。
 const qqNarrator = new SystemNarrator(memoryModule, {
     sessionManager: qqSessionManager,
     // 网页端用 hasClients 挡「没人看就别开口」；QQ 是私聊，没有页面在不在的概念
@@ -114,8 +146,16 @@ const qqNarrator = new SystemNarrator(memoryModule, {
     toolRegistry,
     outputModule: qqOutputModule,
     emotionModule,
-    // QQ 这条链路不下发框架工具：私聊/群里开口用不到那 61 个 schema，每次白烧上万 token
-    toolFilter: () => false,
+    // 📅 事件簿与网页端共用同一份数据：QQ 里聊定的约定，到点也得有人叮嘱/追问。
+    // 只投管理员：非管理员的会话不会被登记成可主动私聊的对象，投进去没人接还会被标成「已提醒」
+    appointmentBook,
+    appointmentSessionFilter: (sessionId) => [...QQ_ADMIN_IDS]
+        .some(id => qqSessionIdentity(id).sessionId === sessionId),
+    // 🏠 私生活：QQ 与她自己的日子共用一份档案，私聊里开口也能是从自己的生活起头
+    privateLife: qqPrivateLife,
+    // QQ 这条链路不下发框架工具：私聊/群里开口用不到那 61 个 schema，每次白烧上万 token；
+    // 只留记忆钉选（pin/unpin），让「这条别忘」在 QQ 里也能落地
+    toolFilter: qqToolFilter,
     // 自主发言的出口固定是管理员私聊，先告诉她这是哪
     scenePrompt: '\n【当前场景】你在 QQ 私聊里主动开口，对面是你的管理员，一对一，群里的人看不到这段。',
     getContext: (sessionId, userId) => {
@@ -125,7 +165,11 @@ const qqNarrator = new SystemNarrator(memoryModule, {
             emotion: (emotionState && (emotionState.type || emotionState.primaryEmotion)) || 'calm',
             emotionIntensity: emotionState && typeof emotionState.intensity === 'number' ? emotionState.intensity : 0,
             relationStage: (relationshipStatus && relationshipStatus.stage) || 'STRANGER',
-            relationStageName: (relationshipStatus && relationshipStatus.stageName) || ''
+            relationStageName: (relationshipStatus && relationshipStatus.stageName) || '',
+            // 与网页端同一套门控：好感分越低，她主动发给管理员的频率越低
+            affinityScore: relationshipStatus && typeof relationshipStatus.score === 'number'
+                ? relationshipStatus.score
+                : null
         };
     }
 });
@@ -136,7 +180,7 @@ function isLoopbackRequest(req) {
     return raw === '::1' || raw === '127.0.0.1' || raw === '::ffff:127.0.0.1';
 }
 
-// 网页端角色名可能带后缀（如「大肥鱼（deepseek）」），QQ 状态里只记「大肥鱼」。
+// 网页端角色名可能带后缀（如「示例角色」），QQ 状态里只记「示例角色」。
 // 先精确匹配，再按括号后缀互相匹配，避免拿不到人设时退化成空壳角色
 function findWebRoleSession(roleName) {
     const target = String(roleName || '').trim();
@@ -164,9 +208,49 @@ function bridgeCharacterConfig() {
 }
 
 // 角色段要塞进 sessionId（会直接当文件名），先把 Windows 非法字符换掉
-function qqRoleKey() {
-    const raw = String(qqBridgeState.roleName || QQ_BRIDGE_DEFAULT_ROLE || 'default').trim();
+function roleKeyOf(roleName) {
+    const raw = String(roleName || QQ_BRIDGE_DEFAULT_ROLE || 'default').trim();
     return raw.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'default';
+}
+
+function qqRoleKey() {
+    return roleKeyOf(qqBridgeState.roleName);
+}
+
+// 启动时认「角色改名」：state 里上次落盘的 roleName ≠ 当前 roleName，
+// 说明不是走「切换角色」指令（那条会把两者同步），而是直接改了名字。
+// 这时把每个 QQ 号下旧角色名的记忆档并进新角色名，别让关系断在改名上。
+function migrateRenamedRoleMemories() {
+    const previousName = String(qqBridgeState.lastRoleName || '').trim();
+    const currentName = String(qqBridgeState.roleName || '').trim();
+    // 先把「上次的角色」对齐到当前值并落盘，避免下次启动重复归并
+    saveQQBridgeState();
+    if (!previousName || !currentName || previousName === currentName) return;
+
+    const fromKey = roleKeyOf(previousName);
+    const toKey = roleKeyOf(currentName);
+    if (fromKey === toKey) return;
+
+    const memDir = path.join(__dirname, '../../../data/user_memories');
+    if (!fs.existsSync(memDir) || !memoryModule || typeof memoryModule.mergeAliasedMemories !== 'function') return;
+
+    const aliases = {};
+    fs.readdirSync(memDir)
+        .filter(file => file.endsWith('.json') && !file.includes('.bak'))
+        .forEach(file => {
+            const name = file.slice(0, -'.json'.length);
+            const matched = name.match(/^qq_(\d+)_(.+)__(role|ai)$/);
+            if (matched && matched[2] === fromKey) {
+                aliases[`qq_${matched[1]}_${fromKey}`] = `qq_${matched[1]}_${toKey}`;
+            }
+        });
+
+    if (Object.keys(aliases).length === 0) {
+        console.log(`[QQ桥接] 角色名由「${previousName}」改为「${currentName}」，但没有找到旧记忆档，跳过归并`);
+        return;
+    }
+    console.log(`[QQ桥接] 角色名由「${previousName}」改为「${currentName}」，开始归并旧记忆`);
+    memoryModule.mergeAliasedMemories(aliases);
 }
 
 // 每个 QQ 号 × 每个角色一份会话与记忆：切人格时互不污染
@@ -279,7 +363,7 @@ async function distillGroupMember(groupId, senderId, targetIds, replyId) {
     ];
     let raw = '';
     try {
-        const result = await personaDistillAPI.callAPI(messages, null, { temperature: 0.4 });
+        const result = await personaDistillAPI.callAPI(messages, null, { temperature: 0.4, callSite: 'personaDistill' });
         raw = (result && result.choices && result.choices[0] && result.choices[0].message)
             ? String(result.choices[0].message.content || '')
             : '';
@@ -334,7 +418,7 @@ async function inferAdminCommand(text) {
 
     let raw = '';
     try {
-        const result = await qqIntentAPI.callAPI(messages, null, { temperature: 0.1 });
+        const result = await qqIntentAPI.callAPI(messages, null, { temperature: 0.1, callSite: 'qqIntent' });
         raw = (result && result.choices && result.choices[0] && result.choices[0].message)
             ? String(result.choices[0].message.content || '')
             : '';
@@ -566,7 +650,7 @@ function runAdminQuery(query, senderId) {
 // 启动时把当前角色套到所有 QQ 会话上：改了 .env 或上次在群里切过角色，历史会话一起生效
 if (findWebRoleSession(qqBridgeState.roleName) || qqBridgeState.roleOverrides[qqBridgeState.roleName]) {
     applyRoleToQQSessions();
-    console.log(`[QQ桥接] 当前角色：${qqBridgeState.roleName}；管理员：${QQ_ADMIN_IDS.size ? [...QQ_ADMIN_IDS].map(maskQQ).join('、') : '未配置'}`);
+    console.log(`[QQ桥接] 当前角色：${qqBridgeState.roleName}；管理员：${QQ_ADMIN_IDS.size ? [...QQ_ADMIN_IDS].map(maskQQ).join('、') : '未配置'}；管理指令：${adminCommandsEnabled() ? '开启' : '关闭（可在网页 QQ 设置里打开）'}`);
 } else {
     console.warn(`[QQ桥接] 网页端没有「${qqBridgeState.roleName}」这个角色，QQ 会话沿用各自已存的人设`);
 }
@@ -804,7 +888,7 @@ async function shouldJoinGroupChat(groupId, text, senderName) {
 
     let raw = '';
     try {
-        const result = await qqWillingAPI.callAPI(messages, null, { temperature: 0.8 });
+        const result = await qqWillingAPI.callAPI(messages, null, { temperature: 0.8, callSite: 'qqWilling' });
         raw = (result && result.choices && result.choices[0] && result.choices[0].message)
             ? String(result.choices[0].message.content || '')
             : '';
@@ -919,8 +1003,8 @@ async function generateGroupReply(senderId, inputText, scene = {}) {
             null,
             'role',
             sceneHint,
-            // QQ 聊天用不上框架工具：61 个工具 schema 每次要吃掉上万 token，只留好感度这条旁路
-            { toolFilter: () => false }
+            // 61 个工具 schema 每次要吃掉上万 token，只留好感度旁路与记忆钉选
+            { toolFilter: qqToolFilter }
         );
     } finally {
         qqNarrator.setGenerating(sessionId, false);
@@ -940,7 +1024,7 @@ async function generateGroupReply(senderId, inputText, scene = {}) {
 }
 
 // 有些客户端把 @ 当纯文本发过来，拿不到 at 消息段：从正文里扒出 @ 后面的名字。
-// 不要求 @ 前面有空格/标点——「陌陌1000000002@鱼」这种紧贴着名字的写法很常见
+// 不要求 @ 前面有空格/标点——「陌陌3433428404@鱼」这种紧贴着名字的写法很常见
 function readTextAtNames(text) {
     const normalized = String(text || '').replace(/＠/g, '@');
     // 邮箱里的 @ 不是叫人，先抠掉
@@ -949,15 +1033,15 @@ function readTextAtNames(text) {
     return [...stripped.matchAll(re)].map(match => match[1].trim()).filter(Boolean);
 }
 
-// 正文里的这个 @ 是不是在叫我。三种叫法都算：全名、全名的前缀（「大肥鱼」对「大肥鱼（deepseek）」）、
-// 带尾巴的连写（「@大肥鱼在吗」会整段被抓成名字，只要它以我的名字开头也算）
+// 正文里的这个 @ 是不是在叫我。三种叫法都算：全名、全名的前缀（「示例角色」对「示例角色」）、
+// 带尾巴的连写（「@示例角色在吗」会整段被抓成名字，只要它以我的名字开头也算）
 function isSelfAtName(name, config) {
     const target = String(name || '').trim();
     if (!target) return false;
     const mine = [config && config.name, qqBridgeState.roleName]
         .filter(Boolean)
         .map(item => String(item).trim())
-        // 「大肥鱼（deepseek）」这种带括号后缀的角色名，比对时只用括号前的部分
+        // 「示例角色」这种带括号后缀的角色名，比对时只用括号前的部分
         .map(item => item.replace(/[（(].*$/, '').trim())
         .filter(Boolean);
     return mine.some(item => item && (item === target || item.startsWith(target) || target.startsWith(item)));
@@ -1011,7 +1095,7 @@ async function replyToGroupMention(event) {
 
     // 群友蒸馏：管理员 @ 我 + @ 目标群员 + 引用对方同意的原话，就触发。只有管理员能用
     const replyId = readReplyId(event.message);
-    if (mention.mentionsSelf && replyId && isAdmin && looksLikeDistillRequest(mention.text)) {
+    if (mention.mentionsSelf && replyId && isAdmin && adminCommandsEnabled() && looksLikeDistillRequest(mention.text)) {
         const targetIds = mention.ats
             .map(idText)
             .filter(id => id && id !== selfId && id !== 'all');
@@ -1039,7 +1123,7 @@ async function replyToGroupMention(event) {
                 console.log(`[QQ桥接] 管理员 ${senderId} 执行指令 ${handled.action} → ${handled.text.split('\n')[0].slice(0, 60)}`);
                 return { replied: true, reply: handled.text, adminCommand: handled.action };
             }
-        } else if (isAdmin) {
+        } else if (isAdmin && adminCommandsEnabled()) {
             const command = parseAdminCommand(mention.text);
             if (command && (command.action === 'muteSelf' || command.action === 'unmuteSelf')) {
                 const text = await runQQAdminCommand(command, senderId, { groupId, ats: mention.ats, selfId });
@@ -1082,7 +1166,7 @@ async function replyToGroupMention(event) {
             return { skipped: '没有 @ 我（不在白名单）' };
         }
         // 这条 @ 了别人（别人家的机器人、群友）就不是在叫我，别插话。
-        // 按 QQ 号而不是昵称判定，所以「鱼」「大肥鱼」这类重名角色也能分开
+        // 按 QQ 号而不是昵称判定，所以「鱼」「示例角色」这类重名角色也能分开
         const atOthers = mention.ats.some(id => id && id !== selfId && id !== 'all');
         if (atOthers) {
             return { skipped: '这条消息 @ 的是别人，不接话' };
@@ -1151,6 +1235,10 @@ async function replyToGroupMention(event) {
 // 群聊与私聊共用：先把一句话当成查询或管理指令处理。
 // handled 为 false 表示这不是指令，调用方继续当普通聊天处理
 async function handleQQAdminText(text, senderId, context = {}) {
+    // 开关关闭时整条指令通道短路：不查权限、不匹配正则、不调模型识别意图，一律回到普通聊天
+    if (!adminCommandsEnabled()) {
+        return { handled: false };
+    }
     // 自然语言查询先走：问权限、问自己的号，谁问都回，但完全不改设定
     const query = parseAdminQuery(text);
     if (query) {
@@ -1247,8 +1335,8 @@ async function replyToPrivateMessage(event) {
             null,
             'role',
             sceneHint,
-            // QQ 聊天用不上框架工具：61 个工具 schema 每次要吃掉上万 token，只留好感度这条旁路
-            { toolFilter: () => false }
+            // 61 个工具 schema 每次要吃掉上万 token，只留好感度旁路与记忆钉选
+            { toolFilter: qqToolFilter }
         );
     } finally {
         qqNarrator.setGenerating(sessionId, false);
@@ -1331,6 +1419,8 @@ async function handleQQProactiveSpeech({ sessionId, userId, text }) {
 async function runQQProactiveTick() {
     if (!qqProactiveStarted || !qqBridgeState.enabled || !qqNarrator.isEnabled()) return;
     try {
+        // 事件簿先跑：约定到点/过点是「必须说」的事，别被后面主动发言的判定顺序挤掉
+        await qqNarrator.tickAppointments();
         await qqNarrator.tickProactive();
     } catch (error) {
         console.warn('[QQ自主发言] 本轮判定失败:', error.message);
@@ -1378,6 +1468,22 @@ function isDuplicateQQMessage(messageId) {
     return false;
 }
 
+// 网页端「QQ 管理指令」开关：控制管理员在群里/私聊发的指令是否被解析执行
+app.get('/api/qq/admin-commands', ctx.requireAdmin, (req, res) => {
+    res.json({ success: true, enabled: adminCommandsEnabled() });
+});
+
+app.post('/api/qq/admin-commands', ctx.requireAdmin, (req, res) => {
+    const body = req.body || {};
+    if (typeof body.enabled !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'enabled 必须是布尔值' });
+    }
+    qqBridgeState.adminCommands = body.enabled;
+    saveQQBridgeState();
+    console.log(`[QQ桥接] 管理指令已${body.enabled ? '开启' : '关闭'}（网页设置）`);
+    res.json({ success: true, enabled: adminCommandsEnabled() });
+});
+
 // NapCat 的事件上报入口：接住 → 立即应答 → 后台生成回复（回复另走发送接口发）
 app.post('/api/onebot/event', (req, res) => {
     if (!isLoopbackRequest(req)) {
@@ -1400,7 +1506,10 @@ app.post('/api/onebot/event', (req, res) => {
 
     // 私聊：只服务 QQ_ADMIN_IDS 里的号
     if (event.message_type === 'private') {
-        replyToPrivateMessage(event)
+        // 同一个人连发多条：也按 QQ 号排队，后一条等前一条回完再处理，
+        // 否则两条并发读同一份历史，既会各回一句，落库时还会互相覆盖
+        const queueKey = `private|${idText(event.user_id)}`;
+        enqueueQQReply(queueKey, () => replyToPrivateMessage(event))
             .then((result) => {
                 if (result && result.skipped) {
                     console.log(`[QQ桥接] 跳过私聊 ${idText(event.user_id)}：${result.skipped}`);
