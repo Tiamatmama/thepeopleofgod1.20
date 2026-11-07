@@ -18,8 +18,25 @@ const DEFAULTS = {
   minSalience: 0.35,       // 只巩固「有点分量」的记忆，纯中性闲聊不值得沉淀为语义
   vectorSimThreshold: 0.80, // 向量余弦相似度达到此值才算同一语义簇
   lexicalSimThreshold: 0.30, // 无向量时的字面 bigram Dice 相似度阈值
-  maxClustersPerRun: 2     // 单次最多巩固几个簇（防止一次刷出一堆语义记忆）
+  maxClustersPerRun: 2,    // 单次最多巩固几个簇（防止一次刷出一堆语义记忆）
+  // 🧠 系统巩固的时间门槛（默认关闭，运行时传 2）：真实的「情景→语义」需要跨睡眠/跨天的
+  // 反复重演，不该在一次聊天里刚说完就被抽象成结论。0 = 不启用（保持旧行为与既有测试）
+  minSpanDays: 0
 };
+
+// 一个簇跨越了几个自然日（按 UTC 日切分，只关心「是不是不同天」）。
+// 全部条目都没有可用时间戳时返回 null（未知）——此时 fail-open，不拦，避免老数据永远无法巩固。
+function clusterDistinctDays(items) {
+  const days = new Set();
+  let known = 0;
+  for (const item of Array.isArray(items) ? items : []) {
+    const ts = Number(item && item.timestamp);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    known += 1;
+    days.add(Math.floor(ts / 86400000));
+  }
+  return known === 0 ? null : days.size;
+}
 
 // 语义结论正文长度上限（超出截断，避免模型夹带解释膨胀提示词）
 const MAX_SEMANTIC_LEN = 120;
@@ -199,11 +216,17 @@ function clusterWeight(items) {
   return items.length + total / items.length;
 }
 
-// 挑选够格的簇：size ≥ minClusterSize，按权重排序，截断 maxClustersPerRun
+// 挑选够格的簇：size ≥ minClusterSize，按权重排序，截断 maxClustersPerRun。
+// minSpanDays > 0 时还要求簇内记忆跨足这么多天（时间未知的簇放行，见 clusterDistinctDays）
 function pickClusters(clusters, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
   const eligible = (Array.isArray(clusters) ? clusters : [])
     .filter(cluster => Array.isArray(cluster) && cluster.length >= cfg.minClusterSize)
+    .filter((cluster) => {
+      if (!(cfg.minSpanDays > 0)) return true;
+      const days = clusterDistinctDays(cluster);
+      return days === null || days >= cfg.minSpanDays;
+    })
     .map(cluster => ({ items: cluster, weight: clusterWeight(cluster) }));
   eligible.sort((a, b) => b.weight - a.weight);
   return eligible.slice(0, Math.max(0, cfg.maxClustersPerRun)).map(entry => entry.items);
@@ -519,6 +542,7 @@ module.exports = {
   effectiveLen,
   isConsolidationCandidate,
   salienceOf,
+  clusterDistinctDays,
   selectCandidates,
   bigrams,
   diceSimilarity,

@@ -289,3 +289,42 @@ test('activeMemories：记录缺 ts 时降级为无时间前缀', () => {
     assert.equal(item.ts, 0);
     assert.equal(formatMemoryLine(item, Date.now()), '- 正文a');
 });
+
+// ---- 真实链路：activeMemories → buildMemoryPrompt 的最终提示词行 ----
+
+const fakeMemoryModule = {
+    getSemanticMemories: () => [],
+    getSelfTraits: () => [],
+    getArchiveSummary: () => ''
+};
+
+test('buildMemoryPrompt：注入 L1 活动块，行序首强/尾次强且带相对时间', () => {
+    const om = newOutput();
+    om.memoryModule = fakeMemoryModule;
+    const now = Date.now();
+    const active = om.activeMemories('u', [
+        { id: 'a', score: 0.9, text: '她喜欢下雨天', tier: 'episodic', ts: now - 86400000 },
+        { id: 'b', score: 0.5, text: '她在准备面试', tier: 'episodic', ts: now - 2 * 86400000 },
+        { id: 'c', score: 0.3, text: '她养了只猫', tier: 'episodic', ts: now - 5 * 86400000 }
+    ]);
+    const prompt = om.buildMemoryPrompt('u', '下雨', active);
+    assert.match(prompt, /关于这位用户的长期记忆/);
+    const lines = prompt.split('\n').filter(line => line.startsWith('- '));
+    // 降序 [a,b,c] → 首因 a、近因 b、中间 c
+    assert.deepEqual(lines, [
+        '- [1 天前] 她喜欢下雨天',
+        '- [5 天前] 她养了只猫',
+        '- [2 天前] 她在准备面试'
+    ]);
+});
+
+test('buildMemoryPrompt：召回 5 条也只注入 4 行', () => {
+    const om = newOutput();
+    om.memoryModule = fakeMemoryModule;
+    const active = om.activeMemories('u', [
+        record('a', 0.9), record('b', 0.8), record('c', 0.7), record('d', 0.6), record('e', 0.5)
+    ]);
+    const prompt = om.buildMemoryPrompt('u', '测试', active);
+    const lines = prompt.split('\n').filter(line => line.startsWith('- '));
+    assert.equal(lines.length, 4);
+});

@@ -2582,7 +2582,9 @@ ${lines.join('\n')}${moodBlock}`;
     const texts = candidates.map(item => String((item && item.data) || ''));
     const vectors = await this.memoryModule.embedTexts(texts);
     const clusters = memoryConsolidation.clusterCandidates(candidates, vectors);
-    const picked = memoryConsolidation.pickClusters(clusters);
+    // 🧠 系统巩固：同一件事要跨天（经历睡眠/中断后仍反复出现）才抽象成语义结论，
+    // 避免一次聊天里刚说完就被定型；时间戳缺失的簇 fail-open，不阻断老数据
+    const picked = memoryConsolidation.pickClusters(clusters, { minSpanDays: 2 });
 
     let created = 0;
     for (const cluster of picked) {
