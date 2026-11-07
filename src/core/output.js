@@ -478,6 +478,7 @@ class OutputModule {
         label: String(record.text || ''),
         text: String(record.text || ''),
         tier: String(record.tier || ''),
+        ts: Number(record.ts) || 0,
         weight: scores[index] / maxScore
       });
     });
@@ -488,6 +489,7 @@ class OutputModule {
         id: slot.key.replace(/^mem:/, ''),
         text: slot.text,
         tier: slot.tier,
+        ts: Number(slot.ts) || 0,
         score: slot.weight
       }));
   }

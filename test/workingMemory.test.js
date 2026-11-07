@@ -17,6 +17,7 @@ const {
 } = require('../src/core/workingMemory');
 const { orderMemoriesForPrompt } = require('../src/core/output');
 const OutputModule = require('../src/core/output');
+const { formatMemoryLine } = require('../src/core/output');
 
 test('默认容量是 4 个块，默认存活 3 轮', () => {
     assert.equal(DEFAULT_CAPACITY, 4);
@@ -266,4 +267,25 @@ test('recallIntoWorkingSet：role / ai 两档各自维护，其他字段保留',
 test('recallIntoWorkingSet：null 原样透传，不会凭空造出记忆', () => {
     const om = newOutput();
     assert.equal(om.recallIntoWorkingSet('u', null), null);
+});
+
+test('activeMemories：保留 ts，跨轮后仍能格式化出「N 天前」', () => {
+    const om = newOutput();
+    const now = Date.now();
+    const ts = now - 3 * 86400000;
+    const [first] = om.activeMemories('u', [{ id: 'a', score: 0.9, text: '正文a', tier: 'episodic', ts }]);
+    assert.equal(first.ts, ts);
+    assert.equal(formatMemoryLine(first, now), '- [3 天前] 正文a');
+
+    // 下一轮没再召回，复述窗口里 ts 不丢，提示词行保持一致
+    const [again] = om.activeMemories('u', []);
+    assert.equal(again.ts, ts);
+    assert.equal(formatMemoryLine(again, now), '- [3 天前] 正文a');
+});
+
+test('activeMemories：记录缺 ts 时降级为无时间前缀', () => {
+    const om = newOutput();
+    const [item] = om.activeMemories('u', [record('a', 0.9)]);
+    assert.equal(item.ts, 0);
+    assert.equal(formatMemoryLine(item, Date.now()), '- 正文a');
 });
