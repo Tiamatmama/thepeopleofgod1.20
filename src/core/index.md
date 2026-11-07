@@ -1,0 +1,116 @@
+# src/core 索引
+
+系统核心层：模型调用、对话主链、记忆与自我模型、编码闭环与 Agent 集群、时间线与生活档案、账号与运维。
+
+**分层**：`core` 不依赖 `server`；`server` 通过 ctx 注入调用 `core`；`core` 之间允许横向依赖，但纯逻辑模块（*Lifecycle / *Shadow / *Guard）必须保持不碰 fs、不碰网络，便于单测。
+
+> 本文件说明同目录各文件的职责与测试入口，改动模块后请同步更新。
+
+## 按主题速查
+
+- **对话与模型**：[api.js](api.js)、[output.js](output.js)、[narrator.js](narrator.js)、[input.js](input.js)、[historyBudget.js](historyBudget.js)、[thinkingMap.js](thinkingMap.js)、[thinkingLog.js](thinkingLog.js)、[usageStats.js](usageStats.js)、[userApi.js](userApi.js)、[globalConfig.js](globalConfig.js)、[config.js](config.js)、[textGuard.js](textGuard.js)
+- **记忆与自我**：[memory.js](memory.js)、[memoryLifecycle.js](memoryLifecycle.js)、[memoryConsolidation.js](memoryConsolidation.js)、[selfModel.js](selfModel.js)、[mortality.js](mortality.js)、[mortalityShadow.js](mortalityShadow.js)、[deviation.js](deviation.js)、[deviationShadow.js](deviationShadow.js)、[emotion.js](emotion.js)、[emotionLedger.js](emotionLedger.js)、[expressionProjection.js](expressionProjection.js)、[cide.js](cide.js)
+- **人格与社交**：[personaEvolution.js](personaEvolution.js)、[personaEvolutionStore.js](personaEvolutionStore.js)、[personaDistill.js](personaDistill.js)、[roundtable.js](roundtable.js)、[socialPlaza.js](socialPlaza.js)、[plazaImpression.js](plazaImpression.js)、[qqChatRules.js](qqChatRules.js)、[qqMessage.js](qqMessage.js)、[gameTable.js](gameTable.js)、[galgame.js](galgame.js)、[skills.js](skills.js)、[autoToolStore.js](autoToolStore.js)
+- **时间与生活**：[timeline.js](timeline.js)、[timelineView.js](timelineView.js)、[artifactDelivery.js](artifactDelivery.js)、[appointmentBook.js](appointmentBook.js)、[privateLife.js](privateLife.js)、[schedule.js](schedule.js)、[proactiveScheduler.js](proactiveScheduler.js)
+- **编码与 Agent**：[toolRegistry.js](toolRegistry.js)、[codingLoop.js](codingLoop.js)、[coding.js](coding.js)、[codingTeam.js](codingTeam.js)、[codingWorkers.js](codingWorkers.js)、[codingCompetition.js](codingCompetition.js)、[codingPhilosophy.js](codingPhilosophy.js)、[codingPhilosophyShadow.js](codingPhilosophyShadow.js)、[codeIndex.js](codeIndex.js)、[plan.js](plan.js)、[checkpointLog.js](checkpointLog.js)、[taskManifest.js](taskManifest.js)、[dispatchDesk.js](dispatchDesk.js)、[fleetMonitor.js](fleetMonitor.js)、[fleetScout.js](fleetScout.js)、[agentFleet.js](agentFleet.js)、[workspaceCopy.js](workspaceCopy.js)、[sandboxExec.js](sandboxExec.js)、[sandboxAgents.js](sandboxAgents.js)、[webCheck.js](webCheck.js)、[healthCheck.js](healthCheck.js)、[deploy.js](deploy.js)、[relayHub.js](relayHub.js)、[readTools.js](readTools.js)、[trajectory.js](trajectory.js)、[progressTracker.js](progressTracker.js)
+- **媒体与设备**：[camera.js](camera.js)、[screen.js](screen.js)、[tts.js](tts.js)、[biliLiveBridge.js](biliLiveBridge.js)、[biliLiveConfig.js](biliLiveConfig.js)、[deviceLinkClient.js](deviceLinkClient.js)、[danmaku/index.js](danmaku/index.js)
+- **账号与运维**：[auth.js](auth.js)、[security.js](security.js)、[backup.js](backup.js)、[evolutionGate.js](evolutionGate.js)、[evolutionParams.js](evolutionParams.js)、[resourceGuard.js](resourceGuard.js)、[learningTask.js](learningTask.js)、[learningStore.js](learningStore.js)、[research.js](research.js)、[researchAgent.js](researchAgent.js)、[oneBotClient.js](oneBotClient.js)、[oneBotConfig.js](oneBotConfig.js)
+
+## 文件清单
+
+| 文件 | 行 | 职责 | 主要导出 | 相关测试 |
+|---|---:|---|---|---|
+| `agentFleet.js` | 1020 | Agent 集群：4 写手 + 12 侦察，规划→派发→合并 | AgentFleet / createAgentFleet / WRITER_TOOLS / DEFAULT_WRITERS | agentFleet |
+| `api.js` | 602 | 统一模型调用层：多后端、流式、思考模式、缓存命中统计 | UnifiedAPI / APIManager | — |
+| `appointmentBook.js` | 372 | 事件簿：约定/日程到点提醒与追问 | AppointmentBook | appointmentBook / timelineWiring |
+| `artifactDelivery.js` | 141 | 物件投递策略（纯函数） | ARTIFACT_DEFAULTS / resolveOptions / isNightSilent / dailyMaxFor | artifactDelivery |
+| `auth.js` | 457 | 账号体系：注册/登录/改密（bcrypt） | AuthModule | authSecurity |
+| `autoToolStore.js` | 364 | 自建工具存储（§8.12 / §8.13）：情感履历判定「该自己造个工具」后，落到这里 | AutoToolStore / FORBIDDEN_STEP_TOOLS / MAX_STEPS | autoToolStore |
+| `backup.js` | 185 | 数据目录打包备份（zip，不加密） | BackupManager | — |
+| `biliLiveBridge.js` | 391 | B 站直播桥：弹幕 → 判定 → 限流 → 编排 → TTS → 皮套 | BiliLiveBridge / SESSION_PREFIX / BRIDGE_VOICE / trimReply | — |
+| `biliLiveConfig.js` | 241 | B 站直播配置（房间号 / 身份 / 开关） | getConfig / getMasked / update / reset | — |
+| `camera.js` | 512 | 摄像头 / 看图（视觉记忆），仅 AI 态可用 | CameraModule | — |
+| `checkpointLog.js` | 179 | 检查点日志（append-only JSONL） | CHECKPOINT_FILE / MAX_LINE_BYTES / normalizeEntry / serializeEntry | checkpointLog / codingPlan / codingResume |
+| `cide.js` | 1216 | CIDE 引擎：全局工作区 / 元认知 / 主动驱动 / 证据层 | CIDEEngine / GlobalWorkspace / MetaCognition / ProactiveDrive | cide |
+| `codeIndex.js` | 1172 | 按需符号索引：tree-sitter(WASM) 抽定义与引用 | CodeIndex / EXT_TO_LANG / DEFAULT_MAX_FILES | — |
+| `coding.js` | 1014 | 编程沙箱：任务板 / 工作台 / 运行日志 / 讨论记录 | CodingCenter | codingDiscussUI / codingGit / codingIdeation / codingP1 / codingProgress / codingProjectMemory / codingReviewUI |
+| `codingCompetition.js` | 695 | 编程竞赛：同初始工作区多候选 + 硬指标排名 | CodingCompetition / buildCompetitionGoal / normalizeCandidates / topicScore | codingCompetition |
+| `codingLoop.js` | 2576 | 编码闭环：目标 → 改代码 → 判据 → 检查点 / 自愈 | CodingLoop / normalizeStages / evaluateStage | codingAutonomy / codingE2E / codingIdeation / codingLoop / codingP1 / codingPlan / codingPolicy / codingProjectMemory / codingResume / codingStage / historyBudget / webCheck |
+| `codingPhilosophy.js` | 91 | 编程哲学协议：开关归一 / 标注 prompt / 指纹抽取 | LIFECYCLE_DEFAULT / STANCES / FINGERPRINT_CAP / normalizeCodingPhilosophyLifecycle | codingPhilosophy |
+| `codingPhilosophyShadow.js` | 43 | 编程哲学 L0 观测落盘（只观测不注入） | appendPhilosophySample / stampFor / DEFAULT_DIR | codingPhilosophy |
+| `codingTeam.js` | 1119 | 编程团队：多人格方案讨论 + 抓点监控 | CodingTeam / PERSONAS / IDEATION_PERSONAS / applyVerdictTransition | codingDiscussUI / codingIdeation / codingProgress / codingReviewUI / personaEvolution |
+| `codingWorkers.js` | 305 | 工人池：任务板待办自动领单并派给编码闭环 | WorkerPool | codingWorkers |
+| `config.js` | 9 | 统一 .env 加载入口（全项目只读仓库根一份 .env） | — | — |
+| `deploy.js` | 280 | 部署执行：runner 声明命令，模型只能执行不能改 | normalizeDeploy / runDeploy / redactSecrets | codingE2E / deploy |
+| `deviation.js` | 200 | 稳定偏移判据（纯逻辑） | DEVIATION_DEFAULTS / DEVIATION_VERDICTS / axisKey / normalizeSample | deviation |
+| `deviationShadow.js` | 85 | 稳定偏移观测落盘 | appendDeviationShadow / readDeviationSamples / stampFor / DEFAULT_DIR | deviation |
+| `deviceLinkClient.js` | 295 | 设备联动子进程客户端（serialport 不进主进程） | DeviceLinkClient / DAEMON_PATH | — |
+| `dispatchDesk.js` | 179 | 接线员：派发前唯一闸门（校验/冲突/租约） | DispatchDesk / manifestConflicts | agentFleet / codingFleetManifest |
+| `emotion.js` | 393 | 情绪状态层：心情跨轮、跨重启延续 | EmotionModule | emotionInternalSignal |
+| `emotionLedger.js` | 926 | 情感履历：记录「什么情绪下缺什么能力」 | EmotionLedger | autoToolStore / emotionLedgerTrim |
+| `evolutionGate.js` | 442 | 沙箱进化闸：白名单 + 基线不劣化才放行 | EvolutionGate / MODULES / extractMetrics | evolutionGate |
+| `evolutionParams.js` | 162 | 可进化参数的规格与落盘（PARAM_SPECS） | EvolutionParams / PARAM_SPECS / instance | evolutionGate / evolutionParams |
+| `expressionProjection.js` | 188 | 表情投影：情绪快照 → 表达方式 | EMOTIONS / VAD_WEIGHTS / PRESETS / project | expressionProjection |
+| `fleetMonitor.js` | 104 | 集群监控：心跳 / TTL 回收 / 越界对账 | LOOP_ARTIFACTS / normalizeChangedPath / parseChangedPaths / findUndeclaredChanges | agentFleet |
+| `fleetScout.js` | 138 | 只读侦察员：12 个不落盘槽位，工具白名单只留读工具 | FleetScout / READ_TOOLS / usageTotal | — |
+| `galgame.js` | 621 | 好感度（galgame）计分与修复阻尼 | GalgameModule / applyRecoveryDamping / DEFAULT_RECOVERY_DAMPING / DELAYED_REPAIR_WINDOW_MS | galgameRecoveryDamping |
+| `gameTable.js` | 211 | 陪她玩：骰子 / 猜拳 / 猜数字的确定性判定 | GameTable / GAMES / GUESS_LIMIT / GAME_LABELS | — |
+| `globalConfig.js` | 239 | 全局服务配置（默认 API / Embedding / Qdrant / TTS），落 data/globalConfig.json | getDefaultApi / getEmbedding / getQdrant / getTTS | — |
+| `healthCheck.js` | 278 | 健康检查：服务与依赖体检（code_health_check 的执行体） | normalizeHealthCheck / runHealthCheck | healthCheck |
+| `historyBudget.js` | 247 | 对话历史有界化与摘要压缩 | DEFAULT_MAX_BYTES / DEFAULT_KEEP_ROUNDS / MAX_DIGEST_BYTES / SAFETY_LIMITS | historyBudget |
+| `input.js` | 199 | 用户输入语义分析与训练 | InputModule | — |
+| `learningStore.js` | 285 | 学习产物留存层（只认带 manifest 的目录） | LearningStore / newId / safeFileName / sha256 | learningStore / learningTask |
+| `learningTask.js` | 446 | 学习任务：取数 → 分析/训练 → 沉淀（受管） | LearningTaskCenter / validateSource / validateRequest / resolvePython | learningTask |
+| `memory.js` | 2406 | 记忆主模块：持久化 + 检索 + 注入（生命周期逻辑在 memoryLifecycle） | MemoryModule | deviation / memoryDedup / memoryDedupWiring / memoryFlushDirty / memoryMoodRecall / memoryRecall / memoryRem / memoryScopeKey / pinMemory / storeGuard / storeSchema / timelineWiring |
+| `memoryConsolidation.js` | 542 | 记忆巩固：情景 → 语义（纯逻辑） | DEFAULTS / MAX_SEMANTIC_LEN / effectiveLen / isConsolidationCandidate | memoryConsolidation / memoryDedup |
+| `memoryLifecycle.js` | 359 | 记忆生命周期纯逻辑：衰减 / 强化 / 归档 / 淘汰 | DEFAULTS / isProtected / isPinned / isDurable | memoryDedup / memoryLifecycle |
+| `mortality.js` | 61 | 死亡恐惧恒定底盘（纯计算） | DEFAULTS / BAND_BASE / BAND_URGENT / computeMortalityPressure | mortality / mortalityPrompt |
+| `mortalityShadow.js` | 43 | 死亡恐惧 shadow 观测落盘 | appendMortalityShadow / stampFor / DEFAULT_DIR | mortalityPrompt |
+| `narrator.js` | 1550 | 旁白与内心独白：按场景生成她的叙述与转场 | SystemNarrator | appointmentBook / dialogueInternalBlocks / emotionInternalSignal |
+| `oneBotClient.js` | 263 | OneBot v11 客户端（动作白名单） | OneBotClient / READ_ACTIONS / SEND_ACTIONS / MANAGE_ACTIONS | — |
+| `oneBotConfig.js` | 132 | OneBot 连接配置（NapCat 地址 / token） | getConfig / getMasked / update / reset | — |
+| `output.js` | 2811 | 主对话链：组装提示词、调模型、解析情绪/好感、剥离内部块 | OutputModule / buildStylePromptText / buildRecentSelfPrompt / formatMemoryLine | delayedRepairPrompt / deviation / dialogueInternalBlocks / memoryDedupWiring / memoryRecall / memoryRem / mortalityPrompt / selfModelLifecycle |
+| `personaDistill.js` | 469 | 大神蒸馏：联网语料 → 人格 → 二次筛查 | PersonaDistiller / ExpertLibrary / EXPERTS_DIR / ROUNDTABLE_DIR | personaDistill |
+| `personaEvolution.js` | 741 | 角色自写新版人设与信号提炼 | PersonaEvolution / PERSONA_IDS / MIN_FOCUS_SCORE / normalizeLesson | personaEvolution |
+| `personaEvolutionStore.js` | 592 | 人格进化落盘层（只碰 fs） | PersonaEvolutionStore / DEFAULT_DIR | personaEvolution |
+| `plan.js` | 178 | 计划 DAG：里程碑 / 子任务 / 下一节点选择 | MAX_NODES / NODE_ID_RE / normalizePlan / orderPlanNodes | codingPlan |
+| `plazaImpression.js` | 139 | 群聊印象影子层：A 眼里的 B 是什么样 | ImpressionStore / STORAGE_DIR / MAX_NOTES_PER_SUBJECT / PROMPT_NOTES_PER_SUBJECT | plazaImpression |
+| `privateLife.js` | 413 | 私生活档案：不依赖用户也在走的时间线 | PrivateLife | — |
+| `proactiveScheduler.js` | 65 | 事件驱动调度影子模式（只记录不投递） | RELEVANT_TYPES / isRelevant / shadowCandidate / attachShadowScheduler | artifactDelivery |
+| `progressTracker.js` | 56 | 长任务进度跟踪（有界 Map） | createProgressTracker / DEFAULT_TTL_MS / DEFAULT_MAX_ENTRIES | progressTracker |
+| `qqChatRules.js` | 114 | QQ 群白名单与发言模式（落 data/qq_chat_rules.json） | MODES / listGroupRules / getGroupRule / upsertGroupRule | — |
+| `qqMessage.js` | 272 | QQ 消息解析与构造（@、回复、纯文本、管理命令） | idText / readMention / readReplyId / messagePlainText | qqMessage |
+| `readTools.js` | 178 | 讨论期只读工具（路径钉在 root 内） | createReadTools | readTools |
+| `relayHub.js` | 736 | 中转站：多模型通道收成 OpenAI 兼容端点 | RelayHub / normalizeEndpoint / endpointToBase | relayAuthToken |
+| `research.js` | 312 | 研究平台：任务板 / 笔记 / 检索 / 脚本工作台 | ResearchCenter / keywordScore | research |
+| `researchAgent.js` | 307 | 研究平台里的她：复用工具循环，research_* 免授权 | ResearchAgent | — |
+| `resourceGuard.js` | 279 | 资源闸：磁盘配额账本 + CPU 采样分级 | ResourceGuard / DEFAULT_BUCKETS / LIMITS / dirSize | learningTask / resourceGuard |
+| `roundtable.js` | 232 | 大神圆桌：2~5 份人格轮流发言 + 主持归纳 | Roundtable / buildExpertPrompt | personaDistill |
+| `sandboxAgents.js` | 538 | 沙箱内 Claude Code 执行器 | SandboxAgents | sandboxAgents |
+| `sandboxExec.js` | 766 | 沙箱执行：危险命令拦截 + 输出批处理 | SandboxExec / DANGEROUS_PATTERNS / dangerousReason / redirectionFailure | sandboxAgents / sandboxExec |
+| `schedule.js` | 143 | 角色时间表：到点由她自己开口，落 data/schedule.json | ScheduleStore | — |
+| `screen.js` | 470 | 屏幕 / 看屏幕（屏幕记忆），仅 AI 态可用 | ScreenModule | — |
+| `security.js` | 254 | 登录失败锁定与限流 | SecurityModule | authSecurity |
+| `selfModel.js` | 487 | 自我模型：反思落地的纯逻辑 | DEFAULTS / clamp01 / effectiveLen / bigrams | selfModel |
+| `skills.js` | 145 | 可插拔技能库（三级渐进披露） | SkillLibrary | codingIdeation |
+| `socialPlaza.js` | 339 | 社交平台（群聊大厅），仅网页端存在 | SocialPlaza / ROOM_ID / cleanSpeech | — |
+| `taskManifest.js` | 306 | 任务头文件校验（读写集合 / 独占 / 命令） | ROLES / DEFAULT_WRITER_BUDGET / DEFAULT_SCOUT_BUDGET / DEFAULT_WRITER_TTL_SEC | codingFleetManifest |
+| `textGuard.js` | 125 | 隐形字符防护（Tag 字符 / 零宽字符） | stripInvisibleChars / findInvisibleChars / scanInvisibleChars / scrubUserText | textGuard |
+| `thinkingLog.js` | 49 | 思考原文按天落盘（仅分析用） | appendThinking / LOG_DIR | — |
+| `thinkingMap.js` | 27 | 不同后端的「思考模式」字段映射 | buildThinkingPayload | — |
+| `timeline.js` | 189 | 时间线事件总线（append-only，按天读回） | TimelineStore / getTimeline / dayKey / DEFAULT_DIR | timeline / timelineWiring |
+| `timelineView.js` | 115 | 「她的一天」读模型（纯函数投影） | buildDayView / SECTIONS / sectionOf / timeLabel | timelineView |
+| `toolRegistry.js` | 2700 | 工具中枢：审批/信任档/60+ 工具分发与执行 | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | codingE2E / codingLoop / pinMemory / textGuard / toolRegistry |
+| `trajectory.js` | 78 | 自主能力轨迹：把一轮 run 拍平成可回归比对的序列 | ROUND_TOLERANCE / buildTrajectory / compareTrajectories | codingE2E / trajectory |
+| `tts.js` | 498 | GLM-TTS 语音合成（音色 / 语速 / 克隆） | TTSModule | — |
+| `usageStats.js` | 105 | 上下文缓存命中与 token 统计口径 | summarizeUsage / summarizeUsageList / summarizeTokens / sumTokens | usageStats |
+| `userApi.js` | 384 | 用户自带自定义 API 的校验与调用 | UserApiClient | — |
+| `webCheck.js` | 1422 | 页面级验收：本机 Chrome/Edge + CDP 驱动 | normalizeWebCheck / runWebCheck / findBrowserExecutable / launchBrowser | webCheck |
+| `workspaceCopy.js` | 34 | 工作区复制（竞技场与 Agent 集群共用跳过表） | COPY_SKIP / copyTaskWorkspace | — |
+
+## 约定
+
+- 改 `api.js` / `output.js` 前先看 `.trae/documents/` 里的提示词与记忆方案；这两处一动，缓存命中率会整体变化。
+- 纯逻辑与落盘必须分离（`mortality.js` ↔ `mortalityShadow.js`、`codingPhilosophy.js` ↔ `codingPhilosophyShadow.js`），不要把 fs 塞进纯逻辑模块。
+- 新增持久化文件：走 `storage/atomicWrite`，并在 `storage/storeSchema.js` 登记版本号。
+- 工具相关改动要同时改三处：`tools/definitions.js`（schema）、`core/toolRegistry.js`（execute 分发）、本索引。
