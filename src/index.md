@@ -43,9 +43,12 @@ src/server  ──→  src/core  ──→  src/tools
 
 ## 架构检查
 
-- `npm run lint` = ESLint + 循环依赖检查（[check-circular.js](../scripts/check-circular.js)，零依赖，扫 `src/`）。
-- 单独跑：`npm run check:circular`；有环时退出码 1 并打印整条环路径。
-- CI 在 [ci.yml](../.github/workflows/ci.yml) 里先跑 `npm run lint` 再跑 `npm test`，依赖方向被硬性拦住。
+`npm run lint` = ESLint + 循环依赖 + 分层方向，三道闸串行，CI 直接复用这条命令。
+
+- **循环依赖**：[check-circular.js](../scripts/check-circular.js)，扫 `src/` 的 require 图，有环退出码 1 并打印整条环路径。单独跑 `npm run check:circular`。
+- **分层方向**：[check-layering.js](../scripts/check-layering.js)，只允许高层引用低层：`storage(0) < core(1) < tools / learning / session / intake(2) < server(3)`。新增倒挂直接失败；历史倒挂登记在脚本的 `EXCEPTIONS` 里并每次打印。单独跑 `npm run check:layering`。
+
+当前已登记的 5 处倒挂（技术债）：`toolRegistry` → `tools/{processManager,codeIntegrity,webText,definitions}`、`memory` → `learning/memoryVectorStore`。要清债就把纯函数/纯数据下沉到 core。
 
 ## 文档
 
