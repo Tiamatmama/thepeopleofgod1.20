@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const MemoryModule = require('../src/core/memory');
 
@@ -219,4 +222,63 @@ test('B5：无脏键时自我模型落盘返回 0，不触碰 saveSelfModel', ()
   mem.saveSelfModel = () => { throw new Error('不该被调用'); };
 
   assert.equal(mem.flushSelfModelDirty(), 0);
+});
+
+// ---- 自我认知变更历史：append-only、可追溯 ----
+
+// 最小实例：只提供 loadSelfModel/saveSelfModel 桩与临时目录，不碰真实 data/
+function makeHistoryMemory() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'self-history-'));
+  const mem = Object.create(MemoryModule.prototype);
+  mem.selfModelDir = dir;
+  mem.selfModelHistoryDir = path.join(dir, 'history');
+  mem.selfModels = {};
+  mem.loadSelfModel = () => ({ version: 1, updatedAt: 0, traits: [] });
+  mem.saveSelfModel = () => true;
+  return { mem, dir };
+}
+
+test('自我认知历史：新增落一条 add 记录，带来源记忆 id', () => {
+  const { mem, dir } = makeHistoryMemory();
+  const res = mem.upsertSelfTrait('u1__role', {
+    text: '我开始相信不解释也没关系', source: 'reflect', sourceIds: ['m1', 'm2']
+  });
+  assert.equal(res.saved, true);
+
+  const history = mem.getSelfModelHistory('u1', 10);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].action, 'add');
+  assert.equal(history[0].text, '我开始相信不解释也没关系');
+  assert.deepEqual(history[0].sourceIds, ['m1', 'm2']);
+  assert.ok(history[0].at > 0);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('自我认知历史：同一条再次提炼记为 merge，读取新的在前', () => {
+  const { mem, dir } = makeHistoryMemory();
+  const model = { version: 1, updatedAt: 0, traits: [] };
+  mem.loadSelfModel = () => model;
+
+  mem.upsertSelfTrait('u1', { text: '我最近很在意他有没有回消息', source: 'reflect' });
+  const second = mem.upsertSelfTrait('u1', { text: '我最近很在意他有没有回消息', source: 'reflect' });
+  assert.equal(second.merged, true);
+
+  const history = mem.getSelfModelHistory('u1', 10);
+  assert.deepEqual(history.map(item => item.action), ['merge', 'add']);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('自我认知历史：无记录返回空数组，limit 生效', () => {
+  const { mem, dir } = makeHistoryMemory();
+  assert.deepEqual(mem.getSelfModelHistory('nobody'), []);
+
+  for (let i = 0; i < 3; i++) {
+    mem.appendSelfModelHistory('u2', { action: 'add', text: `第 ${i} 条` });
+  }
+  assert.equal(mem.getSelfModelHistory('u2', 2).length, 2);
+  assert.equal(mem.getSelfModelHistory('u2', 2)[0].text, '第 2 条');
+
+  fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -15,7 +15,8 @@ const DEFAULTS = {
   dedupeSimilarity: 0.6,    // bigram Dice ≥ 此值视为同一条，合并取新
   minConfidence: 0.35,      // 低于此置信度不注入（但保留在库里）
   defaultConfidence: 0.6,   // 无置信度时的默认值
-  maxTraitLen: 60,          // 单条正文长度上限（超出截断，防夹带解释膨胀提示词）
+  maxTraitLen: 60,
+  maxSourceIds: 5,          // 单条认知最多记几条来源记忆 id（可追溯用）
   useCap: 20,               // 使用计数上限（maturity 的对数拐点，防单条线性碾压）
   halfLifeDays: 14,         // 成熟度半衰期（天）：闲置多久成熟度衰减到一半
   maturityFloor: 0.5,       // 新条目底子：未分化也留一半成熟度，保证至少被注入一次
@@ -64,6 +65,22 @@ function stripDecoration(text) {
     .trim();
 }
 
+// 来源记忆 id：可追溯「这条自我认知是从哪几条记忆提炼出来的」（哲学 §1.9③）。
+// 去重、限长、最多 5 条；非法输入一律当空
+function normalizeSourceIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const id = String(item == null ? '' : item).trim().slice(0, 64);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= DEFAULTS.maxSourceIds) break;
+  }
+  return out;
+}
+
 // 规范化一条自我认知条目：正文有效、置信度夹到 [0,1]、补齐时间与来源。不合法返回 null
 function normalizeTrait(input) {
   const source = input && typeof input === 'object' ? input : {};
@@ -75,6 +92,7 @@ function normalizeTrait(input) {
     text,
     confidence: clamp01(source.confidence != null ? Number(source.confidence) : DEFAULTS.defaultConfidence),
     source: source.source != null ? String(source.source) : null,
+    sourceIds: normalizeSourceIds(source.sourceIds),
     updatedAt: Number(source.updatedAt) || Date.now(),
     useCount: Math.max(0, Math.floor(Number(source.useCount)) || 0),   // 被注入过多少次
     lastUsedAt: Number(source.lastUsedAt) || 0                        // 最近一次被注入的时间
@@ -93,10 +111,12 @@ function mergeTrait(traits, trait, opts = {}) {
   const index = list.findIndex(item => diceSimilarity(grams, bigrams(item.text)) >= cfg.dedupeSimilarity);
   const merged = index >= 0;
   if (merged) {
-    // 同一条：正文/来源取新，但「使用痕迹」累积——继承较大 useCount、取较新 lastUsedAt
+    // 同一条：正文/来源取新，但「使用痕迹」累积——继承较大 useCount、取较新 lastUsedAt；
+    // 来源记忆取并集，保证合并后仍能追到最早那条的依据
     const prev = list[index] || {};
     list[index] = {
       ...trait,
+      sourceIds: normalizeSourceIds([...(trait.sourceIds || []), ...(prev.sourceIds || [])]),
       useCount: Math.max(Number(trait.useCount) || 0, Number(prev.useCount) || 0),
       lastUsedAt: Math.max(Number(trait.lastUsedAt) || 0, Number(prev.lastUsedAt) || 0)
     };

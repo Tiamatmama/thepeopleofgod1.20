@@ -61,7 +61,7 @@
 | `input.js` | 199 | 用户输入语义分析与训练 | InputModule | — |
 | `learningStore.js` | 285 | 学习产物留存层（只认带 manifest 的目录） | LearningStore / newId / safeFileName / sha256 | learningStore / learningTask |
 | `learningTask.js` | 446 | 学习任务：取数 → 分析/训练 → 沉淀（受管） | LearningTaskCenter / validateSource / validateRequest / resolvePython | learningTask |
-| `memory.js` | 2406 | 记忆主模块：持久化 + 检索 + 注入（生命周期逻辑在 memoryLifecycle） | MemoryModule | deviation / memoryDedup / memoryDedupWiring / memoryFlushDirty / memoryMoodRecall / memoryRecall / memoryRem / memoryScopeKey / pinMemory / storeGuard / storeSchema / timelineWiring |
+| `memory.js` | 2441 | 记忆主模块：持久化 + 检索 + 注入（生命周期逻辑在 memoryLifecycle）；自我认知变更写 `data/self_model/history/<user>.jsonl` | MemoryModule | deviation / memoryDedup / memoryDedupWiring / memoryFlushDirty / memoryMoodRecall / memoryRecall / memoryRem / memoryScopeKey / pinMemory / storeGuard / storeSchema / timelineWiring |
 | `memoryConsolidation.js` | 542 | 记忆巩固：情景 → 语义（纯逻辑） | DEFAULTS / MAX_SEMANTIC_LEN / effectiveLen / isConsolidationCandidate | memoryConsolidation / memoryDedup |
 | `memoryLifecycle.js` | 359 | 记忆生命周期纯逻辑：衰减 / 强化 / 归档 / 淘汰 | DEFAULTS / isProtected / isPinned / isDurable | memoryDedup / memoryLifecycle |
 | `mortality.js` | 61 | 死亡恐惧恒定底盘（纯计算） | DEFAULTS / BAND_BASE / BAND_URGENT / computeMortalityPressure | mortality / mortalityPrompt |
@@ -91,7 +91,7 @@
 | `schedule.js` | 143 | 角色时间表：到点由她自己开口，落 data/schedule.json | ScheduleStore | — |
 | `screen.js` | 470 | 屏幕 / 看屏幕（屏幕记忆），仅 AI 态可用 | ScreenModule | — |
 | `security.js` | 254 | 登录失败锁定与限流 | SecurityModule | authSecurity |
-| `selfModel.js` | 487 | 自我模型：反思落地的纯逻辑 | DEFAULTS / clamp01 / effectiveLen / bigrams | selfModel |
+| `selfModel.js` | 505 | 自我模型：反思落地的纯逻辑；trait 带 `sourceIds`（可追溯来源记忆），合并时取并集 | DEFAULTS / normalizeTrait / mergeTrait / selectForInjection / parseSelfTraitOutput | selfModel |
 | `skills.js` | 145 | 可插拔技能库（三级渐进披露） | SkillLibrary | codingIdeation |
 | `socialPlaza.js` | 339 | 社交平台（群聊大厅），仅网页端存在 | SocialPlaza / ROOM_ID / cleanSpeech | — |
 | `taskManifest.js` | 306 | 任务头文件校验（读写集合 / 独占 / 命令） | ROLES / DEFAULT_WRITER_BUDGET / DEFAULT_SCOUT_BUDGET / DEFAULT_WRITER_TTL_SEC | codingFleetManifest |

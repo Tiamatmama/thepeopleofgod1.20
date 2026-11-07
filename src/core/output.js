@@ -2424,8 +2424,10 @@ ${lines.join('\n')}
     if (traits.length === 0 && boundaries.length === 0 && closings.length === 0) return null;
 
     let added = 0;
+    // 可追溯：记下这次反思依据的语义记忆 id，之后能回答「这条认知是怎么来的」
+    const sourceIds = entries.map(entry => entry && entry.id).filter(Boolean).slice(0, 5);
     for (const text of traits) {
-      const saved = this.memoryModule.upsertSelfTrait(memoryUserId, { text, confidence: 0.6, source: 'reflect' });
+      const saved = this.memoryModule.upsertSelfTrait(memoryUserId, { text, confidence: 0.6, source: 'reflect', sourceIds });
       // upsertSelfTrait 返回对象（即便 saved:false 整体也 truthy），必须判 saved.saved，
       // 否则落盘失败仍会数进 added、打出「并入 N 条」的假成功
       if (saved && saved.saved) added++;

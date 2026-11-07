@@ -119,6 +119,8 @@ class MemoryModule {
     // 不分角色态/AI 态——她对「他这个人」的认知是跨分档共享的
     this.selfModels = {};
     this.selfModelDir = path.join(this.storagePath, 'self_model');
+    // 自我认知变更历史：append-only，只增不改，供「我变了」时反查是哪次反思、依据哪几条记忆
+    this.selfModelHistoryDir = path.join(this.selfModelDir, 'history');
 
     // 🫂 跨会话只读通道的本地索引权重：只在 QQ 引用他人消息时用到（见 server/qq/bridge.js）。
     // 记「谁的记忆条目被引用时真的用上过几次」，落 data/peer_index.json；
@@ -1044,8 +1046,59 @@ class MemoryModule {
       return { merged, traits, saved: false };
     }
     const key = this.baseUserKey(userId);
+    this.appendSelfModelHistory(userId, {
+      action: merged ? 'merge' : 'add',
+      text: trait.text,
+      confidence: trait.confidence,
+      source: trait.source,
+      sourceIds: trait.sourceIds
+    });
     console.log(`[Memory] 用户 ${key} 的自我认知${merged ? '已更新' : '已新增'}：${trait.text}`);
     return { merged, traits, saved: true };
+  }
+
+  // 追加一条自我认知变更记录（append-only JSONL）。失败只告警，不影响主流程
+  appendSelfModelHistory(userId = 'default', record = {}) {
+    try {
+      const key = this.baseUserKey(userId);
+      fs.mkdirSync(this.selfModelHistoryDir, { recursive: true });
+      const line = JSON.stringify({
+        at: Date.now(),
+        ...record,
+        sourceIds: Array.isArray(record.sourceIds) ? record.sourceIds : []
+      });
+      fs.appendFileSync(path.join(this.selfModelHistoryDir, `${key}.jsonl`), `${line}\n`, 'utf8');
+      return true;
+    } catch (error) {
+      console.error('[Memory] 写自我认知历史失败:', error.message);
+      return false;
+    }
+  }
+
+  // 读最近的变更记录（新的在前），默认 20 条；用于「我为什么变成这样」的回溯
+  getSelfModelHistory(userId = 'default', limit = 20) {
+    try {
+      const key = this.baseUserKey(userId);
+      const file = path.join(this.selfModelHistoryDir, `${key}.jsonl`);
+      if (!fs.existsSync(file)) return [];
+      const max = Math.max(1, Math.floor(Number(limit)) || 20);
+      return fs.readFileSync(file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .slice(-max)
+        .reverse()
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+    } catch (error) {
+      console.error('[Memory] 读自我认知历史失败:', error.message);
+      return [];
+    }
   }
 
   // 供提示词注入：取前 limit 条高置信自我认知纯文本（§七「严格限条」）。

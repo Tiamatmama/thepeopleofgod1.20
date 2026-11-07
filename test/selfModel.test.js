@@ -281,6 +281,24 @@ test('mergeTrait：同一条合并时累积使用痕迹（较大 useCount、较�
     assert.equal(merged.traits[0].confidence, 0.9);   // 正文/来源取新
 });
 
+// ---- 可追溯：来源记忆 id 与变更历史 ----
+
+test('normalizeTrait：保留来源记忆 id，去重、去空、最多 5 条', () => {
+    const t = normalizeTrait(trait('我开始相信不解释也没关系', {
+        sourceIds: ['m1', 'm1', '', null, 'm2', 'm3', 'm4', 'm5', 'm6']
+    }));
+    assert.deepEqual(t.sourceIds, ['m1', 'm2', 'm3', 'm4', 'm5']);
+    assert.deepEqual(normalizeTrait(trait('我不喜欢被叫全名')).sourceIds, []);
+    assert.deepEqual(normalizeTrait(trait('我不喜欢被叫全名', { sourceIds: 'm1' })).sourceIds, []);
+});
+
+test('mergeTrait：同一条合并时来源记忆 id 取并集，仍限 5 条', () => {
+    const prev = normalizeTrait(trait('我最近很在意他有没有回消息', { sourceIds: ['a', 'b'] }));
+    const incoming = normalizeTrait(trait('我最近很在意他有没有回消息', { sourceIds: ['c', 'a'] }));
+    const { traits } = mergeTrait([prev], incoming);
+    assert.deepEqual(traits[0].sourceIds, ['c', 'a', 'b']);
+});
+
 test('selectForInjection：缺省（lifecycle 非 live）与显式 off 结果一致（回归保护）', () => {
     const now = Date.now();
     const list = [
