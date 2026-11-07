@@ -193,6 +193,14 @@
     </select>
     一轮
   </label>
+  <label class="switch" title="关掉后不再先写推理，省大量输出 token">
+    <input type="checkbox" id="agent-thinking" onchange="saveAgentCfg()">
+    <span class="slider2"></span>
+  </label>
+  <span style="font-size:12px;">深度思考</span>
+  <label title="单次生成上限，脚本正文也算在内">输出上限
+    <input type="number" id="agent-maxtokens" min="512" max="16384" step="256" style="width:80px;" onchange="saveAgentCfg()">
+  </label>
   <button class="fit" style="padding:5px 12px;" onclick="wakeHer()">🔔 立刻叫醒她</button>
   <span class="astate" id="agent-state">状态读取中…</span>
 </div>
@@ -520,6 +528,8 @@
       $('agent-bot').value = st.sessionId || '';
       $('agent-enabled').checked = !!st.enabled;
       $('agent-interval').value = String(st.intervalMin || 30);
+      $('agent-thinking').checked = !!st.thinking;
+      $('agent-maxtokens').value = String(st.maxTokens || 8192);
 
       const dot = $('agent-dot');
       dot.className = 'dot' + (st.running ? ' busy' : (st.enabled ? ' on' : ''));
@@ -548,7 +558,9 @@
         body: JSON.stringify({
           enabled: $('agent-enabled').checked,
           intervalMin: parseInt($('agent-interval').value, 10),
-          sessionId: $('agent-bot').value
+          sessionId: $('agent-bot').value,
+          thinking: $('agent-thinking').checked,
+          maxTokens: parseInt($('agent-maxtokens').value, 10) || 8192
         })
       });
       toast('设置已保存');

@@ -14,6 +14,8 @@ const { summarizeUsage, formatHitRate } = require('./usageStats');
 const cacheCallStats = new Map();   // callSite -> { calls, hit, miss }
 const cacheMissingWarned = new Set();  // 已提示过「通道不返回缓存字段」的 callSite
 const CACHE_SUMMARY_EVERY = 20;
+// 重试间隔：上游 503 时给服务端留恢复时间（固定 6 秒，不再用 1/2/4 秒的指数退避）
+const RETRY_INTERVAL_MS = 6000;
 
 function buildPrefixDigest(model, messages, tools) {
     const systems = (Array.isArray(messages) ? messages : [])
@@ -280,7 +282,7 @@ class UnifiedAPI {
                 // 手动停止不是故障：立刻上抛，别重试、别继续等
                 if (isAborted(signal, error)) throw abortError();
                 if (retry < this.maxRetries) {
-                    const delay = Math.pow(2, retry) * 1000;
+                    const delay = RETRY_INTERVAL_MS;
                     console.log(`[API重试] 等待${delay}ms后重试...`);
                     await new Promise(resolve => setTimeout(resolve, delay));
                 } else {

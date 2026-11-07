@@ -11,6 +11,8 @@ const memoryLifecycle = require('./memoryLifecycle');
 const memoryConsolidation = require('./memoryConsolidation');
 // 🧠 自我模型（反思落地）的规范化/去重/解析纯逻辑，见方案 §4.6
 const selfModelModule = require('./selfModel');
+// 🕰️ 时间线事件总线：只负责「记下这次真的记住了什么」，失败不阻断记忆主流程
+const { getTimeline } = require('./timeline');
 
 // 滚动版归档摘要的固定前缀：只认这个前缀，历史上老格式的【早期对话摘要】不会被改动
 const ARCHIVE_SUMMARY_PREFIX = '【早期对话摘要·滚动】';
@@ -29,6 +31,30 @@ const RECALL_MAX_PER_TOPIC = 2;             // 同一话题最多进几条，避
 // 🔁 召回不应期：刚被注入过的条目在随后的轮次里不再重复注入（本轮查询字面直中时豁免）
 const RECALL_REFRACTORY_ROUNDS = 3;         // 抑制窗口：最近几轮注入过的 id 不再上场
 const RECALL_REFRACTORY_MAX_KEYS = 500;     // 内存上限：最多跟多少个会话键，超了丢最早的一个
+
+// 💾 合并落盘的分片预算：单次回调最多重写几个用户档，以及还有剩余时的续排间隔。
+// 一个千条档的整档写约 16ms，8 档 ≈ 130ms；不分片时几十个脏键会让事件循环一次停摆半秒
+const FLUSH_BATCH_KEYS = 8;
+const FLUSH_CONTINUE_DELAY_MS = 200;
+
+// 🫀 自发回忆（心情勾出来的旧事）：与「按查询召回」并行的另一条通道，参数各自独立
+const MOOD_RECALL_MIN_AGE_MS = 6 * 60 * 60 * 1000;  // 至少过去 6 小时才算「往事」，刚聊过的不叫想起
+const MOOD_RECALL_MIN_INTENSITY = 0.55;             // 快层情绪到这个强度才触发
+const MOOD_RECALL_SLOW_INTENSITY = 0.5;             // 快层没劲时，慢层底色到这个强度也能触发
+const MOOD_RECALL_COOLDOWN_MS = 15 * 60 * 1000;     // 同一会话同一情绪 15 分钟内最多浮出一次
+// 情绪族：当前心情能勾出哪些情绪下发生的事。首项是同类，其余是相近的负面/正面情绪。
+// calm 留空数组 = 不触发：平静是背景，不是「忽然想起」的引子；否则 calm 记忆占比高，
+// 一平静就翻旧账，反而不像人。
+const MOOD_MATCH = {
+  happy: ['happy', 'shy'],
+  sad: ['sad', 'anxious', 'angry'],
+  shy: ['shy', 'happy'],
+  anxious: ['anxious', 'sad', 'angry', 'jealous'],
+  jealous: ['jealous', 'anxious'],
+  dependent: ['dependent', 'happy'],
+  calm: [],
+  angry: ['angry', 'sad', 'anxious']
+};
 
 // 关键词兜底用：这些是虚词/泛指时间词，单独出现不足以定义「同一件事」，
 // 避免「都提到明天/下周」这类泛用片段把两件不相干的事强行并成一个话题
@@ -70,8 +96,10 @@ function safeScopeBase(userId) {
 }
 
 class MemoryModule {
-  constructor() {
+  constructor({ timeline = null } = {}) {
     this.userMemories = {};
+    // 时间线可注入（测试可传独立实例）；缺省走进程内单例，与其它模块写进同一份日志
+    this.timeline = timeline || getTimeline();
     
     this.SUMMARY_EVENT_THRESHOLD = 20;
     this.SUMMARY_TIME_THRESHOLD = 3600000;
@@ -296,6 +324,13 @@ class MemoryModule {
 
     if (report.length > 0) {
       console.log(`[Memory] 角色改名归并完成：${report.map(r => `${maskKey(r.from)}→${maskKey(r.to)}(${r.mode})`).join('，')}`);
+      // 归并只搬本地档案：云端向量点的 payload.userId 仍是旧键，按新键检索一条也搜不到。
+      // 归并后补一次索引（异步，不阻塞改名流程）
+      report.forEach((item) => {
+        this.reconcileVectorIndex(item.to).catch((error) => {
+          console.warn(`[Memory] 改名归并后补索引失败（${maskKey(item.to)}）:`, error.message);
+        });
+      });
     }
     return report;
   }
@@ -406,9 +441,11 @@ class MemoryModule {
       // 整档写加文件锁（方向二·持久化并发）：与其它进程的写尽力串行化；
       // 抢不到锁时 fail-open 照常写（可用性优先），故只降低、不能根除交错写坏的可能
       withFileLock(filePath, () => {
-        writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.userMemory));
+        // 记忆档只给机器读，不要缩进：千条档实测体积 -28.6%（625KB→446KB），
+        // 序列化耗时 -35%（16ms→10.3ms）；省下的是每次落盘的真实 CPU 与 I/O
+        writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.userMemory), 0);
       });
-      console.log(`[Memory] 用户 ${key} 的记忆已保存`);
+      // 不再逐档打成功日志：合并落盘一次刷多个键，这行会把日志刷成噪声，写失败仍会打
       return true;
     } catch (error) {
       // 写失败必须让调用方知道（方向二）：返回值 = 是否真的落盘成功，调用方据此决定是否报成功。
@@ -478,8 +515,9 @@ class MemoryModule {
 
   // 写入一条长期记忆：data 存用户的原话（缺失时退回语义场景摘要），供后续召回注入提示词
   // userId 可带分区后缀（xxx__ai）；不带的按角色态处理——落库、向量、好感度、摘要都跟同一个键走
-  // 返回 { stored, persisted, memory }：stored=是否记住一条内容（false=内容被过滤）；
-  // persisted=是否落盘成功（false=重启即丢）；memory=构造出的记忆条目
+  // 返回 { stored, queued, memory }：stored=是否记住一条内容（false=内容被过滤）；
+  // queued=已进待落盘队列（真正写盘失败只会累计在 saveFailures，调用方不再逐条感知）；
+  // memory=构造出的记忆条目
   storeMemory(processedInput, userId = 'default', rawText = '') {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
@@ -537,10 +575,23 @@ class MemoryModule {
       }
     }
 
-    const persisted = this.saveUserMemories(key);
-    
-    // 三类结果分开交给调用方（而不是塌进同一个 else）：内容被过滤 / 落盘失败 / 成功
-    return { stored: text.length > 0, persisted, memory };
+    // 写盘移出请求链路：只标脏，由 30s 合并落盘统一处理。
+    // 以前每条记忆都在这里整档序列化 + 同步写（千条档约 16ms），整个进程停摆。
+    // 代价：进程崩溃会丢掉最多一个落盘周期内的新记忆（本地 JSON 之外的向量索引仍会保留）
+    this.markDirty(key);
+
+    // 🕰️ 时间线：记忆真的入库后才记一笔（内容被过滤时不记，宁可漏记也不虚构）。
+    // 只追加一行、不 fsync，微秒级；失败只告警计数，绝不影响回复
+    if (this.timeline && memory.data && text.length > 0) {
+      this.timeline.append(key, 'memory.created', {
+        mid: String(memory.id),
+        text: text.slice(0, 500),
+        scene: typeof processedInput?.scene === 'string' ? processedInput.scene.slice(0, 200) : ''
+      });
+    }
+
+    // 三类结果分开交给调用方（而不是塌进同一个 else）：内容被过滤 / 已排队落盘
+    return { stored: text.length > 0, queued: true, memory };
   }
 
   // 🧠 阶段 4｜多模态汇入：把视觉/屏幕记忆（camera/screen 的文字总结）写进主记忆生命周期。
@@ -579,7 +630,8 @@ class MemoryModule {
     userStore.memories.push(memory);
     this.maintainStore(key);
     this.queueVectorUpsert(key, memory);
-    this.saveUserMemories(key);
+    // 与文本记忆同一条写盘策略：标脏后由合并落盘处理，不在采集热路径上整档重写
+    this.markDirty(key);
     console.log(`[Memory] 已汇入${mode === 'screen' ? '屏幕' : '视觉'}记忆（${maskKey(key)}）：${text.slice(0, 40)}`);
     return memory;
   }
@@ -931,7 +983,7 @@ class MemoryModule {
       try {
         const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         // 前向兼容守卫（方向二）：版本判定必须作用在 raw 上——normalizeModel 是白名单重建，
-        // 只回 version/updatedAt/traits，会把 schemaVersion 抹掉，对归一化后的对象判版本永远为 v1
+        // 只回 version/updatedAt/traits/boundaries，会把 schemaVersion 抹掉，对归一化后的对象判版本永远为 v1
         futureVersion = storeSchema.isFutureVersion(raw, storeSchema.CURRENT_VERSIONS.selfModel);
         if (futureVersion) {
           console.warn(`[Memory] 用户 ${maskKey(key)} 的自我模型档版本 ${storeSchema.readVersion(raw)} 高于当前 ${storeSchema.CURRENT_VERSIONS.selfModel}，可能由更新版本写入`);
@@ -962,12 +1014,13 @@ class MemoryModule {
     const data = {
       version: model.version || 1,
       updatedAt: model.updatedAt,
-      traits: model.traits || []
+      traits: model.traits || [],
+      boundaries: model.boundaries || []
     };
     try {
       // 落盘前盖上结构版本号（方向二）：兑现 storeSchema 里 selfModel 的版本登记
       writeJsonAtomicSync(filePath, storeSchema.stampVersion(data, storeSchema.CURRENT_VERSIONS.selfModel));
-      console.log(`[Memory] 用户 ${key} 的自我模型已保存（${data.traits.length} 条）`);
+      console.log(`[Memory] 用户 ${key} 的自我模型已保存（${data.traits.length} 条，界线 ${data.boundaries.length} 条）`);
       return true;
     } catch (error) {
       model.updatedAt = previousUpdatedAt; // 回滚：内存不能假装这次更新落盘了
@@ -1022,6 +1075,95 @@ class MemoryModule {
     });
     if (touched > 0) this._markSelfModelDirty(key);
     return touched;
+  }
+
+  // 🚧 界线（事前自限）：并入一条，规范化/去重/限条后落盘。
+  // 返回 { merged, boundaries, saved } 或 null（不可核对的不算界线）
+  upsertBoundary(userId = 'default', input = {}) {
+    const boundary = selfModelModule.normalizeBoundary(input);
+    if (!boundary) return null;
+    const model = this.loadSelfModel(userId);
+    const { boundaries, merged } = selfModelModule.mergeBoundary(model.boundaries, boundary);
+    const previous = model.boundaries;
+    model.boundaries = boundaries;
+    const saved = this.saveSelfModel(userId);
+    if (!saved) {
+      model.boundaries = previous;
+      return { merged, boundaries, saved: false };
+    }
+    const key = this.baseUserKey(userId);
+    console.log(`[Memory] 用户 ${key} 的界线${merged ? '已更新' : '已新增'}：${boundary.text}`);
+    return { merged, boundaries, saved: true };
+  }
+
+  // 供提示词注入：先判「观察期 → 结账期 → 仍未结账才退场」（有状态变化才标脏），
+  // 再按「待结账最优先、触发词命中本轮输入其次」挑最多 limit 条。
+  // 返回完整条目，正文与禁止片段都要给 output 核对
+  getBoundariesForInjection(userId = 'default', opts = {}) {
+    const key = this.baseUserKey(userId);
+    const model = this.loadSelfModel(key);
+    const { boundaries, closing, retired } = selfModelModule.retireBoundaries(model.boundaries, opts.now || Date.now());
+    if (closing > 0 || retired > 0) {
+      model.boundaries = boundaries;
+      this._markSelfModelDirty(key);
+      if (closing > 0) {
+        console.log(`[Memory] 用户 ${key} 有 ${closing} 条界线零兑现到点，进入结账期（先结旧账，不静默退场）`);
+      }
+      if (retired > 0) {
+        console.log(`[Memory] 用户 ${key} 有 ${retired} 条界线结账期到点仍未结账，按未结账留痕退场`);
+      }
+    }
+    return selfModelModule.selectBoundariesForInjection(model.boundaries, opts);
+  }
+
+  // 🧭 盲区核对用：取该用户所有「仍在守」的界线（不按触发词筛选、不含已退场与待结账）。
+  // 与注入清单分开取：盲区核对只观测、不记兑现/违背，所以不能被 select 的限条与触发词过滤带偏
+  getActiveBoundaries(userId = 'default', opts = {}) {
+    const key = this.baseUserKey(userId);
+    const model = this.loadSelfModel(key);
+    const { boundaries, closing, retired } = selfModelModule.retireBoundaries(model.boundaries, opts.now || Date.now());
+    if (closing > 0 || retired > 0) {
+      model.boundaries = boundaries;
+      this._markSelfModelDirty(key);
+    }
+    return boundaries.filter(item => !item.droppedAt && !(item.closingAt && !item.resolution));
+  }
+
+  // 结账：她点名一条界线并给出结论（保留/收紧/撤销），旧账与结论一起落盘。
+  // 只有结过账的界线才允许被撤销——撤之前必须说清哪次没做到、怎么补救
+  closeBoundary(userId = 'default', text = '', opts = {}) {
+    const key = this.baseUserKey(userId);
+    const model = this.loadSelfModel(key);
+    const { boundaries, closed } = selfModelModule.closeBoundary(model.boundaries, text, opts);
+    if (!closed) return null;
+    model.boundaries = boundaries;
+    this._markSelfModelDirty(key);
+    console.log(`[Memory] 用户 ${key} 的界线已结账（${closed.resolution}）：${closed.text}`);
+    return closed;
+  }
+
+  // 发言后核对：honored=true 兑现+1，false 违背+1。只对「本轮真的注入过」的条目调用，
+  // 否则不在场的界线会被凭空记账
+  markBoundaryOutcome(userId = 'default', text = '', honored = true) {
+    const wanted = String(text == null ? '' : text).trim();
+    if (!wanted) return false;
+    const key = this.baseUserKey(userId);
+    const model = this.loadSelfModel(key);
+    if (!Array.isArray(model.boundaries)) return false;
+    let hit = false;
+    const now = Date.now();
+    model.boundaries = model.boundaries.map(item => {
+      if (!item || String(item.text || '').trim() !== wanted) return item;
+      hit = true;
+      return {
+        ...item,
+        honoredCount: (Number(item.honoredCount) || 0) + (honored ? 1 : 0),
+        violatedCount: (Number(item.violatedCount) || 0) + (honored ? 0 : 1),
+        lastCheckedAt: now
+      };
+    });
+    if (hit) this._markSelfModelDirty(key);
+    return hit;
   }
 
   // 标记自我模型脏键并安排一次节流落盘（与 markDirty 同思路，定时器 unref 不阻塞进程退出）
@@ -1361,6 +1503,9 @@ class MemoryModule {
     const stateWords = Array.isArray(opts && opts.stateWords)
       ? opts.stateWords.map(word => String(word || '').trim()).filter(Boolean).slice(0, 3)
       : [];
+    // 不应期账本可以按调用方分开：自主发言的召回不该与正式回复互相压制，否则两条链
+    // 会「轮流把对方刚注入的记忆藏起来」，表现就是自主发言和主链路对不上
+    const ledgerKey = (opts && opts.refractoryTag) ? `${userId}|${opts.refractoryTag}` : userId;
     const cue = keyword || stateWords.join(' ');
     const scores = new Map();
     let picked;
@@ -1398,14 +1543,106 @@ class MemoryModule {
 
     // 🔁 去重前先过不应期：腾出来的位置让没上过场的候选补上（字面直中的条目豁免）
     const literalIds = new Set(lexical.map(item => String((item.memory && item.memory.id) || '')));
-    const fresh = this.filterRecentlyRecalled(userId, expanded, literalIds);
+    const fresh = this.filterRecentlyRecalled(ledgerKey, expanded, literalIds);
     const merged = this.dedupeAndQuota(fresh, limit);
     const finalList = merged.map(entry => entry.memory);
     // 记账只记真正注入的几条（含被合并掉的兄弟 id）
-    this.markRecalled(userId, merged);
+    this.markRecalled(ledgerKey, merged, { snapshotKey: userId });
     // 🧠 提取即强化：被召回的记忆权重上升（内存改 + 节流落盘，不阻塞）
     this.reinforceRecalled(userId, finalList);
     return merged.map(entry => this.toRecallRecord(entry.memory, scores.get(String(entry.memory.id)), entry.mergedIds));
+  }
+
+  // 🫀 自发回忆：不是用户问出来的，是她此刻的心情自己勾出来的。
+  // 与「按查询召回」是两条独立通道：
+  //   1. 线索不是用户这句话，而是当前主导情绪（快层；快层没劲时看慢层底色）；
+  //   2. 只挑同一类情绪下发生、且已有一段时间的旧事——刚聊过的、刚注入过的都不算「忽然想起」；
+  //   3. 越久没被提取过、当初越戳人的，越容易先浮上来（提取强化本来就会抬高 recallCount，
+  //      所以这里对 recallCount 反向加权，避免总是同一条反复「想起」）；
+  //   4. 有节流：同一会话一段时间内最多浮出一次，浮完进不应期账本，与查询召回共用同一本账。
+  // 返回值与 retrieveMemoryRecords 同形（带 id/时间），调用方直接复用注入格式。
+  recallByMood(userId = 'default', opts = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const now = Number(opts.now) || Date.now();
+    const cutoverAt = Number(opts.cutoverAt) || 0;
+    const limit = Math.max(0, Math.min(2, Number(opts.limit) || 1));
+    if (limit === 0) return [];
+
+    // 当前情绪：先看快层，强度不够再看慢层底色（周级心情也能把旧事勾上来）
+    const current = this.pickMoodCue(opts);
+    if (!current) return [];
+
+    // 节流：同一会话短时间内不重复「忽然想起」，否则每轮都来一次就不像人了
+    const throttleKey = `${opts.sessionKey || key}|${current.type}`;
+    const cooldownMs = Number.isFinite(Number(opts.cooldownMs))
+      ? Math.max(0, Number(opts.cooldownMs))
+      : MOOD_RECALL_COOLDOWN_MS;
+    if (!this._moodRecallAt) this._moodRecallAt = new Map();
+    const lastAt = Number(this._moodRecallAt.get(throttleKey)) || 0;
+    if (now - lastAt < cooldownMs) return [];
+
+    // 空数组 = 这个情绪不出引子（如 calm）；未登记的情绪也不猜，直接不触发
+    const moodTargets = MOOD_MATCH[current.type] || [];
+    if (moodTargets.length === 0) return [];
+    const effectiveLen = (s) => String(s || '').replace(/[\s\p{P}，。！？、~…“”‘’（）()【】《》,.!?;:'"…·-]/gu, '').length;
+
+    const items = this.getUserMemoryStore(key).memories.filter((memory) => {
+      if (!memory || typeof memory.data !== 'string') return false;
+      const text = memory.data.trim();
+      if (!text || text.startsWith('【')) return false;
+      if ((memory.tier || 'episodic') !== 'episodic') return false;
+      if (effectiveLen(text) < 4) return false;
+      const type = String((memory.emotion && memory.emotion.type) || '');
+      if (!moodTargets.includes(type)) return false;
+      // 「往事」得真的过去了一段时间：几分钟前刚发生的不叫想起
+      return (now - (Number(memory.timestamp) || 0)) >= MOOD_RECALL_MIN_AGE_MS;
+    });
+    if (items.length === 0) return [];
+
+    const scored = items
+      .map((memory) => {
+        const ageDays = Math.max(0, (now - (Number(memory.timestamp) || 0)) / 86400000);
+        // 偏向「两三周前到一两个月前」的事：太近没有回忆感，太久已经模糊
+        const ageFit = 1 / (1 + Math.abs(ageDays - 21) / 30);
+        const salience = Number.isFinite(Number(memory.salience)) ? Number(memory.salience) : 0.5;
+        const recallCount = Number(memory.recallCount) || 0;
+        const matchWeight = moodTargets[0] === String((memory.emotion && memory.emotion.type) || '') ? 1 : 0.7;
+        const score = matchWeight * (0.35 + 0.65 * salience) * ageFit
+          / (1 + recallCount * 0.6)
+          * this.personaWeight(memory, cutoverAt, now)
+          * current.intensity;
+        return { memory, score };
+      })
+      .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
+
+    // 与查询召回共用不应期账本：刚被注入过的那条不再浮上来；全被挡住就这轮不想起
+    const fresh = this.filterRecentlyRecalled(key, scored.map(item => item.memory), [], { keepBlockedFallback: false });
+    if (fresh.length === 0) return [];
+    const chosen = scored.find(item => fresh.includes(item.memory));
+    if (!chosen) return [];
+
+    const entries = [{ memory: chosen.memory, mergedIds: [] }];
+    this.markRecalled(key, entries);
+    this.reinforceRecalled(key, [chosen.memory]);
+    this._moodRecallAt.set(throttleKey, now);
+    return [this.toRecallRecord(chosen.memory, chosen.score)];
+  }
+
+  // 自发回忆的情绪线索：快层强度够就用快层，不够再看慢层底色；都没有就不触发。
+  // 返回 { type, intensity } 或 null。
+  pickMoodCue(opts = {}) {
+    const fastType = typeof opts.emotion === 'string' ? opts.emotion.trim() : '';
+    const fastIntensity = Number(opts.intensity) || 0;
+    if (fastType && fastIntensity >= MOOD_RECALL_MIN_INTENSITY) {
+      return { type: fastType, intensity: fastIntensity };
+    }
+    const slow = opts.slowMood && typeof opts.slowMood === 'object' ? opts.slowMood : null;
+    const slowType = slow && typeof slow.type === 'string' ? slow.type.trim() : '';
+    const slowIntensity = slow ? (Number(slow.intensity) || 0) : 0;
+    if (slowType && slowIntensity >= MOOD_RECALL_SLOW_INTENSITY) {
+      return { type: slowType, intensity: slowIntensity };
+    }
+    return null;
   }
 
   // 召回记录的唯一形状：id 与时间在这里定下来，注入层只做格式化，不再反查记忆对象
@@ -1467,8 +1704,9 @@ class MemoryModule {
   // 除非本轮查询「字面直中」它（literalIds 里带着它的 id），那说明这条确实和眼下这句话有关。
   // 只在去重之前过滤，让腾出来的位置由后面没上过场的候选补上。
   // 纯内存态：不改记忆对象、不落盘、不当任何真相源；进程重启后账本清空，最坏只是少一层重复抑制。
-  // 抑制不是拒答：若一轮全被挡住，退回原列表，宁可重复一条也不让她忽然失忆。
-  filterRecentlyRecalled(key, memories, literalIds = []) {
+  // 抑制不是拒答：查询召回若一轮全被挡住，退回原列表，宁可重复一条也不让她忽然失忆。
+  // 自发回忆走另一套兜底（keepBlockedFallback=false）：宁可这轮什么都没想起，也不要反复想起同一件。
+  filterRecentlyRecalled(key, memories, literalIds = [], { keepBlockedFallback = true } = {}) {
     const list = Array.isArray(memories) ? memories : [];
     if (list.length === 0) return list;
     if (!this._recallInjections) this._recallInjections = new Map();
@@ -1491,11 +1729,11 @@ class MemoryModule {
       if (!text) return true;
       return !blockedTexts.some(prev => this.nearDuplicateRatio(prev, text) > RECALL_NEAR_DUP_RATIO);
     });
-    return kept.length > 0 ? kept : list;
+    return kept.length > 0 ? kept : (keepBlockedFallback ? list : []);
   }
 
   // 🔁 召回不应期（记账）：把本轮真正注入的 id 记进账本（含被去重合并掉的兄弟 id）
-  markRecalled(key, entries) {
+  markRecalled(key, entries, { snapshotKey = null } = {}) {
     const list = Array.isArray(entries) ? entries : [];
     if (list.length === 0) return;
     if (!this._recallInjections) this._recallInjections = new Map();
@@ -1519,12 +1757,12 @@ class MemoryModule {
 
     // 🎞️ 快照：只记最后一次真正注入的 id（键统一规范成 <用户>__<分档>，读的时候才对得上）
     if (!this._recallSnapshots) this._recallSnapshots = new Map();
-    const snapshotKey = this.normalizeScopeKey(storeKey);
-    if (!this._recallSnapshots.has(snapshotKey) && this._recallSnapshots.size >= RECALL_REFRACTORY_MAX_KEYS) {
+    const snapshotKeyResolved = this.normalizeScopeKey(snapshotKey || storeKey);
+    if (!this._recallSnapshots.has(snapshotKeyResolved) && this._recallSnapshots.size >= RECALL_REFRACTORY_MAX_KEYS) {
       const oldest = this._recallSnapshots.keys().next();
       if (!oldest.done) this._recallSnapshots.delete(oldest.value);
     }
-    this._recallSnapshots.set(snapshotKey, { at: Date.now(), ids: Array.from(injected) });
+    this._recallSnapshots.set(snapshotKeyResolved, { at: Date.now(), ids: Array.from(injected) });
     while (history.length > RECALL_REFRACTORY_ROUNDS) history.shift();
 
     // 容量兜底：只丢最早插入的那个键，不按时间排序（这里不需要精确 LRU）
@@ -1692,6 +1930,44 @@ class MemoryModule {
     return records.map(record => record.text);
   }
 
+  // 🩹 索引自愈：本地 JSON 是真相源，云端向量只是索引。双写是 best-effort（网络抖动/断电
+  // 只告警不重试），缺口会静默累积——本地有、云端没点的条目就永远召回不到。
+  // 这里只「补缺」不「删多」：多出来的点会被召回时的本地 mid 校验自然挡掉，删了也没坏处但没必要。
+  // 短语气词由 vectorStore.upsert 自己按规则跳过，不用在这里另判。
+  async reconcileVectorIndex(userId = 'default', { onProgress = null } = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const store = this.vectorStore;
+    if (!store || !store.isEnabled()) {
+      return { key, skipped: 'vector-disabled', local: 0, indexed: 0, missing: 0, upserted: 0, failed: 0 };
+    }
+    const userStore = this.getUserMemoryStore(key);
+    const local = userStore.memories.filter((m) => m && typeof m.data === 'string' && m.data.trim());
+    const indexed = await store.scrollUserMids(key);
+    if (indexed === null) {
+      return { key, skipped: 'cloud-unavailable', local: local.length, indexed: 0, missing: 0, upserted: 0, failed: 0 };
+    }
+
+    const missing = local.filter((m) => !indexed.has(String(m.id)));
+    let upserted = 0;
+    let failed = 0;
+    for (const memory of missing) {
+      try {
+        if (await store.upsert(key, memory)) upserted++;
+      } catch (error) {
+        failed++;
+        console.warn(`[Memory] 索引自愈写入失败（${maskKey(key)}，mid=${memory.id}）:`, error.message);
+      }
+      if (typeof onProgress === 'function') onProgress({ done: upserted + failed, total: missing.length });
+    }
+
+    if (missing.length > 0) {
+      console.log(
+        `[Memory] 索引自愈完成（${maskKey(key)}）：本地 ${local.length} / 云端 ${indexed.size} / 缺失 ${missing.length} → 补写 ${upserted}，失败 ${failed}`
+      );
+    }
+    return { key, local: local.length, indexed: indexed.size, missing: missing.length, upserted, failed };
+  }
+
   // 🧠 向量 + 字面混合召回（结构化记录），供正式回复链路使用
   //  - query 为空：语义检索没有由头，直接退回「最近 N 条」（与老逻辑一致）
   //  - 云端不可用 / 检索异常：静默退回纯字面 bigram 召回，功能不中断
@@ -1705,7 +1981,14 @@ class MemoryModule {
     const cutoverAt = Number(opts && opts.cutoverAt) || 0;
     const now = Number(opts && opts.now) || Date.now();
     // stateWords：无查询召回的状态线索（自主开口时用），同步路径要用，这里必须透传
-    const recallOpts = { cutoverAt, now, stateWords: opts && opts.stateWords };
+    // refractoryTag：把不应期账本按调用方分账（自主发言与正式回复互不压制），需透传到字面回退路径
+    const recallOpts = {
+      cutoverAt,
+      now,
+      stateWords: opts && opts.stateWords,
+      refractoryTag: opts && opts.refractoryTag
+    };
+    const ledgerKey = recallOpts.refractoryTag ? `${key}|${recallOpts.refractoryTag}` : key;
     if (!keyword || !this.vectorStore || !this.vectorStore.isEnabled()) {
       return this.getRelevantMemoryRecords(key, keyword, limit, recallOpts);
     }
@@ -1801,11 +2084,11 @@ class MemoryModule {
 
       // 🔁 去重前先过不应期：腾出来的位置让没上过场的候选补上（字面直中的条目豁免）
       const literalIds = new Set(lexical.map((item) => String((item.memory && item.memory.id) || '')));
-      const fresh = this.filterRecentlyRecalled(key, expanded, literalIds);
+      const fresh = this.filterRecentlyRecalled(ledgerKey, expanded, literalIds);
       const merged = this.dedupeAndQuota(fresh, limit);
       const finalList = merged.map((entry) => entry.memory);
       // 记账只记真正注入的几条（含被合并掉的兄弟 id）
-      this.markRecalled(key, merged);
+      this.markRecalled(ledgerKey, merged, { snapshotKey: key });
       // 🧠 提取即强化：召回命中的记忆权重上升，并把归档条目唤醒（内存改 + 节流落盘）
       this.reinforceRecalled(key, finalList);
       return merged.map((entry) => this.toRecallRecord(entry.memory, scores.get(String(entry.memory.id)), entry.mergedIds));
@@ -1991,24 +2274,43 @@ class MemoryModule {
     return changed;
   }
 
-  // 标记脏键并安排一次节流落盘（默认 30s 合并写；定时器 unref 不阻塞进程退出）
-  markDirty(userId) {
-    const key = this.normalizeScopeKey(userId);
-    this._dirtyKeys.add(key);
+  // 安排一次合并落盘（默认 30s；定时器 unref 不阻塞进程退出）
+  scheduleFlush(delayMs = this._flushDelayMs) {
     if (this._flushTimer) return;
+    const delay = Number.isFinite(delayMs) ? delayMs : 30 * 1000;
     this._flushTimer = setTimeout(() => {
       this._flushTimer = null;
-      this.flushDirty();
-    }, this._flushDelayMs);
+      this.flushDirtyChunk();
+    }, delay);
     if (this._flushTimer && typeof this._flushTimer.unref === 'function') this._flushTimer.unref();
   }
 
-  // 把当前所有脏键批量落盘（顺带做一次维护），返回真正落盘成功的用户数。
+  // 标记脏键并安排一次节流落盘
+  markDirty(userId) {
+    const key = this.normalizeScopeKey(userId);
+    this._dirtyKeys.add(key);
+    this.scheduleFlush();
+  }
+
+  // 定时器回调：只刷一批，剩下的尽快续排。
+  // 以前一次回调把全部脏键串行重写完，几十个千条档会让事件循环停摆几百毫秒——
+  // 等于把「每请求阻塞」换成了「每 30 秒一次长阻塞」，问题只是变稀了、没有消失
+  flushDirtyChunk() {
+    const saved = this.flushDirty({ maxKeys: FLUSH_BATCH_KEYS });
+    if (this._dirtyKeys.size > 0) {
+      // 有进展就尽快续刷；一条都没写成功（磁盘/锁/版本拒绝）就退回常规节流，避免 200ms 空转
+      this.scheduleFlush(saved > 0 ? FLUSH_CONTINUE_DELAY_MS : this._flushDelayMs);
+    }
+    return saved;
+  }
+
+  // 把脏键批量落盘（顺带做一次维护），返回真正落盘成功的用户数。
+  // maxKeys 默认不限（退出收尾要一次刷干净）；定时器路径传批次上限，避免单次回调过久。
   // 契约：自身不抛错、单键失败不中断其余键、失败的键保留脏标记等下一次重试（不静默丢更新）。
   // 只删「本快照内且落盘成功」的键：循环中新 markDirty 的键不在快照里，不会被误删清掉。
-  flushDirty() {
+  flushDirty({ maxKeys = Infinity } = {}) {
     if (!this._dirtyKeys || this._dirtyKeys.size === 0) return 0;
-    const keys = Array.from(this._dirtyKeys);
+    const keys = Array.from(this._dirtyKeys).slice(0, Math.max(1, maxKeys));
     let saved = 0;
     for (const key of keys) {
       try {

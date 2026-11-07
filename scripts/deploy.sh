@@ -3,7 +3,7 @@
 # 切换到项目根目录（脚本位于 scripts/ 下）
 cd "$(dirname "$0")/.." || exit 1
 
-echo "=== 情感中枢系统部署脚本 ==="
+echo "=== thepeopleofgod1.20 部署脚本 ==="
 echo ""
 
 if [ -z "$1" ]; then
@@ -25,8 +25,11 @@ ssh "$USER@$SERVER_IP" << 'EOF'
     echo "更新系统..."
     apt-get update && apt-get upgrade -y
     
-    echo "安装 Node.js..."
-    if ! command -v node &> /dev/null; then
+    echo "检查 Node.js..."
+    if command -v node &> /dev/null; then
+        echo "已检测到 Node.js $(node -v)，跳过安装"
+    else
+        echo "未检测到 Node.js，开始安装 20.x..."
         curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
         apt-get install -y nodejs
     fi

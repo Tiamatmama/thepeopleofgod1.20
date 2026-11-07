@@ -36,9 +36,13 @@ const RESOLVE_MATCH_MAX = 5;            // 一次最多判定 5 条到期事件�
 const RESOLVED_KEEP_DAYS = 14;          // 已了结的结果保留多久仍注入提示词（让她记得住结论）
 
 class AppointmentBook {
-    constructor({ unifiedAPI = null, dataPath = DATA_PATH } = {}) {
+    constructor({ unifiedAPI = null, dataPath = DATA_PATH, timeline = null, timelineScope = null } = {}) {
         // 复用全局 API 配置（DeepSeek），不单独维护密钥
         this.unifiedAPI = unifiedAPI || new UnifiedAPI();
+        // 🕰️ 时间线：约定记进同一条日志；可注入（测试用独立实例），缺省不记。
+        // scope 由上层给的函数规范化（记忆键的分档语义不在本模块里复制一遍）
+        this.timeline = timeline;
+        this.timelineScope = typeof timelineScope === 'function' ? timelineScope : null;
         // 落盘路径可注入：测试必须走临时文件，不能读写真实的 data/appointments.json
         this.dataPath = dataPath;
         this.appointments = [];
@@ -167,6 +171,15 @@ class AppointmentBook {
             resolvedAt: 0           // 回写结果的时间
         });
         this.save();
+        // 🕰️ 时间线：真的记下一条约定后才写（去重返回 false 时不写，日志只认实际发生的事）
+        if (this.timeline) {
+            const scope = this.timelineScope ? this.timelineScope(String(userId)) : `${String(userId)}__role`;
+            this.timeline.append(scope, 'appointment.scheduled', {
+                id: this.appointments[this.appointments.length - 1].id,
+                at: dueAt,
+                text: event.slice(0, 200)
+            });
+        }
         console.log(`[事件簿] 记下约定：「${event}」→ ${new Date(dueAt).toLocaleString('zh-CN')}（${userId}）`);
         return true;
     }

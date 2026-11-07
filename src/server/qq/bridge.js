@@ -8,6 +8,10 @@ const fs = require('fs');
 const { describeError: describeOneBotError } = require('../../core/oneBotClient');
 const SystemNarrator = require('../../core/narrator');
 const { UnifiedAPI } = require('../../core/api');
+// 🕰️ 时间线事件总线：QQ 的收发在必经点记，群聊只记管理员与角色自己的发言
+const { getTimeline, dayKey } = require('../../core/timeline');
+// 📮 物件投递：策略是纯函数，这里只负责「读时间线 → 选一件 → 发 → 记 delivery.sent」
+const { resolveOptions, collectArtifacts, selectDeliverable, countUnanswered } = require('../../core/artifactDelivery');
 const qqChatRules = require('../../core/qqChatRules');
 const {
     idText,
@@ -40,6 +44,13 @@ function registerQqBridge(app, ctx) {
         outputModule: qqOutputModule,
         privateLife: qqPrivateLife
     } = qqRuntime;
+
+    // 🕰️ 时间线：全部 QQ 事件写在这个实例上（与网页链路共用同一份日志目录）
+    const timeline = getTimeline();
+    function noteQQMessage(type, qqNumber, payload) {
+        const { userId } = qqSessionIdentity(qqNumber);
+        timeline.append(memoryModule.normalizeScopeKey(userId, 'role'), type, payload);
+    }
 
 // 自主发言的启动状态要在最前面声明：registerQqBridge 初始化时就会走到 applyRoleToQQSessions，
 // 那里要读这个开关，放到文件后半段会踩 TDZ。
@@ -139,6 +150,9 @@ const qqToolFilter = (def) => QQ_ALLOWED_TOOLS.has(String((def && def.function &
 // 不接管群聊回复；tickSchedule 仍不跑——角色时间表只在网页端生效，两边都跑会双发。
 const qqNarrator = new SystemNarrator(memoryModule, {
     sessionManager: qqSessionManager,
+    // 🕰️ 时间线：QQ 的自主开口记 channel='qq'
+    timelineChannel: 'qq',
+    timeline: getTimeline(),
     // 网页端用 hasClients 挡「没人看就别开口」；QQ 是私聊，没有页面在不在的概念
     hasClients: () => true,
     onSpeech: handleQQProactiveSpeech,
@@ -1205,6 +1219,14 @@ async function replyToGroupMention(event) {
         proactive = true;
     }
 
+    // 🕰️ 时间线：群聊只记管理员说的话（普通成员闲聊不入库，控制量与隐私）
+    if (isAdmin && saidText) {
+        noteQQMessage('message.in', senderId, {
+            channel: 'qq', scene: 'group', groupId, userId: qqSessionIdentity(senderId).userId,
+            text: saidText.slice(0, 500)
+        });
+    }
+
     // 场景识别：带上这个群的群名/人数，让她分得清现在在哪个群、当众说话该收着
     const groupInfo = await getGroupInfo(groupId);
     const speakerName = sender.nickname || sender.card || senderId;
@@ -1226,6 +1248,11 @@ async function replyToGroupMention(event) {
     }
 
     await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${reply}`, { atQQ: senderId }));
+    // 🕰️ 时间线：角色在群里真的发出去了才记
+    noteQQMessage('message.out', senderId, {
+        channel: 'qq', scene: 'group', groupId, userId: qqSessionIdentity(senderId).userId,
+        text: reply.slice(0, 500)
+    });
     // 自己的话也进群语境：避免同一件事在群里被重复追问第二遍
     noteGroupLine(groupId, bridgeCharacterConfig().name || qqBridgeState.roleName, reply, { self: true });
     console.log(`[QQ桥接] 已在群 ${groupId} ${proactive ? '主动' : ''}回复 ${senderId}（收到：${inputText.slice(0, 30).replace(/\n/g, ' ')}）：${reply.slice(0, 60)}`);
@@ -1305,6 +1332,8 @@ async function replyToPrivateMessage(event) {
 
     // 不是指令 → 正常聊天
     const { sessionId, userId } = ensureQQSession(senderId);
+    // 🕰️ 时间线：私聊收到一条真人消息（管理指令已在上方返回，不算对话）
+    noteQQMessage('message.in', senderId, { channel: 'qq', scene: 'private', userId, text: inputText.slice(0, 500) });
     // 登记到自主发言调度：用户刚说话，narrator 知道这会儿不该插嘴
     qqNarrator.noteUserMessage(sessionId, userId);
     const history = qqSessionManager.getConversationHistory(sessionId, userId, 5);
@@ -1358,6 +1387,8 @@ async function replyToPrivateMessage(event) {
     }
 
     await oneBotClient.sendPrivateMsg(senderId, buildReplySegments(reply));
+    // 🕰️ 时间线：私聊真正发出后才记（发送失败不记，日志只认「真的发出去了」）
+    noteQQMessage('message.out', senderId, { channel: 'qq', scene: 'private', userId, text: reply.slice(0, 500) });
     console.log(`[QQ桥接] 已私聊回复 ${senderId}：${reply.slice(0, 60)}`);
     return { replied: true, reply };
 }
@@ -1368,6 +1399,66 @@ async function replyToPrivateMessage(event) {
 // 20~30 分钟的随机间隔只作为判定节拍，同时保留原来「保持 OneBot 链路有流量」的作用。
 const QQ_PROACTIVE_MIN_MS = 20 * 60 * 1000;
 const QQ_PROACTIVE_MAX_MS = 30 * 60 * 1000;
+// 每日上限可用 QQ_ARTIFACT_DAILY_MAX 覆盖（默认 4），其余策略参数固定在 artifactDelivery
+const QQ_ARTIFACT_OPTIONS = resolveOptions();
+const QQ_ARTIFACT_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+// 读某个 scope 近 24 小时的事件（跨天时两天都读，不重复）
+function readArtifactWindow(scopeKey, now) {
+    const days = new Set([dayKey(new Date(now)), dayKey(new Date(now - QQ_ARTIFACT_LOOKBACK_MS))]);
+    const events = [];
+    for (const day of days) events.push(...timeline.readDay(scopeKey, day));
+    return events;
+}
+
+// 📮 投递一件攒着的物件：只发管理员私聊，成功才记 delivery.sent（幂等靠这条记录）
+async function deliverPendingArtifacts() {
+    if (!qqBridgeState.enabled || QQ_ADMIN_IDS.size === 0) return;
+    const now = Date.now();
+    if (isNightSilentByOptions(now)) return;
+
+    for (const adminId of QQ_ADMIN_IDS) {
+        const { userId } = qqSessionIdentity(adminId);
+        const scope = memoryModule.normalizeScopeKey(userId, 'role');
+        try {
+            const events = readArtifactWindow(scope, now);
+            const sent = events
+                .filter((e) => e.type === 'delivery.sent')
+                .map((e) => ({
+                    artifactId: String((e.payload || {}).artifactId || ''),
+                    kind: (e.payload || {}).kind || '',
+                    at: e.at
+                }));
+            const artifacts = collectArtifacts(events, { now });
+            const unansweredStreak = countUnanswered({ sent, events });
+            const pick = selectDeliverable({
+                artifacts,
+                sent,
+                now,
+                opts: QQ_ARTIFACT_OPTIONS,
+                unansweredStreak
+            });
+            if (!pick) continue;
+
+            await oneBotClient.sendPrivateMsg(adminId, buildReplySegments(pick.text));
+            timeline.append(scope, 'delivery.sent', {
+                artifactId: pick.artifactId,
+                channel: 'qq',
+                kind: pick.kind,
+                at: now
+            });
+            console.log(`[QQ投递] 已私聊 ${maskQQ(adminId)}（${pick.kind}）：${pick.text.slice(0, 60)}`);
+        } catch (error) {
+            // 不重试超过 1 次：物件留在时间线里，不为送达突破频次约束
+            console.warn(`[QQ投递] 私聊 ${maskQQ(adminId)} 失败：${describeOneBotError(error)}`);
+        }
+    }
+}
+
+function isNightSilentByOptions(now) {
+    const hour = new Date(now).getHours();
+    return hour >= QQ_ARTIFACT_OPTIONS.nightStartHour || hour < QQ_ARTIFACT_OPTIONS.nightEndHour;
+}
 
 // 自主发言只服务管理员：把这几个 QQ 的会话登记进 narrator，它才会为这些会话判定。
 // 空闲时间取真实最后一条消息的时间，重启后不会把「刚聊完」误当成「很久没聊」。
@@ -1422,6 +1513,8 @@ async function runQQProactiveTick() {
         // 事件簿先跑：约定到点/过点是「必须说」的事，别被后面主动发言的判定顺序挤掉
         await qqNarrator.tickAppointments();
         await qqNarrator.tickProactive();
+        // 📮 最后投递一件攒着的物件（夜间静默/限额/冷却不满足时自己憋着）
+        await deliverPendingArtifacts();
     } catch (error) {
         console.warn('[QQ自主发言] 本轮判定失败:', error.message);
     }
@@ -1506,7 +1599,10 @@ app.post('/api/onebot/event', (req, res) => {
 
     // 私聊：只服务 QQ_ADMIN_IDS 里的号
     if (event.message_type === 'private') {
-        replyToPrivateMessage(event)
+        // 同一个人连发多条：也按 QQ 号排队，后一条等前一条回完再处理，
+        // 否则两条并发读同一份历史，既会各回一句，落库时还会互相覆盖
+        const queueKey = `private|${idText(event.user_id)}`;
+        enqueueQQReply(queueKey, () => replyToPrivateMessage(event))
             .then((result) => {
                 if (result && result.skipped) {
                     console.log(`[QQ桥接] 跳过私聊 ${idText(event.user_id)}：${result.skipped}`);

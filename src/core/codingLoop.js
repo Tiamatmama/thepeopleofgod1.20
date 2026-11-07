@@ -532,6 +532,11 @@ class CodingLoop {
       historyKeepRounds: Math.max(1, Math.min(parseInt(params.historyKeepRounds, 10) || DEFAULT_KEEP_ROUNDS, 10)),
       // token 预算：0 = 不限（旧行为）。竞赛用它给每个候选注入同等额度，超了就在轮间熔断。
       tokenBudget: Math.max(0, parseInt(params.tokenBudget, 10) || 0),
+      // 工具白名单：集群写手只允许声明过的 code_* 子集（不含 code_run / code_git / code_deploy），
+      // null = 沿用旧的「全部 code_* + 联网只读」过滤，不改变单任务闭环行为。
+      toolAllowlist: Array.isArray(params.toolAllowlist)
+        ? params.toolAllowlist.map(item => String(item || '').trim()).filter(Boolean).slice(0, 24)
+        : null,
       // 闭环自产物开关：竞赛候选关闭，避免 PLAN.md 被算进候选 diff、被评委当成违规新建文件
       writePlan: params.writePlan !== false,
       // 竞赛模式：没有任何实际文件改动不算通过。否则模型看一眼 TASK.md、静态诊断无错就能交卷。
@@ -1152,9 +1157,15 @@ ${block}
             // 只放行 code_* 专属工具 + 联网只读工具：避免模型误用 write_file/run_command 等通用工具，
             // 那些工具在审批里是无条件弹窗的，会让「放手」档也弹请求；
             // web_search / fetch_url 只读外部信息，审批侧本来就一律放行，放开不会破坏信任档语义。
+            // 集群写手再叠加一层 toolAllowlist：只允许声明过的写/读/测试工具，不含任意 code_run。
             toolFilter: (def) => {
               const name = String((def && def.function && def.function.name) || '');
-              return name.startsWith('code_') || name === 'web_search' || name === 'fetch_url';
+              const baseAllowed = name.startsWith('code_') || name === 'web_search' || name === 'fetch_url';
+              if (!baseAllowed) return false;
+              if (Array.isArray(ctx.toolAllowlist) && ctx.toolAllowlist.length) {
+                return ctx.toolAllowlist.includes(name);
+              }
+              return true;
             },
             includeAffectionTool: false, // 编码闭环不计好感度，摘掉旁路工具
             userApiConfig: ctx.userApiConfig || null, // custom 通道：整条循环走用户自定义API（非空时优先于 apiChannel）

@@ -20,6 +20,7 @@ function registerCodingRoutes(app, ctx) {
         codingWorkers,
         codingCompetition,
         sandboxAgents,
+        agentFleet,
         authModule,
         createReadTools,
         serverError
@@ -911,6 +912,95 @@ app.post('/api/coding/approvals/:id', requireCodingUser, (req, res) => {
         const body = req.body || {};
         const matched = toolRegistry.resolveApproval(req.params.id, body.approved === true, body.reason);
         res.json({ success: matched });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// ===== Agent 集群（16 槽：4 写手 + 12 侦察）=====
+// 集群子任务不写任务板；owner 一律服务端派生。plan 只生成 manifest，dispatch 才真正占用工作区。
+// 与工人池/Claude Code 的互斥在 AgentFleet.sourceBusy 里做，这里只负责转发错误。
+
+app.get('/api/coding/fleet/list', requireCodingUser, (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        res.json({ success: true, ...agentFleet.list(codingOwner(req)) });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 规划：{ goal, writers?, scouts?, sourceTaskId?, tokenBudget? }
+app.post('/api/coding/fleet/plan', requireCodingUser, async (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        const body = req.body || {};
+        res.json(await agentFleet.plan({
+            userId: codingOwner(req),
+            goal: body.goal,
+            writers: body.writers,
+            scouts: body.scouts,
+            sourceTaskId: body.sourceTaskId,
+            tokenBudget: body.tokenBudget
+        }));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 派发：{ fleetId, manifests? } —— manifests 允许用户在派发前手改写集/读集
+app.post('/api/coding/fleet/dispatch', requireCodingUser, async (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        const body = req.body || {};
+        res.json(await agentFleet.dispatch({
+            userId: codingOwner(req),
+            fleetId: body.fleetId,
+            manifests: body.manifests
+        }));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 状态：?fleetId= 指定一场（兼容 spec 的 ?id=）；不传则返回当前用户最近 20 场
+app.get('/api/coding/fleet/status', requireCodingUser, (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        const fleetId = String(req.query.fleetId || req.query.id || '').trim();
+        if (!fleetId) return res.json({ success: true, ...agentFleet.list(codingOwner(req)) });
+        res.json(agentFleet.status(fleetId, codingOwner(req)));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+app.post('/api/coding/fleet/pause', requireCodingUser, (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        const body = req.body || {};
+        res.json(agentFleet.pause(body.fleetId || body.id, codingOwner(req)));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+app.post('/api/coding/fleet/resume', requireCodingUser, (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        const body = req.body || {};
+        res.json(agentFleet.resume(body.fleetId || body.id, codingOwner(req)));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 停止：断掉所有写手闭环 + 侦察 + 监控，释放全部租约
+app.post('/api/coding/fleet/stop', requireCodingUser, async (req, res) => {
+    try {
+        if (!agentFleet) return res.json({ success: false, error: '集群模块未启用' });
+        const body = req.body || {};
+        res.json(await agentFleet.stop(body.fleetId || body.id, codingOwner(req)));
     } catch (error) {
         serverError(res, error);
     }

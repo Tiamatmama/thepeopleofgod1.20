@@ -25,8 +25,8 @@ const DEFAULT_POLL_MS = 3000;
 const ON_TOPIC_THRESHOLD = 0.2;
 const KEEP_RECORDS = 60;
 
-// 复制工作区时跳过的目录：都是可重建的本地产物，复制进去只会拖慢并放大磁盘占用
-const COPY_SKIP = new Set(['node_modules', 'data', '.trae', '.venv', '__pycache__', '.cache', 'dist', 'build']);
+// 整目录复制逻辑与 16-Agent 集群共用，跳过列表只维护一份
+const { copyTaskWorkspace } = require('./workspaceCopy');
 
 // 终态：这几个状态出现即认为该候选跑完了，可以进评审
 const TERMINAL_STATUS = new Set(['passed', 'stopped', 'timeout', 'paused', 'stalled', 'failed', 'error', 'budget_exhausted']);
@@ -531,25 +531,7 @@ class CodingCompetition {
 
   // 整目录复制：先落到 .tmp 再原子替换，复制失败不留下半份工作区
   copyWorkspace(userId, fromTaskId, toTaskId) {
-    const from = this.coding.taskDir(userId, fromTaskId);
-    const to = this.coding.taskDir(userId, toTaskId);
-    if (!from || !to) return { success: false, error: '工作区路径非法' };
-    if (!fs.existsSync(from)) return { success: false, error: `基座工作区不存在：${fromTaskId}` };
-    const tmp = `${to}.tmp`;
-    try {
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.rmSync(tmp, { recursive: true, force: true });
-      fs.cpSync(from, tmp, {
-        recursive: true,
-        filter: (src) => !COPY_SKIP.has(path.basename(src))
-      });
-      fs.rmSync(to, { recursive: true, force: true });
-      fs.renameSync(tmp, to);
-      return { success: true, dir: to };
-    } catch (error) {
-      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (ignored) { /* 清理失败不影响报错 */ }
-      return { success: false, error: error.message };
-    }
+    return copyTaskWorkspace(this.coding, userId, fromTaskId, toTaskId);
   }
 
   // 相对基线的 diff：git diff <baseSha> 同时覆盖「已提交的检查点」和「还没提交的改动」

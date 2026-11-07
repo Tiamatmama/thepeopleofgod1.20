@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { StringDecoder } = require('string_decoder');
 const { exec, spawn } = require('child_process');
 
 // 会造成不可逆系统损伤的命令：在进沙箱前直接拦下（沙箱账户也挡不住关机/格式化）
@@ -61,6 +62,36 @@ function redirectionFailure(stderr) {
   if (!text) return null;
   const match = text.match(REDIRECT_FAILURE_RE);
   return match ? match[0] : null;
+}
+
+// 长驻进程（Claude Code）只允许带进白名单里的配置：中转站地址与模型名必须有，
+// 宿主其余环境（API Key、代理、覆盖式 PATH）一律不带进去
+const AGENT_ENV_KEY = /^(ANTHROPIC_|CLAUDE_CODE_)/;
+const AGENT_ENV_VALUE_MAX = 500;
+
+function sanitizeAgentEnv(env) {
+  const out = {};
+  if (!env || typeof env !== 'object') return out;
+  for (const [key, value] of Object.entries(env)) {
+    if (!AGENT_ENV_KEY.test(key)) continue;
+    if (value === null || value === undefined) continue;
+    const text = String(value);
+    if (text.length > AGENT_ENV_VALUE_MAX || /[\r\n]/.test(text)) continue;
+    out[key] = text;
+  }
+  return out;
+}
+
+// cmd 参数只做一层引号包裹；进来的参数（开关 / 模型名 / 路径）都不含内层引号
+function quoteBatchArg(value) {
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+// prompt 走 stdin 文件：多行中文塞进命令行会撞上引号与换行转义，走重定向最稳
+function buildStreamBatch(exePath, args, promptPath) {
+  const redirect = promptPath ? ` < ${quoteBatchArg(promptPath)}` : '';
+  const line = `${quoteBatchArg(exePath)} ${args.map(quoteBatchArg).join(' ')}${redirect}`.trim();
+  return ['@echo off', 'chcp 65001 >nul', line, 'exit /b %ERRORLEVEL%'].join('\r\n') + '\r\n';
 }
 
 class SandboxExec {
@@ -226,9 +257,6 @@ class SandboxExec {
 
   // 沙箱不可用且没有显式授权宿主执行：拒绝，并给出可操作的修复命令
   denied(command, workDir, reason, config) {
-    const hint = reason === 'credential_missing'
-      ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sandbox-setup.ps1'
-      : '沙箱不可用（脚本缺失或被关闭）';
     return {
       success: false,
       command,
@@ -236,9 +264,15 @@ class SandboxExec {
       exitCode: null,
       stdout: '',
       stderr: '',
-      error: `已拒绝执行：${hint}。确需在本机直接执行，请显式设置 SANDBOX_ALLOW_HOST=true（默认关闭）`,
+      error: `已拒绝执行：${this.channelHint(reason)}。确需在本机直接执行，请显式设置 SANDBOX_ALLOW_HOST=true（默认关闭）`,
       sandbox: { mode: config.mode, degraded: true, policyBlocked: false, durationMs: 0, reason }
     };
+  }
+
+  channelHint(reason) {
+    return reason === 'credential_missing'
+      ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sandbox-setup.ps1'
+      : '沙箱不可用（脚本缺失或被关闭）';
   }
 
   dangerousReason(command) {
@@ -317,25 +351,7 @@ class SandboxExec {
       return Promise.resolve(this.failure(command, workDir, `无法写入沙箱批处理: ${error.message}`));
     }
 
-    const args = [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', this.scriptPath,
-      '-BatPath', batPath,
-      '-Cwd', workDir,
-      '-OutPath', outPath,
-      '-ErrPath', errPath,
-      '-ResultPath', resultPath,
-      '-WorkBase', this.tmpDir,
-      '-IdleMs', String(config.idleMs),
-      '-MaxRuntimeMs', String(this.effectiveMaxRuntimeMs(config, options.timeoutMs)),
-      '-MaxMemoryMB', String(config.maxMemoryMB),
-      '-MaxProcesses', String(config.maxProcesses),
-      '-CpuLimitMs', String(config.cpuLimitMs),
-      '-ParentPid', String(process.pid)
-    ];
-    if (config.mode === 'account') {
-      args.push('-RunAsUser', config.user, '-CredentialFile', config.credentialFile);
-    }
+    const args = this.supervisorArgs(config, { batPath, workDir, outPath, errPath, resultPath }, options);
 
     const startedAt = Date.now();
     return new Promise((resolve) => {
@@ -402,6 +418,271 @@ class SandboxExec {
         finish(meta);
       });
     });
+  }
+
+  supervisorArgs(config, paths, options = {}, env = null) {
+    const args = [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', this.scriptPath,
+      '-BatPath', paths.batPath,
+      '-Cwd', paths.workDir,
+      '-OutPath', paths.outPath,
+      '-ErrPath', paths.errPath,
+      '-ResultPath', paths.resultPath,
+      '-WorkBase', this.tmpDir,
+      '-IdleMs', String(config.idleMs),
+      '-MaxRuntimeMs', String(this.effectiveMaxRuntimeMs(config, options.timeoutMs)),
+      '-MaxMemoryMB', String(config.maxMemoryMB),
+      '-MaxProcesses', String(config.maxProcesses),
+      '-CpuLimitMs', String(config.cpuLimitMs),
+      '-ParentPid', String(process.pid)
+    ];
+    if (env && Object.keys(env).length) args.push('-EnvJson', JSON.stringify(env));
+    if (config.mode === 'account') args.push('-RunAsUser', config.user, '-CredentialFile', config.credentialFile);
+    return args;
+  }
+
+  /**
+   * 流式执行一个可执行文件（Claude Code 这类需要逐行解析输出的长驻进程）。
+   * 与 run() 的区别：不阻塞到结束，立刻返回 { success, pid, promise, stop }；
+   * onLine 随输出增长被逐行调用，promise 在进程结束时兑现完整元数据。
+   * 通道不可用时默认拒绝，只有 SANDBOX_ALLOW_HOST=true 才退回宿主直跑。
+   */
+  startStreamed(exePath, args, options = {}) {
+    const bin = String(exePath || '');
+    if (!bin) return { success: false, error: '缺少可执行文件路径' };
+    const config = this.getConfig();
+    const workDir = this.resolveCwd(options.cwd, options.allowedRoots);
+    if (!workDir) {
+      return {
+        success: false,
+        error: `工作目录不可用（只允许项目内或已导入的工作区路径）: ${options.cwd || this.projectRoot}`
+      };
+    }
+    const channel = this.resolveChannel(config);
+    if (channel !== 'ok') {
+      if (!config.allowHost) {
+        return {
+          success: false,
+          error: `已拒绝启动：${this.channelHint(channel)}`,
+          sandbox: { mode: config.mode, degraded: true, reason: channel }
+        };
+      }
+      return this.startOnHost(bin, args, { ...options, workDir }, config, channel);
+    }
+    return this.startInSandbox(bin, args, { ...options, workDir }, config);
+  }
+
+  startInSandbox(bin, args, options, config) {
+    const token = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      fs.mkdirSync(this.tmpDir, { recursive: true });
+    } catch (error) {
+      return { success: false, error: `无法创建沙箱临时目录: ${error.message}` };
+    }
+    const batPath = path.join(this.tmpDir, `${token}.cmd`);
+    const outPath = path.join(this.tmpDir, `${token}.out`);
+    const errPath = path.join(this.tmpDir, `${token}.err`);
+    const resultPath = path.join(this.tmpDir, `${token}.json`);
+    const promptPath = options.promptText === undefined ? '' : path.join(this.tmpDir, `${token}.prompt`);
+    const files = [batPath, outPath, errPath, resultPath].concat(promptPath ? [promptPath] : []);
+    try {
+      if (promptPath) fs.writeFileSync(promptPath, String(options.promptText), { encoding: 'utf8' });
+      fs.writeFileSync(batPath, buildStreamBatch(bin, args, promptPath), { encoding: 'utf8' });
+    } catch (error) {
+      this.cleanup(files);
+      return { success: false, error: `无法写入沙箱启动文件: ${error.message}` };
+    }
+
+    const psArgs = this.supervisorArgs(
+      config,
+      { batPath, workDir: options.workDir, outPath, errPath, resultPath },
+      options,
+      sanitizeAgentEnv(options.env)
+    );
+    let child;
+    try {
+      child = spawn('powershell.exe', psArgs, { windowsHide: true, stdio: 'ignore' });
+    } catch (error) {
+      this.cleanup(files);
+      return { success: false, error: `无法启动沙箱监督进程: ${error.message}` };
+    }
+
+    const startedAt = Date.now();
+    const decoder = new StringDecoder('utf8');
+    const handle = { success: true, pid: child.pid || null, promise: null, stop: null };
+    let offset = 0;
+    let pending = '';
+    let stopped = false;
+
+    // 输出由监督脚本写进 .out，这里只增量读新增字节；行内 UTF-8 由 decoder 续接
+    const readNew = () => {
+      try {
+        const stat = fs.statSync(outPath);
+        if (stat.size <= offset) return '';
+        const length = stat.size - offset;
+        const buffer = Buffer.alloc(length);
+        const fd = fs.openSync(outPath, 'r');
+        fs.readSync(fd, buffer, 0, length, offset);
+        fs.closeSync(fd);
+        offset = stat.size;
+        return decoder.write(buffer);
+      } catch (error) {
+        return '';
+      }
+    };
+    const drain = () => {
+      const text = readNew();
+      if (!text) return;
+      pending += text;
+      let index = pending.indexOf('\n');
+      while (index >= 0) {
+        const line = pending.slice(0, index).replace(/\r$/, '');
+        pending = pending.slice(index + 1);
+        if (line.trim()) this.safeLine(options.onLine, line);
+        index = pending.indexOf('\n');
+      }
+    };
+    const timer = setInterval(drain, 300);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    handle.promise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (meta) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        drain();
+        if (pending.trim()) this.safeLine(options.onLine, pending.trim());
+        pending = '';
+        const exitCode = Number.isInteger(meta.exitCode) ? meta.exitCode : null;
+        const stderr = this.readCapped(errPath, config.maxCaptureBytes);
+        let error = meta.error;
+        if (!error && meta.startError) error = `沙箱内进程启动失败: ${meta.startError}`;
+        else if (!error && stopped) error = '已停止';
+        else if (!error && exitCode !== 0) error = meta.reason === 'exited' ? '进程非零退出' : this.reasonText(meta.reason, config);
+        resolve({
+          success: exitCode === 0 && !error,
+          exitCode,
+          stdout: this.readCapped(outPath, config.maxCaptureBytes).slice(0, config.maxOutputChars),
+          stderr: stderr.slice(0, config.maxOutputChars),
+          error,
+          stopped,
+          sandbox: {
+            mode: meta.accountMode || config.mode,
+            degraded: meta.jobReady !== true,
+            durationMs: Date.now() - startedAt,
+            reason: meta.reason || 'unknown'
+          }
+        });
+        this.cleanup(files);
+      };
+
+      child.on('error', (error) => finish({ exitCode: null, error: `沙箱监督进程启动失败: ${error.message}`, reason: 'spawn_failed' }));
+      child.on('close', (code) => {
+        const meta = this.readResult(resultPath);
+        if (!meta) {
+          finish({
+            exitCode: code === 0 ? null : code,
+            error: `沙箱监督进程异常退出（code=${code}），未产生结果文件`,
+            reason: 'supervisor_crashed'
+          });
+          return;
+        }
+        if (meta.startError) {
+          finish({ exitCode: null, startError: meta.startError, reason: 'start_failed', accountMode: meta.accountMode });
+          return;
+        }
+        finish(meta);
+      });
+    });
+
+    // 杀监督进程即可：退出时它会关掉带 KILL_ON_JOB_CLOSE 的 Job，整棵树一起结束
+    handle.stop = () => {
+      stopped = true;
+      try {
+        if (child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      } catch (error) {
+        // 停不下来时仍有 ParentPid 兜底
+      }
+    };
+    return handle;
+  }
+
+  safeLine(onLine, line) {
+    if (typeof onLine !== 'function') return;
+    try {
+      onLine(line);
+    } catch (error) {
+      // 解析回调出错不能打断监督进程
+    }
+  }
+
+  // 显式授权宿主通道时的退化路径：仍然逐行回调，但没有任何账户/Job 约束
+  startOnHost(bin, args, options, config, hostReason) {
+    const env = { ...process.env, ...sanitizeAgentEnv(options.env) };
+    let child;
+    try {
+      child = spawn(bin, args, { cwd: options.workDir, env, windowsHide: true, stdio: 'pipe' });
+    } catch (error) {
+      return { success: false, error: `无法启动进程: ${error.message}` };
+    }
+    const handle = { success: true, pid: child.pid || null, promise: null, stop: null };
+    // prompt 统一走 stdin：与沙箱通道保持同一种传参方式，命令行里只留开关和模型名
+    try {
+      child.stdin.end(options.promptText === undefined ? '' : String(options.promptText));
+    } catch (error) {
+      // stdin 写不进去时由子进程自己报错
+    }
+    let stopped = false;
+    const decoder = new StringDecoder('utf8');
+    let pending = '';
+    const startedAt = Date.now();
+    child.stdout.on('data', (chunk) => {
+      pending += decoder.write(chunk);
+      let index = pending.indexOf('\n');
+      while (index >= 0) {
+        const line = pending.slice(0, index).replace(/\r$/, '');
+        pending = pending.slice(index + 1);
+        if (line.trim()) this.safeLine(options.onLine, line);
+        index = pending.indexOf('\n');
+      }
+    });
+    handle.promise = new Promise((resolve) => {
+      child.on('error', (error) => {
+        resolve({
+          success: false,
+          exitCode: null,
+          error: String(error && error.message || error),
+          stopped,
+          sandbox: { mode: 'host', degraded: true, durationMs: Date.now() - startedAt, reason: hostReason || 'allow_host' }
+        });
+      });
+      child.on('close', (code) => {
+        if (pending.trim()) this.safeLine(options.onLine, pending.trim());
+        const error = stopped ? '已停止' : (code === 0 ? undefined : '进程非零退出');
+        resolve({
+          success: code === 0 && !stopped,
+          exitCode: code,
+          error,
+          stopped,
+          sandbox: { mode: 'host', degraded: true, durationMs: Date.now() - startedAt, reason: hostReason || 'allow_host' }
+        });
+      });
+    });
+    handle.stop = () => {
+      stopped = true;
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch (error) {
+        // 停止失败交给上层的超时兜底
+      }
+    };
+    return handle;
   }
 
   // 结果文件由沙箱侧写入（同账户可写），只接受白名单字段并限制大小，其余一律丢弃
@@ -480,3 +761,5 @@ module.exports = SandboxExec;
 module.exports.DANGEROUS_PATTERNS = DANGEROUS_PATTERNS;
 module.exports.dangerousReason = dangerousReason;
 module.exports.redirectionFailure = redirectionFailure;
+module.exports.sanitizeAgentEnv = sanitizeAgentEnv;
+module.exports.buildStreamBatch = buildStreamBatch;

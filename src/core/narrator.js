@@ -142,6 +142,10 @@ class SystemNarrator {
     this.privateLife = options.privateLife || null;
     // 🫀 情绪模块：供内部信号回流（自主发言被冷落 / 被回应 → 情绪涟漪）。未注入则整条回流静默
     this.emotionModule = options.emotionModule || null;
+    // 🕰️ 时间线：自主开口的通道标签（web / qq），与正式回复各端互不重复记账。
+    // 由装配处注入实例（测试传临时目录的 store，避免往真实 data/ 写）
+    this.timelineChannel = options.timelineChannel === 'qq' ? 'qq' : 'web';
+    this.timeline = options.timeline || null;
 
     this.enabled = process.env.PROACTIVE_SPEECH_ENABLED !== 'false';
     // 角色自己排的时间表（默认关闭），到点由角色主动开口，和上面的频率分档互不影响
@@ -297,6 +301,17 @@ class SystemNarrator {
     if (!owner || !owner.userId) return null;
     if (state) state.userId = owner.userId;
     return owner.userId;
+  }
+
+  // 🕰️ 时间线 scope：与记忆层同一套键（角色态带人设世代后缀），不另造一套
+  timelineScopeFor(sessionId, userId) {
+    if (!userId) return null;
+    const base = (this.sessionManager && typeof this.sessionManager.getScopedUserId === 'function')
+      ? this.sessionManager.getScopedUserId(sessionId, userId)
+      : userId;
+    return (this.memoryModule && typeof this.memoryModule.normalizeScopeKey === 'function')
+      ? this.memoryModule.normalizeScopeKey(base, 'role')
+      : `${base}__role`;
   }
 
   // 把时间戳格式化成「MM-DD HH:mm」，拼在每条历史前让角色看清那句话是什么时候说的
@@ -729,6 +744,16 @@ class SystemNarrator {
     // 宁可冷场也不复读——人类不会因为「没什么可说的」就把同一件事说六遍
     if (this.registerSpeechTheme(sessionId, result.text, now)) {
       state.silenceUntil = now + SPEECH_THEME_COOLDOWN_MS;
+      // 🕰️ 被主题闸门拦下的这句不直接丢弃：以 draft 留在时间线里，之后还能被捞起来
+      const draftScope = this.timelineScopeFor(sessionId, this.resolveUserId(sessionId, state));
+      if (draftScope && this.timeline) {
+        this.timeline.append(draftScope, 'artifact.created', {
+          artifactId: `draft:${sessionId}:${now}`,
+          kind: 'draft',
+          text: result.text.slice(0, 500),
+          trigger: 'theme-blocked'
+        });
+      }
       console.log('[SystemNarrator] 自主发言主题饱和，本轮静默（避免复读）');
       return;
     }
@@ -768,6 +793,16 @@ class SystemNarrator {
         shouldContinue: result.shouldContinue,
         idleMinutes: Math.round((now - state.lastUserMessageAt) / 60000),
         cide: result.cide || null
+      });
+    }
+
+    // 🕰️ 时间线：她的自主开口（决策记录，不是投递回执；渠道失败由各端自己记）
+    const speechScope = this.timelineScopeFor(sessionId, this.resolveUserId(sessionId, state));
+    if (speechScope && this.timeline) {
+      this.timeline.append(speechScope, 'speech.proactive', {
+        text: result.text.slice(0, 500),
+        trigger: options.schedule ? 'schedule' : (options.appointment ? 'appointment' : (options.excited ? 'excited' : 'proactive')),
+        channel: this.timelineChannel
       });
     }
 
@@ -1032,9 +1067,11 @@ class SystemNarrator {
     // CIDE 的内部思考与最终成文都要看得到，否则自主发言会像个不记得事的陌生人。
     const historyUserId = this.resolveUserId(sessionId, state);
     const recentHistory = (this.sessionManager && historyUserId)
-      ? (this.sessionManager.getConversationHistory(sessionId, historyUserId, 4) || [])
+      ? (this.sessionManager.getConversationHistory(sessionId, historyUserId, 12) || [])
       : [];
-    // 召回 query 用最近一条用户消息；还没有用户消息（纯冷启动）就退化为空 query
+    // 召回 query 用最近一条用户消息；还没有用户消息（纯冷启动）就退化为空 query。
+    // 窗口取 12 而不是 4：她连发几句后，4 条里可能全是她自己的话，query 会退化成空、
+    // 召回切到「状态线索」通道，和主链路按用户原话召回的结果就对不上了
     const memoryQuery = (() => {
       for (let i = recentHistory.length - 1; i >= 0; i--) {
         const msg = recentHistory[i];
@@ -1392,7 +1429,16 @@ ${buildTimeLayer()}
     try {
       // 有话说 → 按她这句话召回；没话说（主动开口）→ 按她自己此刻的状态召回
       const stateWords = String(query || '').trim() ? [] : this.buildStateRecallWords(sessionId);
-      preloaded = await this.memoryModule.retrieveMemories(scopedUserId, query, 5, { cutoverAt, stateWords });
+      // 取「记录」而不是纯文本：记录带 id/时间戳，注入层才能写「3 天前」并认出话题兄弟；
+      // 主链路走的就是 retrieveMemoryRecords，这里必须同口径，否则两条链拿到的记忆既不同批也不同格式
+      preloaded = typeof this.memoryModule.retrieveMemoryRecords === 'function'
+        ? await this.memoryModule.retrieveMemoryRecords(scopedUserId, query, 5, {
+            cutoverAt,
+            stateWords,
+            // 自主发言独立记不应期账本：和正式回复共用一本时，两边会轮流把对方刚注入的记忆藏起来
+            refractoryTag: 'proactive'
+          })
+        : await this.memoryModule.retrieveMemories(scopedUserId, query, 5, { cutoverAt, stateWords });
     } catch (error) {
       console.error('[SystemNarrator] 召回长期记忆失败:', error.message);
       preloaded = null;

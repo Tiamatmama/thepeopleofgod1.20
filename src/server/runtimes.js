@@ -15,6 +15,7 @@ const path = require('path');
 const OutputModule = require('../core/output');
 const SessionManager = require('../session/sessionManager');
 const PrivateLife = require('../core/privateLife');
+const { getTimeline } = require('../core/timeline');
 
 // 运行时种类：只用于标识与日志，不参与权限判定
 const RUNTIME_KIND = Object.freeze({
@@ -41,6 +42,15 @@ function createRuntime({
   scope = 'role',
   ownsSession = false
 }) {
+  // 🧭 稳定偏移观测的「场景」标签：每个运行时一套输出实例，实例上打上自己这条通道的名字。
+  // 只有拿到这个标签，判据才分得清「同一处偏移是不是换了个地方也照旧」——这不是新能力，
+  // 只是把已经存在的「在哪说话」补给它（观测层，默认不改提示词）
+  // 🕰️ 时间线通道标签 + 实例：网页对话记 message.in/out，QQ/B站/沙箱由各自必经点决定记不记
+  if (outputModule) {
+    outputModule.timeline = getTimeline();
+    if (kind) outputModule.timelineChannel = kind;
+    if (kind) outputModule.deviationChannel = kind;
+  }
   return {
     kind,
     sessionManager,
@@ -124,7 +134,10 @@ function createQQRuntime(deps) {
     // 同一个角色名对应多个 QQ，按名字去重会删掉别人的存档
     dedupeByName: false
   });
-  const privateLife = new PrivateLife();
+  const privateLife = new PrivateLife({
+    timeline: getTimeline(),
+    timelineScope: (userId) => deps.memoryModule.normalizeScopeKey(userId, 'role')
+  });
   const outputModule = buildOutputModule(deps, sessionManager, privateLife);
   wireArchivePipeline(sessionManager, outputModule);
   return createRuntime({

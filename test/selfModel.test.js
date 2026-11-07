@@ -16,7 +16,16 @@ const {
     touchTrait,
     selectForInjection,
     parseSelfTraitOutput,
-    normalizeModel
+    normalizeModel,
+    BOUNDARY_DEFAULTS,
+    BOUNDARY_RESOLUTIONS,
+    normalizeBoundary,
+    mergeBoundary,
+    retireBoundaries,
+    closeBoundary,
+    selectBoundariesForInjection,
+    parseBoundaryOutput,
+    parseBoundaryCloseOutput
 } = require('../src/core/selfModel');
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -312,4 +321,220 @@ test('DEFAULTS：暴露租约/成熟度可标定参数且取值合理', () => {
     assert.ok(DEFAULTS.maturityFloor > 0 && DEFAULTS.maturityFloor < 1);
     assert.ok(DEFAULTS.leaseTtlMs > 0);
     assert.ok(DEFAULTS.minMaturity >= 0 && DEFAULTS.minMaturity < DEFAULTS.maturityFloor);
+});
+
+// ——— 界线（事前自限）：唯一判据是「可被观察到地约束下一次行为」 ———
+
+// 造一条界线条目
+function boundary(text, extra = {}) {
+    return {
+        text,
+        trigger: ['道歉'],
+        avoid: ['我什么都做不好'],
+        createdAt: Date.now(),
+        ...extra
+    };
+}
+
+test('normalizeBoundary：没有可核对的 avoid 就不是界线（只是又一句自我描述）', () => {
+    assert.equal(normalizeBoundary({ text: '我以后不再自责了' }), null);
+    assert.equal(normalizeBoundary({ text: '我以后不再自责了', avoid: [] }), null);
+    // 片段太短（有效字符 < 2）也不算可核对
+    assert.equal(normalizeBoundary({ text: '我以后不再自责了', avoid: ['嗯'] }), null);
+    assert.equal(normalizeBoundary(null), null);
+});
+
+test('normalizeBoundary：补齐默认值、截断超长正文、去引号包裹', () => {
+    const item = normalizeBoundary(boundary('“被道歉时别急着认错”'));
+    assert.equal(item.text, '被道歉时别急着认错');
+    assert.deepEqual(item.trigger, ['道歉']);
+    assert.deepEqual(item.avoid, ['我什么都做不好']);
+    assert.equal(item.honoredCount, 0);
+    assert.equal(item.violatedCount, 0);
+    assert.equal(item.lastCheckedAt, 0);
+    assert.equal(item.droppedAt, 0);
+    assert.ok(item.createdAt > 0);
+
+    const long = normalizeBoundary(boundary('我'.repeat(200)));
+    assert.equal(long.text.length, BOUNDARY_DEFAULTS.maxTextLen);
+
+    assert.deepEqual(normalizeBoundary(boundary('被道歉时别急着认错', { trigger: ['a', 'b', 'c', 'd', 'e', 'f'] })).trigger,
+        ['a', 'b', 'c', 'd']);
+});
+
+test('mergeBoundary：正文相近即同一条，兑现/违背次数取大不丢账', () => {
+    const first = mergeBoundary([], normalizeBoundary(boundary('被道歉时别急着认错')));
+    assert.equal(first.merged, false);
+    assert.equal(first.boundaries.length, 1);
+
+    const incoming = normalizeBoundary(boundary('被道歉时别急着认错', { honoredCount: 2, violatedCount: 1 }));
+    const merged = mergeBoundary(first.boundaries, incoming);
+    assert.equal(merged.merged, true);
+    assert.equal(merged.boundaries.length, 1);
+    assert.equal(merged.boundaries[0].honoredCount, 2);
+    assert.equal(merged.boundaries[0].violatedCount, 1);
+
+    const other = normalizeBoundary(boundary('他说累的时候不要追着问', { avoid: ['你根本不懂'] }));
+    const third = mergeBoundary(merged.boundaries, other);
+    assert.equal(third.merged, false);
+    assert.equal(third.boundaries.length, 2);
+});
+
+test('retireBoundaries：过了观察期还一次没兑现 → 退场（只标记不删档）', () => {
+    const now = 10 * DAY;
+    const fresh = normalizeBoundary(boundary('被道歉时别急着认错', { createdAt: now - 1000 }));
+    const stale = normalizeBoundary(boundary('他说累的时候不要追着问', { avoid: ['你根本不懂'], createdAt: now - 5 * DAY }));
+    const proven = normalizeBoundary(boundary('别拿他的沉默当默认同意', { avoid: ['算了'], createdAt: now - 9 * DAY, honoredCount: 3 }));
+
+    const { boundaries, retired, closing } = retireBoundaries([fresh, stale, proven], now);
+    assert.equal(retired, 0);                          // 不静默退场
+    assert.equal(closing, 1);                          // 到点零兑现 → 进结账期
+    assert.equal(boundaries[0].droppedAt, 0);          // 观察期内：留着
+    assert.equal(boundaries[0].closingAt, 0);
+    assert.equal(boundaries[1].closingAt, now);         // 先结旧账，不删尺
+    assert.equal(boundaries[1].droppedAt, 0);
+    assert.equal(boundaries[2].droppedAt, 0);          // 兑现过：不退场
+    assert.equal(boundaries[1].text, '他说累的时候不要追着问');  // 留档可审计
+});
+
+test('retireBoundaries：结账期到点仍不结账，才留一条 unclosed 的退场记录', () => {
+    const now = 20 * DAY;
+    const stuck = normalizeBoundary(boundary('他说累的时候不要追着问', {
+        avoid: ['你根本不懂'],
+        createdAt: now - 12 * DAY,
+        closingAt: now - BOUNDARY_DEFAULTS.closeGraceMs - 1000
+    }));
+    const { boundaries, retired, closing } = retireBoundaries([stuck], now);
+    assert.equal(retired, 1);
+    assert.equal(closing, 0);
+    assert.equal(boundaries[0].droppedAt, now);
+    assert.equal(boundaries[0].unclosed, true);        // 不是「合法撤尺」，是「她没能面对」
+});
+
+test('retireBoundaries：结过账（保留/收紧）的界线不再走退场流程', () => {
+    const now = 20 * DAY;
+    const kept = normalizeBoundary(boundary('被道歉时别急着认错', {
+        createdAt: now - 30 * DAY,
+        closingAt: now - 20 * DAY,
+        closedAt: now - 19 * DAY,
+        resolution: 'kept'
+    }));
+    const { boundaries, retired } = retireBoundaries([kept], now);
+    assert.equal(retired, 0);
+    assert.equal(boundaries[0].droppedAt, 0);
+    assert.equal(boundaries[0].resolution, 'kept');
+});
+
+test('closeBoundary：必须点名，撤销才落 droppedAt，保留/收紧不删', () => {
+    const now = 20 * DAY;
+    const item = normalizeBoundary(boundary('被道歉时别急着认错', { createdAt: now - 8 * DAY, closingAt: now - DAY }));
+
+    // 没点名 = 不认，防止凭一句「我变了」就撤尺
+    const miss = closeBoundary([item], '我变了', { resolution: 'dropped', now });
+    assert.equal(miss.closed, null);
+
+    // 结论必须落在白名单里
+    assert.equal(closeBoundary([item], item.text, { resolution: 'whatever', now }).closed, null);
+
+    const kept = closeBoundary([item], item.text, { resolution: 'kept', note: '上次道歉时我还是说了那句', now }).closed;
+    assert.equal(kept.resolution, 'kept');
+    assert.equal(kept.droppedAt, 0);
+    assert.equal(kept.closeNote, '上次道歉时我还是说了那句');
+    assert.equal(kept.closedAt, now);
+
+    const dropped = closeBoundary([item], item.text, { resolution: 'dropped', note: '换一种方式', now }).closed;
+    assert.equal(dropped.droppedAt, now);
+    assert.equal(dropped.unclosed, false);              // 这是合法撤尺，不是逃避
+
+    // 模型复述差几个字也要认得出
+    const fuzzy = closeBoundary([item], '被道歉的时候别急着认错', { resolution: 'revised', now }).closed;
+    assert.ok(fuzzy);
+    assert.equal(fuzzy.resolution, 'revised');
+});
+
+test('selectBoundariesForInjection：只带进触发词命中本轮输入的条目', () => {
+    const now = Date.now();
+    const hit = normalizeBoundary(boundary('被道歉时别急着认错', { createdAt: now }));
+    const miss = normalizeBoundary(boundary('他说累的时候不要追着问', { avoid: ['你根本不懂'], trigger: ['加班'] }));
+
+    const picked = selectBoundariesForInjection([hit, miss], { now, query: '我跟你道歉，昨天是我不好' });
+    assert.equal(picked.length, 1);
+    assert.equal(picked[0].text, '被道歉时别急着认错');
+
+    // 没有输入（主动开口）时全放行，交给后续排序限条
+    assert.equal(selectBoundariesForInjection([hit, miss], { now, query: '' }).length, 2);
+    // 无命中的普通闲聊不注入
+    assert.deepEqual(selectBoundariesForInjection([hit, miss], { now, query: '今天天气不错' }), []);
+});
+
+test('selectBoundariesForInjection：已退场 / 过了观察期零兑现且未兑现过的不再注入', () => {
+    const now = 10 * DAY;
+    const dropped = normalizeBoundary(boundary('被道歉时别急着认错', { createdAt: now, droppedAt: now }));
+    const expired = normalizeBoundary(boundary('他说累的时候不要追着问', { avoid: ['你根本不懂'], createdAt: now - 5 * DAY }));
+    assert.deepEqual(selectBoundariesForInjection([dropped, expired], { now, query: '道歉' }), []);
+});
+
+test('selectBoundariesForInjection：待结账的最优先，且不因触发词没命中就被跳过', () => {
+    const now = Date.now();
+    const pending = normalizeBoundary(boundary('他说累的时候不要追着问', {
+        avoid: ['你根本不懂'], trigger: ['加班'], createdAt: now - 5 * DAY, closingAt: now
+    }));
+    const settled = normalizeBoundary(boundary('被道歉时别急着认错', { trigger: ['道歉'], createdAt: now, honoredCount: 2 }));
+
+    const picked = selectBoundariesForInjection([settled, pending], { now, query: '今天天气不错', limit: 2 });
+    assert.equal(picked.length, 1);   // 欠的账不会因为这一轮没聊到就消失
+    assert.equal(picked[0].text, '他说累的时候不要追着问');
+
+    // 结过账的重新变成普通条目：没命中就不带
+    const closed = closeBoundary([pending], pending.text, { resolution: 'kept', now }).boundaries[0];
+    assert.deepEqual(selectBoundariesForInjection([closed], { now, query: '今天天气不错' }), []);
+});
+
+test('parseBoundaryCloseOutput：只认「结账｜结论｜做到」三件；不与界线行、认知行串味', () => {
+    const raw = [
+        '结账：被道歉时别急着认错｜结论：撤销｜做到：上次道歉时我还是说了「我什么都做不好」',
+        '结账：他说累的时候不要追着问｜结论：收紧',
+        '结账：只写了名字没有结论',
+        '界线：真界线别急着认错｜触发：道歉｜不说：都是我的错'
+    ].join('\n');
+    const out = parseBoundaryCloseOutput(raw);
+    assert.equal(out.length, 2);
+    assert.equal(out[0].text, '被道歉时别急着认错');
+    assert.equal(out[0].resolution, 'dropped');
+    assert.ok(out[0].note.includes('我什么都做不好'));
+    assert.equal(out[1].resolution, 'revised');   // 缺「做到」仍可结账，只是没有补救内容
+
+    // 结账行不能同时被当成新界线，也不能被当成自我认知
+    assert.deepEqual(parseBoundaryOutput(raw).map(item => item.text), ['真界线别急着认错']);
+    assert.deepEqual(parseSelfTraitOutput(raw), []);
+    assert.ok(BOUNDARY_RESOLUTIONS.includes('dropped'));
+});
+
+test('parseBoundaryOutput：只认规定格式，缺任一字段整行丢弃；被当成 trait 的行不会混进来', () => {
+    const raw = [
+        '界线：被道歉时别急着认错｜触发：道歉,对不起｜不说：我什么都做不好,都是我的错',
+        '界线：缺了不说字段这条不算｜触发：道歉',
+        '这条不是界线格式',
+        '```'
+    ].join('\n');
+    const out = parseBoundaryOutput(raw);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].text, '被道歉时别急着认错');
+    assert.deepEqual(out[0].trigger, ['道歉', '对不起']);
+    assert.deepEqual(out[0].avoid, ['我什么都做不好', '都是我的错']);
+
+    // parseSelfTraitOutput 不能把界线行当成自我认知收走
+    assert.deepEqual(parseSelfTraitOutput('界线：被道歉时别急着认错｜触发：道歉｜不说：我什么都做不好'), []);
+    assert.deepEqual(parseBoundaryOutput(null), []);
+});
+
+test('normalizeModel：同时归一 traits 与 boundaries，坏档补空数组', () => {
+    const model = normalizeModel({
+        traits: [{ text: '我不喜欢被叫全名' }],
+        boundaries: [boundary('被道歉时别急着认错'), { text: '没有不说字段' }]
+    });
+    assert.equal(model.traits.length, 1);
+    assert.equal(model.boundaries.length, 1);
+    assert.equal(normalizeModel(null).boundaries.length, 0);
+    assert.deepEqual(normalizeModel({ traits: [] }).boundaries, []);
 });

@@ -175,6 +175,7 @@ const CodingLoop = require('../core/codingLoop');
 const WorkerPool = require('../core/codingWorkers');
 const CodingCompetition = require('../core/codingCompetition');
 const { SandboxAgents } = require('../core/sandboxAgents');
+const { AgentFleet } = require('../core/agentFleet');
 const { EvolutionGate } = require('../core/evolutionGate');
 const evolutionParams = require('../core/evolutionParams').instance;
 const { createProgressTracker } = require('../core/progressTracker');
@@ -189,6 +190,10 @@ const DialogueRetriever = require('../learning/dialogueRetriever');
 const KnowledgeRetriever = require('../learning/knowledgeRetriever');
 const AppointmentBook = require('../core/appointmentBook');
 const PrivateLife = require('../core/privateLife');
+// 🕰️ 时间线事件总线：全进程一份，各模块都写进同一条日志
+const { getTimeline, dayKey } = require('../core/timeline');
+// 🌱 事件驱动调度（影子期）：只记候选、不投递，与现有 tick 并行对照
+const { attachShadowScheduler } = require('../core/proactiveScheduler');
 const { GameTable } = require('../core/gameTable');
 
 const processManager = new ProcessManager();
@@ -204,11 +209,18 @@ const galgameModule = new GalgameModule();
 const sessionManager = new SessionManager();
 // CIDE（意识启发式自主思考引擎）：正式回复与自主发言共用一个实例，从而共享全局工作空间（工作记忆）
 const cideEngine = new CIDEEngine();
+// 🕰️ 时间线：一进程一份；记忆键的分档语义只在记忆层，这里只借用它的规范化
+const timeline = getTimeline();
+const timelineScopeOf = (userId, scope = 'role') => memoryModule.normalizeScopeKey(userId, scope);
+// 影子模式默认开启；设 TIMELINE_SHADOW=off 可整段关掉（回退第六刀不影响前五刀）
+if (!/^(?:0|false|off|no)$/i.test(String(process.env.TIMELINE_SHADOW || ''))) {
+    attachShadowScheduler(timeline);
+}
 // 📅 事件簿：从聊天里提取约定/日程，到点前叮嘱、过点后追问；挂在正式回复与自主发言两条链路上
-const appointmentBook = new AppointmentBook();
+const appointmentBook = new AppointmentBook({ timeline, timelineScope: (userId) => timelineScopeOf(userId) });
 // 🏠 私生活档案：每天 22 点后替她补写「今天」——做了什么、心情、日记、没说出口的话。
 // 与正式回复和自主发言共用同一实例，保证两边读到的是同一天的生活
-const privateLife = new PrivateLife();
+const privateLife = new PrivateLife({ timeline, timelineScope: (userId) => timelineScopeOf(userId) });
 // 🎲 陪她玩：骰子 / 猜拳 / 猜数字，输赢在服务端按确定规则判，赢了加好感；只在内存里存一局
 const gameTable = new GameTable();
 // 运行时共用的器官依赖：只传引用，运行时内部不再 new 器官
@@ -256,17 +268,31 @@ const codingWorkers = new WorkerPool({
 });
 // 沙箱里的 Claude Code 执行器：把多 Agent 团队讨论出的方案交给本机 Claude Code，
 // 在 data/coding/workspaces/<用户>/<taskId>/ 里实际改代码；模型请求走本地中转站 41888。
+// 执行通道复用命令沙箱（低权限账户 + Job Object + 空闲/时长上限），不再直接落在宿主账户上。
 const sandboxAgents = new SandboxAgents({
     coding: toolRegistry.coding,
     codingLoop,
+    sandbox: toolRegistry.sandbox,
     projectRoot: path.join(__dirname, '..', '..'),
     relayBaseUrl: `http://127.0.0.1:${config.serverPort || 41888}/relay`,
+    // 中转站要求令牌：取运行时配置（relayHub 在本文件后面才构造，所以传函数、启动时才取值）
+    relayToken: () => relayHub.config.authToken,
     defaultModel: 'deepseek',
     smallModel: 'qwen',
     concurrency: 2
 });
 // 工人池与 Claude Code 共用同一批工作区：让工人池领单时排除 Claude Code 正在跑的任务
 codingWorkers.sandboxAgents = sandboxAgents;
+// Agent 集群（16 槽：4 写手 + 12 侦察）：只做规划/接线/合并/收尾，代码执行仍走 codingLoop。
+// 集群子任务不写任务板；派发前检查工人池与 Claude Code 是否占用源工作区。
+const agentFleet = new AgentFleet({
+    coding: toolRegistry.coding,
+    codingLoop,
+    outputModule: sandboxRuntime.outputModule,
+    codingWorkers,
+    sandboxAgents,
+    apiChannel: 'deepseek'
+});
 // 编程竞赛（竞技场）：多个候选在同一份初始工作区副本上抢同一道题，token 预算相同，跑完按硬指标排名。
 // 评委走 outputModule 的一次性调用通道；评委不可用或调用失败时自动退回纯硬指标排序。
 const codingCompetition = new CodingCompetition({
@@ -295,6 +321,8 @@ const knowledgeRetriever = new KnowledgeRetriever();
 const backupManager = new BackupManager();
 const systemNarrator = new SystemNarrator(memoryModule, {
     sessionManager,
+    // 🕰️ 时间线：网页端的自主开口记 channel='web'
+    timeline,
     hasClients: () => clients.size > 0,
     onSpeech: handleProactiveSpeech,
     cide: cideEngine,
@@ -699,6 +727,14 @@ sandboxAgents.setEventNotifier((event) => {
         if (client.readyState === WebSocket.OPEN) client.send(message);
     });
 });
+// Agent 集群事件通道：槽位启动/合并/越界/预算熔断都走同一条 coding-event，
+// 前端按 type 前缀 fleet- 落到「🧬 集群」子界面。
+agentFleet.setEventNotifier((event) => {
+    const message = JSON.stringify({ type: 'coding-event', ...event });
+    clients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) client.send(message);
+    });
+});
 
 wss.on('connection', (ws) => {
     clients.add(ws);
@@ -877,11 +913,9 @@ async function processInput(data) {
     const storedMemory = memoryModule.storeMemory(processedInput, memoryKey, data?.data);
     if (!storedMemory.stored) {
       console.log('memoryModule.storeMemory 内容被过滤');
-    } else if (storedMemory.persisted) {
-      console.log('memoryModule.storeMemory 完成');
-    } else {
-      // 内容记得住却没落盘：与「内容被过滤」分开报，便于运维区分两类失败（重启即丢）
-      console.error('memoryModule.storeMemory 落盘失败，本条记忆未持久化');
+    } else if (storedMemory.queued) {
+      // 已进待落盘队列：写盘由记忆模块的合并落盘负责，失败会累计在 memoryModule.saveFailures
+      console.log('memoryModule.storeMemory 完成（已排队落盘）');
     }
     
     emotionModule.updateEmotion(processedInput.value, sessionId, userIdentifier, processedInput.signals);
@@ -1060,7 +1094,7 @@ require('./routes/research')(app, { requireHost, serverError, toolRegistry, rese
 require('./routes/intake')(app, { requireHost, serverError });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
-require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, authModule, createReadTools });
+require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, agentFleet, authModule, createReadTools });
 
 // 沙箱进化闸（参数外置层 + 进化闸门，管理端专属；已抽到 ./routes/evolution，依赖经 ctx 注入）
 require('./routes/evolution')(app, { requireAdmin, serverError, evolutionGate, evolutionParams });
@@ -1078,6 +1112,10 @@ require('./routes/social')(app, { requireLogin, serverError, socialPlaza });
 
 // 她的动态（朋友圈）：读流 / 点赞 / 评论；内容取自私生活档案，不建新存储
 require('./routes/feed')(app, { requireLogin, serverError, privateLife, sessionManager, outputModule });
+// 🌙 她的一天：只从登录会话解析 scope，不认请求里的 userId（防后缀穿透）
+require('./routes/timeline')(app, { requireLogin, serverError, timeline, memoryModule });
+// 🌱 学习任务：白名单取数 / 沙箱分析训练 / 带 manifest 沉淀到 data/learn（读需登录，写入需本机）
+require('./routes/learning')(app, { requireLogin, requireHost, serverError, learning: toolRegistry.learning });
 
 // 大神蒸馏 + 圆桌：联网取公开语料 → 产人格 → 二次筛查 → 多人讨论（搜索/抓取复用 toolRegistry）
 require('./routes/experts')(app, { requireLogin, serverError, toolRegistry });

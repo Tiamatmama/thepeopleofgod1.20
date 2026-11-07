@@ -274,6 +274,44 @@ class MemoryVectorStore {
         }
         return out;
     }
+
+    // 索引自检用：把某个 userId 下已入库的记忆 mid 全部翻出来（分页 scroll）。
+    // 失败返回 null（与 search 同一约定：null 表示链路不通，不是「没有数据」）
+    async scrollUserMids(userId) {
+        if (!userId || !this.isEnabled()) return null;
+        if (!(await this.ensureCollection())) return null;
+
+        const conn = this.getConnection();
+        const mids = new Set();
+        let offset = null;
+        try {
+            for (;;) {
+                const body = {
+                    filter: { must: [{ key: 'userId', match: { value: String(userId) } }] },
+                    limit: 400,
+                    with_payload: true,
+                    with_vector: false
+                };
+                if (offset) body.offset = offset;
+                const res = await axios.post(
+                    `${conn.qdrantUrl}/collections/${this.collection}/points/scroll`,
+                    body,
+                    { headers: this.headers(conn), httpsAgent, timeout: TIMEOUT_MS }
+                );
+                const points = (res.data && res.data.result && res.data.result.points) || [];
+                points.forEach((point) => {
+                    const mid = String((point.payload && point.payload.mid) || '');
+                    if (mid) mids.add(mid);
+                });
+                offset = res.data && res.data.result && res.data.result.next_page_offset;
+                if (!offset || points.length === 0) break;
+            }
+        } catch (error) {
+            console.warn(`[MemoryVector] 索引自检翻页失败(${error.response ? error.response.status : error.message})`);
+            return null;
+        }
+        return mids;
+    }
 }
 
 module.exports = MemoryVectorStore;

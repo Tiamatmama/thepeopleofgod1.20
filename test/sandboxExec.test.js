@@ -100,3 +100,54 @@ test('redirectionFailure：只认重定向类错误，普通 stderr 不误判', 
   assert.equal(SandboxExec.redirectionFailure(undefined), null);
   assert.equal(SandboxExec.redirectionFailure('warning: deprecated api'), null);
 });
+
+// 长驻进程只允许带白名单配置进沙箱：宿主环境里的密钥/代理不能跟着进去
+test('sanitizeAgentEnv：只保留 ANTHROPIC_/CLAUDE_CODE_ 前缀，其余丢弃', () => {
+  const env = SandboxExec.sanitizeAgentEnv({
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:41888/relay',
+    CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: '1',
+    OPENAI_API_KEY: 'sk-secret',
+    PATH: 'C:\\Windows',
+    ANTHROPIC_BAD: 'line1\nline2',
+    ANTHROPIC_LONG: 'x'.repeat(600)
+  });
+  assert.deepEqual(Object.keys(env).sort(), ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT']);
+  assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:41888/relay');
+});
+
+// 多行 prompt 不能进命令行：必须落成 stdin 重定向，命令行里只留开关
+test('buildStreamBatch：可执行文件与 prompt 都走带引号路径 + stdin 重定向', () => {
+  const batch = SandboxExec.buildStreamBatch(
+    'C:\\Program Files\\claude\\claude.exe',
+    ['-p', '--output-format', 'stream-json'],
+    'C:\\tmp dir\\run.prompt'
+  );
+  assert.match(batch, /^@echo off/);
+  assert.match(batch, /"C:\\Program Files\\claude\\claude\.exe" "-p" "--output-format" "stream-json" < "C:\\tmp dir\\run\.prompt"/);
+  assert.match(batch, /exit \/b %ERRORLEVEL%/);
+});
+
+// 通道不可用时不能靠「宿主直跑」蒙混过关：默认拒绝启动
+test('startStreamed：凭据缺失且未显式放行宿主时拒绝启动', async () => {
+  const root = makeRoot();
+  try {
+    const sandbox = new SandboxExec({
+      projectRoot: root,
+      available: true,
+      tmpDir: path.join(root, 'data', 'tmp'),
+      env: {
+        SANDBOX_ENABLED: 'true',
+        SANDBOX_MODE: 'account',
+        SANDBOX_CREDENTIAL_FILE: path.join(root, 'data', 'missing-credential.json')
+      }
+    });
+
+    const handle = sandbox.startStreamed('C:\\Windows\\System32\\whoami.exe', ['/all'], { cwd: root });
+
+    assert.equal(handle.success, false);
+    assert.match(handle.error, /已拒绝启动/);
+    assert.equal(handle.sandbox.degraded, true);
+  } finally {
+    cleanup(root);
+  }
+});

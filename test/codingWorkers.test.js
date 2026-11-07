@@ -86,6 +86,18 @@ test('eligibleTasks：只领「有归属 + 说清目标 + 未超重派上限」�
     assert.deepEqual(ids, ['c_2', 'c_5']);
 });
 
+test('eligibleTasks：集群子任务与汇总任务一律不领（避免和写手抢工作区）', () => {
+    const tasks = [
+        ...BASE_TASKS,
+        { id: 'fleet_fl_1_w1', status: 'todo', createdBy: 'u', title: '集群写手', params: { goal: 'x' } },
+        { id: 'c_fleet_kind', status: 'todo', createdBy: 'u', title: '集群汇总', params: { goal: 'x', kind: 'fleet-result' } },
+        { id: 'c_fleet_id', status: 'todo', createdBy: 'u', title: '带 fleetId', params: { goal: 'x', fleetId: 'fl_1' } }
+    ];
+    const pool = new WorkerPool({ coding: makeCoding(tasks), codingLoop: makeLoop() });
+    const ids = pool.eligibleTasks().map(t => t.id).sort();
+    assert.deepEqual(ids, ['c_2', 'c_5']);
+});
+
 test('dispatchOne：普通目标任务走 loop.start，工作区 taskId 用板上 id', async () => {
     const coding = makeCoding(BASE_TASKS);
     const loop = makeLoop();

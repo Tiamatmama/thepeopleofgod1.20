@@ -1,4 +1,5 @@
-﻿# 一次性初始化沙箱账户（需要管理员权限）：
+﻿# 注意：本文件保存为单个 UTF-8 BOM；重复 BOM 会让 PowerShell 5.1 的 param 块解析失败
+# 一次性初始化沙箱账户（需要管理员权限）：
 #   1. 建本地账户 pog_sandbox（随机密码，密码永不过期）
 #   2. 给它在项目目录的修改权限，但对信任根（scripts/src/security/node_modules）、
 #      签名文件、package.json 与认证数据显式拒绝写入/删除；.env 与凭据文件连读都拒绝
@@ -217,6 +218,18 @@ if (Test-Path -LiteralPath $envFile) {
   & icacls.exe $envFile /remove:d $account 2>&1 | Out-Null
   & icacls.exe $envFile /deny "${account}:(F)" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "拒绝访问 .env 失败（icacls exit=$LASTEXITCODE）" }
+}
+
+# Claude Code 默认装在当前用户的 APPDATA 下，默认只有本账户可读；沙箱账户要执行它必须有只读+执行权限。
+# 只授予 RX（不带写/删），装在哪由 SANDBOX_CLAUDE_DIR 指定，默认取 npm 全局包目录
+$claudeDir = ''
+if ($env:SANDBOX_CLAUDE_DIR) { $claudeDir = $env:SANDBOX_CLAUDE_DIR }
+elseif ($env:APPDATA) { $claudeDir = Join-Path $env:APPDATA 'npm\node_modules\@anthropic-ai\claude-code' }
+if ($claudeDir -and (Test-Path -LiteralPath $claudeDir)) {
+  & icacls.exe $claudeDir /grant "${account}:(OI)(CI)RX" | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "警告：授予 Claude Code 只读权限失败（$claudeDir），Claude Code 执行器将无法启动" -ForegroundColor Yellow
+  }
 }
 
 # 凭据文件本身不能让沙箱账户读到，否则它就能反过来调用其它身份（写入后再单独收紧权限）

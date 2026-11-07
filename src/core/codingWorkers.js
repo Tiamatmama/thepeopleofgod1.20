@@ -78,11 +78,16 @@ class WorkerPool {
     return String((task && task.id) || '');
   }
 
-  // 能不能自动领：声明了目标，或是 spike / idea-promoted 候选
+  // 能不能自动领：声明了目标，或是 spike / idea-promoted 候选。
+  // 集群（AgentFleet）的子任务与汇总任务一律不领：那些槽位由中枢自己接线，
+  // 工人池再领一遍就会和写手抢同一份工作区。
   isDispatchable(task) {
     const p = (task && task.params) || {};
-    if (String(p.goal || '').trim()) return true;
     const kind = String(p.kind || '');
+    if (kind === 'fleet' || kind === 'fleet-result') return false;
+    if (String(p.fleetId || '').trim()) return false;
+    if (String((task && task.id) || '').startsWith('fleet_')) return false;
+    if (String(p.goal || '').trim()) return true;
     if ((kind === 'spike' || kind === 'idea-promoted') && String(p.ideaId || '').trim()) return true;
     return false;
   }

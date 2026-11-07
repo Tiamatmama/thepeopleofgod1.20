@@ -12,6 +12,9 @@ param(
   [int]$MaxMemoryMB = 4096,
   [int]$MaxProcesses = 64,
   [long]$CpuLimitMs = 0,
+  # 白名单外的显式环境注入（ANTHROPIC_* / CLAUDE_CODE_* 这类必需配置）。
+  # 由调用方先过滤，这里再校验变量名形状，避免通过名字写进换行或非法字符
+  [string]$EnvJson = '',
   [string]$RunAsUser = '',
   [string]$CredentialFile = '',
   [int]$ParentPid = 0
@@ -299,6 +302,24 @@ try {
   $psi.EnvironmentVariables['PATH'] = ($pathParts -join ';')
   $psi.EnvironmentVariables['TEMP'] = $tmpWork
   $psi.EnvironmentVariables['TMP'] = $tmpWork
+
+  # 必要配置按显式注入补回（中转站地址/模型名），仍然不继承父进程的其余环境。
+  # 放在账户变量之前，让 USERPROFILE 等身份相关变量不会被注入覆盖
+  if ($EnvJson) {
+    try {
+      $extra = ConvertFrom-Json $EnvJson
+      foreach ($prop in $extra.PSObject.Properties) {
+        $name = [string]$prop.Name
+        if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+        $value = [string]$prop.Value
+        if ($value.Length -gt 500 -or $value -match "[`r`n]") { continue }
+        $psi.EnvironmentVariables[$name] = $value
+      }
+    } catch {
+      $startError = '沙箱环境注入失败: ' + $_.Exception.Message
+      $reason = 'start_failed'
+    }
+  }
 
   if ($RunAsUser -and $CredentialFile -and (Test-Path -LiteralPath $CredentialFile)) {
     try {

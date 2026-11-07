@@ -44,7 +44,9 @@ module.exports = function registerFeedRoutes(app, ctx) {
         await privateLife.ensureFirstFeed({
           sessionId,
           characterPrompt,
-          history: recentHistory(sessionId)
+          history: recentHistory(sessionId),
+          // 🕰️ 时间线要知道这条生活属于谁（记忆键与它对齐）
+          userId: sessionManager.getSession(sessionId)?.creatorId || ''
         });
       }
 

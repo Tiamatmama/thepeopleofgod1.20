@@ -1,29 +1,33 @@
 @echo off
-title 情感中枢服务器
+title thepeopleofgod1.20 - Server (HTTP+HTTPS)
+chcp 65001 >nul
 cls
 
 echo.
 echo ====================================
-echo       情感中枢系统 - 服务器
+echo   thepeopleofgod1.20 - Server
 echo ====================================
 echo.
 
 cd /d "%~dp0.."
 
-set NODE_PATH=C:\Users\23703\.local\lib\nodejs\node.exe
+rem 优先用系统 node；没装则回落包内 runtime\node.exe
+set "NODE_PATH="
+where node >nul 2>nul
+if not errorlevel 1 set "NODE_PATH=node"
+if not defined NODE_PATH if exist "runtime\node.exe" set "NODE_PATH=runtime\node.exe"
 
 echo [1/3] Check Node.js...
-if not exist "%NODE_PATH%" (
+if not defined NODE_PATH (
     echo ERROR: Node.js not found!
     echo.
-    echo Please check: %NODE_PATH%
-    echo.
-    echo If path is wrong, edit this file.
+    echo Please install Node.js 18+ from https://nodejs.org
+    echo or keep the bundled runtime\node.exe in this folder.
     echo.
     pause
     exit /b 1
 )
-echo OK: Node.js found
+echo OK: Node.js found (%NODE_PATH%)
 
 echo.
 echo [2/3] Check project files...

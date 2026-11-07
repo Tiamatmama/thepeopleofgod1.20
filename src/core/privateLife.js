@@ -38,15 +38,20 @@ function safeSessionId(raw) {
 }
 
 class PrivateLife {
-  constructor({ unifiedAPI = null } = {}) {
+  constructor({ unifiedAPI = null, dataDir = null, timeline = null, timelineScope = null } = {}) {
     this.unifiedAPI = unifiedAPI || new UnifiedAPI();
+    // 落盘目录可注入：测试必须走临时目录，不能读写真实的 data/characterLife
+    this.dataDir = dataDir || DATA_DIR;
+    // 🕰️ 时间线：每天生成出一条新动态后记一笔；scope 由上层规范化
+    this.timeline = timeline;
+    this.timelineScope = typeof timelineScope === 'function' ? timelineScope : null;
     this.cache = new Map();      // sessionId → 档案对象
     this.failedUntil = new Map(); // sessionId → 最早重试时间戳
     this.firstFeedDone = new Set(); // 朋友圈首次补写只做一次（进程内）
   }
 
   filePath(sessionId) {
-    return path.join(DATA_DIR, `${sessionId}.json`);
+    return path.join(this.dataDir, `${sessionId}.json`);
   }
 
   load(sessionId) {
@@ -72,7 +77,7 @@ class PrivateLife {
   save(data) {
     if (!data || !data.sessionId) return;
     try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.mkdirSync(this.dataDir, { recursive: true });
       writeJsonAtomicSync(this.filePath(data.sessionId), data);
     } catch (error) {
       console.warn('[私生活] 保存失败:', error.message);
@@ -90,8 +95,9 @@ class PrivateLife {
     return now >= failedAt;
   }
 
-  // 单会话生成一条「今天」。history 为该会话最近的对话（旧→新）
-  async generateFor({ sessionId, characterPrompt = '', history = [], now = Date.now(), preview = false }) {
+  // 单会话生成一条「今天」。history 为该会话最近的对话（旧→新）；
+  // userId 只给时间线用（写 life.event 时才知道这条生活属于谁），不参与生成
+  async generateFor({ sessionId, characterPrompt = '', history = [], now = Date.now(), preview = false, userId = '' }) {
     const id = safeSessionId(sessionId);
     if (!id) return false;
 
@@ -204,6 +210,16 @@ ${talk || '（今天没有聊过）'}
     data.characterName = data.characterName || '';
     this.failedUntil.delete(id);
     this.save(data);
+    // 🕰️ 时间线：她今天真的多了一段生活（预览版也算，当晚完整版会覆盖同一天）
+    if (this.timeline && userId) {
+      const scope = this.timelineScope ? this.timelineScope(String(userId)) : `${String(userId)}__role`;
+      const post = nextDay && nextDay.post ? nextDay.post : null;
+      this.timeline.append(scope, 'life.event', {
+        postId: post && post.id ? String(post.id) : `life:${id}:${today}`,
+        day: today,
+        text: String((post && post.text) || nextDay.diary || '').slice(0, 500)
+      });
+    }
     console.log(`[私生活] ${id} 记下 ${today} 的一天（${data.days[data.days.length - 1].events.length} 件事）`);
     return true;
   }
@@ -346,14 +362,14 @@ ${talk || '（今天没有聊过）'}
 
   // 首次访问朋友圈时的一条「即时补写」：只在一条动态都没有时触发，每个会话只跑一次。
   // 白天触发的是预览版，不写 lastGeneratedDay，所以当晚 22 点仍会生成完整版
-  async ensureFirstFeed({ sessionId, characterPrompt = '', history = [], now = Date.now() }) {
+  async ensureFirstFeed({ sessionId, characterPrompt = '', history = [], now = Date.now(), userId = '' }) {
     const id = safeSessionId(sessionId);
     if (!id) return false;
     if (this.listPosts(id).length > 0) return false;
     if (this.firstFeedDone.has(id)) return false;
     if ((this.failedUntil.get(id) || 0) > now) return false;
     this.firstFeedDone.add(id);
-    return this.generateFor({ sessionId: id, characterPrompt, history, now, preview: true });
+    return this.generateFor({ sessionId: id, characterPrompt, history, now, preview: true, userId });
   }
 
   // 遍历活跃会话，替还没写「今天」的角色补上
@@ -387,7 +403,7 @@ ${talk || '（今天没有聊过）'}
         characterPrompt = '';
       }
 
-      const ok = await this.generateFor({ sessionId, characterPrompt, history, now });
+      const ok = await this.generateFor({ sessionId, characterPrompt, history, now, userId });
       if (ok) generated += 1;
     }
   }

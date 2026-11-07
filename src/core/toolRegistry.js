@@ -8,6 +8,7 @@ const ResearchCenter = require('./research');
 const CodingCenter = require('./coding');
 const CodeIndex = require('./codeIndex');
 const SandboxExec = require('./sandboxExec');
+const { LearningTaskCenter } = require('./learningTask');
 const SkillLibrary = require('./skills');
 const { AutoToolStore } = require('./autoToolStore');
 const { runWebCheck } = require('./webCheck');
@@ -324,7 +325,7 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_file',
-      description: '在电脑上写入文件（新建或覆盖），会自动创建缺失的父目录。写到桌面上的文本文件（.txt/.md/.log 等，用绝对路径，如 C:/Users/23703/Desktop/note.txt）、以及给自己做的小工具文件（写在 data/character_tools/ 下的新文件，如 data/character_tools/count_chars.py）不需要用户授权；改写 data/character_tools/ 里已存在的旧工具、或者写到其它位置，都需用户逐次授权后才会真正执行。',
+      description: '在电脑上写入文件（新建或覆盖），会自动创建缺失的父目录。写到桌面上的文本文件（.txt/.md/.log 等，用绝对路径，如 C:/Users/<用户名>/Desktop/note.txt）、以及给自己做的小工具文件（写在 data/character_tools/ 下的新文件，如 data/character_tools/count_chars.py）不需要用户授权；改写 data/character_tools/ 里已存在的旧工具、或者写到其它位置，都需用户逐次授权后才会真正执行。',
       parameters: {
         type: 'object',
         properties: {
@@ -339,7 +340,7 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: '读取电脑上的文本文件内容（单次最多返回 100KB）。读桌面上的文本文件（.txt/.md/.log 等，用绝对路径，如 C:/Users/23703/Desktop/note.txt）不需要用户授权；读其它位置需用户逐次授权后才会真正执行。',
+      description: '读取电脑上的文本文件内容（单次最多返回 100KB）。读桌面上的文本文件（.txt/.md/.log 等，用绝对路径，如 C:/Users/<用户名>/Desktop/note.txt）不需要用户授权；读其它位置需用户逐次授权后才会真正执行。',
       parameters: {
         type: 'object',
         properties: {
@@ -1222,6 +1223,41 @@ const TOOL_DEFINITIONS = [
         required: []
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'learn_request',
+      description: '提交一次学习任务计划：先校验数据来源白名单、磁盘配额与参数，生成任务但不执行。来源仅支持 HuggingFace datasets、Kaggle datasets、UCI、GitHub raw；需要执行时再调用 learn_run。',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: '这次要学什么 / 解决什么，1–500 字' },
+          kind: { type: 'string', enum: ['dataset', 'analysis', 'train', 'tool'], description: '任务类型，默认 analysis' },
+          sources: { type: 'array', items: { type: 'string' }, description: '公开数据来源 URL，1–10 条，必须在白名单内' },
+          script: { type: 'string', description: '可复现的 Python 脚本（在沙箱内以 Python 3.10 执行）' },
+          estimatedBytes: { type: 'integer', description: '预计占用字节数，默认 64MB，不得超过 datasets 桶（2GB）' },
+          license: { type: 'string', description: '数据许可；retain=true 时必填' },
+          retain: { type: 'boolean', description: '执行成功后是否把产出的文件带 manifest 留存到 data/learn' }
+        },
+        required: ['goal', 'sources']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'learn_run',
+      description: '执行已创建的学习任务（沙箱内 Python 3.10.11）。执行前会过磁盘 / CPU 资源闸，可能耗时，需要人工确认。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'learn_request 返回的任务 id' },
+          heavy: { type: 'boolean', description: '是否算重任务，默认 true；夜间（23:00–07:00）只允许轻量任务' }
+        },
+        required: ['taskId']
+      }
+    }
   }
 ];
 
@@ -1262,7 +1298,9 @@ const APPROVAL_REQUIRED_TOOLS = new Set([
   'code_run',
   'code_write_file',
   'code_web_check',
-  'code_deploy'
+  'code_deploy',
+  // 学习任务会真实执行 Python 脚本：创建计划免审，执行必须人工确认一次
+  'learn_run'
 ]);
 
 // 受三档信任约束的编码工具（只读类与建工作区不在内，任何档位都放行）
@@ -1395,6 +1433,11 @@ class ToolRegistry {
     this.codeIndex = new CodeIndex();
     // 命令沙箱：低权限账户 + Job Object + 空闲超时，run_command / run_python / run_node 都从这里过
     this.sandbox = new SandboxExec({ projectRoot: this.projectRoot });
+    // 学习任务：白名单取数 / 沙箱分析训练 / 带 manifest 沉淀到 data/learn
+    this.learning = new LearningTaskCenter({
+      root: path.join(this.projectRoot, 'data', 'learn'),
+      sandbox: this.sandbox
+    });
     // 可插拔技能包：扫 skills/ 目录，按「元数据→指令→资源」三级渐进披露加载
     this.skills = new SkillLibrary(this.projectRoot);
     // 编程团队（多人格讨论 + 抓点监控）：需要 UnifiedAPI 与 sessionManager，由服务端注入
@@ -2106,6 +2149,12 @@ class ToolRegistry {
           return this.format(this.research.saveNote(args.content));
         case 'research_open_page':
           return this.format(await this.researchOpenPage());
+        case 'learn_request':
+          return this.format(this.learning.create(args));
+        case 'learn_run':
+          return this.format(await this.learning.run(args.taskId, {
+            heavy: args.heavy !== false
+          }));
         case 'skill_list':
           return this.format({ success: true, skills: this.skills.list() });
         case 'skill_load':

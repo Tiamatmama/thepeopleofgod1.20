@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -80,8 +80,8 @@
   .trust .seg button.on[data-lv="auto"] { background: #065f46; color: var(--green); }
   .trust .seg button:disabled { opacity: .4; }
 
-  /* ---------- 三栏 ---------- */
-  .main { flex: 1; display: grid; grid-template-columns: 250px minmax(0, 1fr) 400px; overflow: hidden; }
+  /* ---------- 三栏：左对话 / 中执行流 / 右功能 ---------- */
+  .main { flex: 1; display: grid; grid-template-columns: 264px minmax(0, 1fr) 370px; overflow: hidden; }
   .col { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
   .col + .col { border-left: 1px solid var(--line); }
   .col-head {
@@ -91,6 +91,100 @@
   }
   .col-head .sub { color: var(--dim); font-size: 11px; margin-left: auto; }
   .col-body { flex: 1; overflow: auto; padding: 10px 12px; }
+
+  /* 顶栏：品牌 + 工作区下拉（仿 Trae 项目切换） */
+  .brand { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: bold; white-space: nowrap; }
+  .ws-switch { position: relative; }
+  .ws-btn {
+    display: flex; align-items: center; gap: 7px; max-width: 290px;
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+  }
+  .ws-btn:hover { border-color: var(--cyan); }
+  .ws-btn .ws-name { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-btn .ws-caret { color: var(--text); font-size: 10px; }
+  .ws-menu {
+    position: absolute; left: 0; top: calc(100% + 6px); z-index: 140;
+    width: 400px; max-width: 70vw; display: none; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 7px;
+    box-shadow: 0 16px 40px rgba(2, 6, 23, .6);
+  }
+  .ws-menu.open { display: flex; }
+  .ws-menu-acts { display: flex; flex-direction: column; }
+  .ws-menu-acts button { text-align: left; border: none; background: transparent; padding: 8px 10px; border-radius: 7px; font-size: 12.5px; }
+  .ws-menu-acts button:hover { background: var(--panel-2); }
+  .ws-menu-new { display: flex; gap: 6px; padding: 6px 4px 8px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+  .ws-menu-new input { flex: 1; min-width: 0; font-size: 12px; padding: 6px 9px; }
+  .ws-menu-sep { color: var(--dim); font-size: 11px; padding: 4px 10px; }
+  .ws-menu-list { max-height: 300px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+  .ws-menu-item { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 7px; cursor: pointer; }
+  .ws-menu-item:hover { background: var(--panel-2); }
+  .ws-menu-item.active { background: #0e3a52; }
+  .ws-menu-item .wm-ic { flex: 0 0 auto; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 5px; background: #1e293b; font-size: 11px; font-weight: 600; color: #fff; }
+  .ws-menu-item .wm-main { flex: 1; min-width: 0; }
+  .ws-menu-item .wm-name { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ws-menu-item .wm-path { font-size: 10.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ws-menu-item .wm-check { color: var(--green); font-size: 12px; }
+  .ws-menu-item .wm-del { border: none; background: transparent; color: var(--dim); padding: 2px 5px; font-size: 11px; border-radius: 4px; }
+  .ws-menu-item .wm-del:hover { color: var(--red); background: #2a1010; }
+  .ws-hint { color: var(--dim); font-size: 11px; line-height: 1.6; padding: 8px 10px; border-top: 1px solid var(--line); margin-top: 6px; word-break: break-all; }
+
+  /* 左栏：新建对话 + 历史对话（仿 Trae：新建按钮 + 任务列表） */
+  .left-actions { display: flex; gap: 6px; padding: 10px 10px 4px; }
+  .new-chat-btn {
+    flex: 1; display: flex; align-items: center; gap: 7px;
+    border-radius: 9px; padding: 9px 12px; text-align: left; font-size: 13px;
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+  }
+  .new-chat-btn:hover { border-color: var(--cyan); color: var(--text); background: #1b2947; }
+  .left-sec { display: flex; align-items: center; gap: 6px; padding: 10px 14px 4px; color: var(--dim); font-size: 11px; letter-spacing: .5px; }
+  .left-sec .cnt { padding: 1px 7px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); color: var(--cyan); font-size: 10px; letter-spacing: 0; }
+  .left-sec .mini { margin-left: auto; padding: 1px 8px; font-size: 12px; }
+  .conv-list { flex: 1; overflow: auto; padding: 6px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+  .conv-item { display: flex; align-items: flex-start; gap: 9px; border: 1px solid transparent; border-radius: 9px; padding: 8px 9px; cursor: pointer; }
+  .conv-item:hover { background: var(--panel-2); }
+  .conv-item.active { background: #0e3a52; border-color: #0e7490; box-shadow: inset 3px 0 0 var(--cyan); }
+  .conv-ic {
+    flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; margin-top: 1px;
+    display: flex; align-items: center; justify-content: center; font-size: 11px;
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--dim);
+  }
+  .conv-ic.ok { color: var(--green); background: rgba(52, 211, 153, .10); border-color: rgba(52, 211, 153, .38); }
+  .conv-ic.bad { color: var(--red); background: rgba(248, 113, 113, .10); border-color: rgba(248, 113, 113, .38); }
+  .conv-ic.warn { color: var(--amber); background: rgba(251, 191, 36, .10); border-color: rgba(251, 191, 36, .38); }
+  .conv-main { flex: 1; min-width: 0; }
+  .conv-goal { font-size: 12.5px; line-height: 1.45; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .conv-sub { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--dim); margin-top: 3px; }
+  .conv-sub .cm-task { font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv-sub .dot { opacity: .55; }
+
+  /* 右栏：功能列表（比 .rpanel 更具体，保证长列表可滚动） */
+  .rpanel.feature-panel { overflow: auto; padding: 8px 10px 14px; }
+  .feat-group { color: var(--dim); font-size: 11px; letter-spacing: .5px; padding: 10px 8px 4px; }
+  .feat {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 9px 10px;
+  }
+  .feat:hover { background: var(--panel-2); border-color: var(--line); }
+  .feat-ic { flex: 0 0 auto; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 7px; background: var(--panel-2); font-size: 14px; }
+  .feat-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 12.5px; color: var(--text); }
+  .feat-tx small { color: var(--dim); font-size: 10.5px; }
+  .feat-ar { color: var(--dim); font-size: 15px; }
+
+  /* 窄窗口：先收侧栏，保证中间对话流不被挤扁 */
+  @media (max-width: 1280px) {
+    .main { grid-template-columns: 232px minmax(0, 1fr) 330px; }
+    .topbar .who { display: none; }
+  }
+  @media (max-width: 1040px) {
+    .main { grid-template-columns: 206px minmax(0, 1fr) 288px; }
+    .brand { font-size: 13px; }
+    .ws-btn { max-width: 180px; }
+  }
+
+  /* 中栏：历史对话回放 */
+  .conv-replay-head { display: flex; align-items: center; gap: 8px; border-bottom: 1px dashed var(--line); padding-bottom: 8px; color: var(--dim); font-size: 12px; }
+  .conv-replay-head b { color: var(--text); font-weight: 600; font-size: 13px; }
+  .chat-replay { display: flex; flex-direction: column; gap: 6px; }
 
   /* 左栏：工作区 */
   .ws-item {
@@ -227,7 +321,8 @@
   .code-meta { flex: 0 0 auto; padding: 5px 12px; font-size: 11px; color: var(--dim); border-bottom: 1px solid var(--line); }
 
   /* 右栏：文件 / 历史 / 设置 三分区 */
-  .rtabs { gap: 4px; align-items: center; padding: 6px 10px; }
+  .rtabs { gap: 4px; align-items: center; padding: 6px 10px; overflow: hidden; }
+  .rtabs .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
   .rtab {
     font-size: 12px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
     border: 1px solid transparent; background: transparent; color: var(--dim);
@@ -345,6 +440,20 @@
   .arena-rank.win { color: var(--green); font-weight: 600; }
   .arena-cand pre { max-height: 200px; overflow: auto; font-size: 11px; line-height: 1.5; margin: 6px 0 0; color: var(--dim); white-space: pre-wrap; word-break: break-word; }
   .arena-detail { margin: 0 0 10px; }
+  /* 集群：4×4 槽位网格 + 预算条 */
+  .fleet-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }
+  .fleet-slot { border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; background: var(--panel-2); }
+  .fleet-slot.writer { border-left: 3px solid var(--cyan); }
+  .fleet-slot.scout { border-left: 3px solid var(--purple); }
+  .fleet-slot.bad { border-color: #7f1d1d; }
+  .fleet-slot.ok { border-color: #14532d; }
+  .fleet-slot-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .fleet-slot-id { font-family: Consolas, monospace; font-size: 12px; }
+  .fleet-slot-goal { color: var(--dim); font-size: 11px; line-height: 1.5; margin-top: 4px; word-break: break-word; }
+  .fleet-paths { font-family: Consolas, monospace; font-size: 10.5px; color: var(--dim); margin-top: 3px; word-break: break-all; }
+  .fleet-budget { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 6px 0 10px; }
+  .fleet-budget > span { display: block; height: 100%; background: var(--cyan); }
+  .fleet-budget.warn > span { background: var(--red); }
   .board-actions button { padding: 5px 10px; font-size: 12px; }
   .board-diverge { display: flex; gap: 8px; margin-bottom: 10px; }
   .board-diverge input { flex: 1; min-width: 0; }
@@ -388,7 +497,29 @@
 <body>
 
 <div class="topbar">
-  <h1>💻 编程沙箱 <span>/ 她的编程团队</span></h1>
+  <div class="brand">💻 编程沙箱</div>
+  <!-- 工作区切换：仿 Trae 的项目下拉，点开可打开文件夹 / 新建 / 切其他工作区 -->
+  <div class="ws-switch">
+    <button class="ws-btn" onclick="toggleWsMenu(event)" title="切换工作区">
+      <span>📁</span>
+      <span class="ws-name" id="ws-current">（未选工作区）</span>
+      <span class="ws-caret">▾</span>
+    </button>
+    <div class="ws-menu" id="ws-menu" onclick="event.stopPropagation()">
+      <div class="ws-menu-acts">
+        <button onclick="closeWsMenu();openImportModal()"><span>📂</span> 打开本地文件夹</button>
+        <button onclick="closeWsMenu();revealDir()"><span>🖥</span> 在文件管理器打开</button>
+        <button onclick="closeWsMenu();openVscode()"><span>🛠</span> 用 VS Code 打开</button>
+      </div>
+      <div class="ws-menu-new">
+        <input type="text" id="ws-new-id" placeholder="新建工作区（字母数字_-）" onkeydown="if(event.key==='Enter')createWorkspace()">
+        <button class="primary" onclick="createWorkspace()">创建</button>
+      </div>
+      <div class="ws-menu-sep">最近工作区</div>
+      <div class="ws-menu-list" id="ws-menu-list"><div class="empty">还没有工作区</div></div>
+      <div id="ws-hint" class="ws-hint" style="display:none;"></div>
+    </div>
+  </div>
   <span class="who" id="who">…</span>
   <div class="spacer"></div>
   <div class="trust">
@@ -399,16 +530,12 @@
       <button data-lv="auto" onclick="setTrust('auto')" title="放手：不再逐次确认，直接执行">放手</button>
     </div>
   </div>
-  <button class="primary" onclick="openPlans()" title="按方向让团队给方案：选一条后再交给 5 人格下派任务">👀 看看方案</button>
-  <button onclick="openBoard()" title="任务板：点子 → 验证 → 实现，一键开跑">📋 任务板</button>
+  <button class="primary" onclick="openPlans()" title="按方向让团队给方案：选一条后再交给 5 人格下派任务">👀 看方案</button>
   <div class="menu-wrap">
     <button onclick="toggleMoreMenu(event)" title="更多入口">⋯</button>
     <div class="menu-pop" id="more-menu">
-      <button onclick="revealDir()">📂 打开目录</button>
-      <button onclick="openVscode()">🛠 VS Code</button>
       <button onclick="openBoard('project')">🧠 项目记忆</button>
-      <button onclick="openBoard('review')">🔎 团队评审</button>
-      <button onclick="openBoard('discuss')">🗣 团队开会</button>
+      <button onclick="openBoard('runs')">🕘 运行记录</button>
       <div class="sep"></div>
       <button onclick="location.href='/research.html'">🔬 研究平台</button>
       <button onclick="location.href='/'">← 返回主界面</button>
@@ -417,23 +544,22 @@
 </div>
 
 <div class="main">
-  <!-- 左：工作区 / 任务 -->
-  <div class="col">
-    <div class="col-head">🗂 工作区 <span class="sub" id="ws-count"></span></div>
-    <div class="col-body">
-      <div class="new-ws">
-        <input type="text" id="new-taskid" placeholder="新任务名（字母数字_-）">
-        <button class="primary" onclick="createWorkspace()">＋</button>
-      </div>
-      <button class="primary" onclick="openImportModal()" style="width:100%;margin-bottom:10px;">📂 导入本地目录</button>
-      <div id="ws-list"><div class="empty">还没有工作区</div></div>
-      <div id="ws-hint" class="ws-hint" style="display:none;"></div>
+  <!-- 左：新对话 + 历史对话（仿 Trae 的任务列表） -->
+  <div class="col left-col">
+    <div class="left-actions">
+      <button class="new-chat-btn" onclick="newChat()">＋ 新建对话</button>
     </div>
+    <div class="left-sec">
+      <span>🕘 最近对话</span>
+      <span class="cnt" id="conv-count">0</span>
+      <button class="mini" onclick="loadConversations()" title="刷新对话列表">↻</button>
+    </div>
+    <div class="conv-list" id="conv-list"><div class="empty">还没有对话记录</div></div>
   </div>
 
   <!-- 中：对话流 -->
   <div class="col">
-    <div class="col-head">💬 执行对话流 <span class="sub" id="loop-state">空闲</span><button class="rtab" onclick="newChat()" title="清空当前对话流，开新的一段（历史仍可在右侧回放）">＋ 新对话</button></div>
+    <div class="col-head">💬 执行对话流 <span class="sub" id="loop-state">空闲</span></div>
     <div class="chat" id="chat">
       <div class="msg sys">在下面写下目标，她会带着编码工具自己迭代到通过判据。<br>每一步的模型正文、工具调用与结果都会实时落在这一栏。</div>
     </div>
@@ -445,8 +571,8 @@
         <button onclick="toggleCustomApi()" title="填写并启用自定义API（OpenAI 兼容），底模选 custom 时生效">⚙ 自定义API</button>
         <label title="DeepSeek 只有开/关两档，没有低/中/高；qwen 是常开 CoT，关不掉">思考
           <select id="c-thinking">
+            <option value="disabled" selected>关</option>
             <option value="enabled">开</option>
-            <option value="disabled">关</option>
           </select>
         </label>
         <label>最大轮数
@@ -465,16 +591,57 @@
     </div>
   </div>
 
-  <!-- 右：文件 / 历史 / 设置 三分区 -->
+  <!-- 右：功能区（看方案 / 讨论 / 评审 / 任务 / 文件 / 设置） -->
   <div class="col">
     <div class="col-head rtabs" id="rtabs">
-      <button class="rtab active" data-rtab="files" onclick="switchRightTab('files')">📁 文件</button>
+      <button class="rtab active" data-rtab="features" onclick="switchRightTab('features')">🧭 功能</button>
+      <button class="rtab" data-rtab="files" onclick="switchRightTab('files')">📁 文件</button>
       <button class="rtab" data-rtab="history" onclick="switchRightTab('history')">🕘 历史</button>
       <button class="rtab" data-rtab="settings" onclick="switchRightTab('settings')">⚙ 设置</button>
       <span class="sub" id="tree-note"></span>
     </div>
 
-    <div class="rpanel" id="rp-files">
+    <div class="rpanel feature-panel" id="rp-features">
+      <div class="feat-group">创作与方案</div>
+      <button class="feat" onclick="openPlans()">
+        <span class="feat-ic">👀</span><span class="feat-tx">看方案<small>按方向让团队给方案</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="openBoard('discuss')">
+        <span class="feat-ic">🗣</span><span class="feat-tx">团队开会<small>多角色讨论并落结论</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="openBoard('review')">
+        <span class="feat-ic">🔎</span><span class="feat-tx">团队评审<small>逐条抓代码 / 方案问题</small></span><span class="feat-ar">›</span>
+      </button>
+      <div class="feat-group">任务与运行</div>
+      <button class="feat" onclick="openBoard('tasks')">
+        <span class="feat-ic">📋</span><span class="feat-tx">任务板<small>点子 → 验证 → 实现</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="openBoard('project')">
+        <span class="feat-ic">🧠</span><span class="feat-tx">项目记忆<small>项目状态 / 下一步 / 已知坑</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="openBoard('runs')">
+        <span class="feat-ic">🕘</span><span class="feat-tx">运行记录<small>回放每次执行的事件流</small></span><span class="feat-ar">›</span>
+      </button>
+      <div class="feat-group">高级</div>
+      <button class="feat" onclick="openBoard('arena')">
+        <span class="feat-ic">⚔</span><span class="feat-tx">竞技场<small>同题多写手比赛取优</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="openBoard('fleet')">
+        <span class="feat-ic">🧬</span><span class="feat-tx">集群<small>4 写手 + 12 侦察并行</small></span><span class="feat-ar">›</span>
+      </button>
+      <div class="feat-group">工作区</div>
+      <button class="feat" onclick="switchRightTab('files')">
+        <span class="feat-ic">📁</span><span class="feat-tx">文件<small>浏览工作区文件与代码</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="openImportModal()">
+        <span class="feat-ic">📥</span><span class="feat-tx">导入本地目录<small>把已有项目拉进沙箱</small></span><span class="feat-ar">›</span>
+      </button>
+      <button class="feat" onclick="switchRightTab('settings')">
+        <span class="feat-ic">⚙</span><span class="feat-tx">设置<small>底模 / 判据 / 自定义 API</small></span><span class="feat-ar">›</span>
+      </button>
+    </div>
+
+    <div class="rpanel" id="rp-files" style="display:none;">
       <div class="tree" id="tree"><div class="empty">选个工作区</div></div>
       <div class="tabs" id="tabs"></div>
       <div class="code-meta" id="code-meta">未打开文件</div>
@@ -675,6 +842,7 @@
         <button class="board-tab" data-tab="discuss" onclick="switchBoardTab('discuss')">🗣 讨论</button>
         <button class="board-tab" data-tab="runs" onclick="switchBoardTab('runs')">📈 运行</button>
         <button class="board-tab" data-tab="arena" onclick="switchBoardTab('arena')">⚔ 竞技场</button>
+        <button class="board-tab" data-tab="fleet" onclick="switchBoardTab('fleet')">🧬 集群</button>
       </div>
       <div class="spacer"></div>
       <button onclick="refreshBoard()">刷新</button>
@@ -706,11 +874,13 @@
         <span class="hint" id="discuss-hint">填一个议题，让她的团队开会：发言 → 定向反驳 → 立场表决 → 主控归纳。</span>
         <button class="primary" id="btn-discuss" onclick="runDiscuss()">🗣 让团队开会</button>
         <button class="primary" id="btn-discuss-agent" onclick="runDiscussToAgent()" title="团队先开会得出共识与动作，再把结论交给本机 Claude Code 在当前工作区里落地">🚀 开会并执行</button>
+        <button id="btn-direct-agent" onclick="runDirectToAgent()" title="跳过开会，直接把这句话交给 Claude Code 执行：一句话能干完的事不用开十分钟会">⚡ 直接执行</button>
       </div>
       <div id="discuss-result"><div class="empty">还没开会。</div></div>
     </div>
     <div class="board-pane" id="board-runs" style="display:none;"><div class="empty">加载中…</div></div>
     <div class="board-pane" id="board-arena" style="display:none;"><div class="empty">加载中…</div></div>
+    <div class="board-pane" id="board-fleet" style="display:none;"><div class="empty">加载中…</div></div>
   </div>
 </div>
 
@@ -746,7 +916,7 @@ let pendingToolCard = null;                     // 正在跑的工具卡（无 i
 let toolCards = new Map();                      // tool_call_id → 工具卡：同一条响应里的并发调用各配各的
 let seenApprovals = {};                         // 已渲染过的审批 requestId
 let CA_API_HAS_KEY = false;                     // 自定义API：服务端已存有真实密钥（表单留空即沿用）
-let RIGHT_TAB = 'files';                        // 右栏分区：files / history / settings
+let RIGHT_TAB = 'features';                     // 右栏分区：features / files / history / settings
 let HIST_TAB = 'runs';                          // 历史分区：runs（运行回放）/ files（文件改动）
 let RUNS = [];                                  // 最近的闭环运行（倒序）
 let FILE_CHANGES = [];                          // 文件改动账本（倒序）
@@ -784,6 +954,10 @@ function esc(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+// 属性值转义：比 esc 多管引号，避免目标里的 " 把 title/属性提前截断
+function esca(s) {
+  return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 // 把值安全地嵌进内联 onclick 的 JS 字符串字面量（路径可能含单引号/反斜杠）
 function jsq(s) {
   return String(s == null ? '' : s)
@@ -816,6 +990,7 @@ async function boot() {
   const active = parseKey(ACTIVE_FILE);
   const first = (active.taskId ? active.taskId : (TASKS[0] && TASKS[0].taskId)) || '';
   if (first) await selectTask(first);
+  await loadConversations();
 
   connectWs();
   loadPendingApprovals();
@@ -989,17 +1164,52 @@ function currentWorkspaceDir() {
   return (w && w.dir) ? String(w.dir) : '';
 }
 
+// 工作区头像：首字母 + 稳定配色（仿 Trae 的最近项目色块）
+const WS_AVATAR_COLORS = ['#1d4ed8', '#0e7490', '#065f46', '#6d28d9', '#b45309', '#be185d', '#0f766e', '#4338ca'];
+
+function wsAvatar(name) {
+  const text = String(name || '?');
+  let hash = 0;
+  for (const ch of text) hash = (hash * 31 + ch.charCodeAt(0)) % 9973;
+  const letter = (text.match(/[A-Za-z0-9\u4e00-\u9fa5]/) || ['?'])[0];
+  return { letter: letter.toUpperCase(), color: WS_AVATAR_COLORS[hash % WS_AVATAR_COLORS.length] };
+}
+
 function renderWorkspaces() {
-  const box = document.getElementById('ws-list');
-  document.getElementById('ws-count').textContent = TASKS.length ? TASKS.length + ' 个' : '';
-  if (!TASKS.length) { box.innerHTML = '<div class="empty">还没有工作区</div>'; renderWorkspaceHint(); return; }
-  box.innerHTML = TASKS.map(w => `<div class="ws-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${jsq(w.taskId)}')" title="${esc(w.dir || '')}">
-    <button class="w-del" title="删除工作区" onclick="event.stopPropagation();deleteWorkspace('${jsq(w.taskId)}')">✕</button>
-    <div class="w-name">${esc(w.taskId)}</div>
-    <div class="w-meta">${w.gitReady ? 'git 就绪' : '未初始化'} · ${esc((w.mtime || '').replace('T', ' ').slice(5, 16))}</div>
-    <div class="w-path">${esc(w.dir || '')}</div>
-  </div>`).join('');
+  const cur = document.getElementById('ws-current');
+  if (cur) { cur.textContent = CURRENT_TASK || '选择工作区'; cur.title = currentWorkspaceDir(); }
+  const box = document.getElementById('ws-menu-list');
+  if (!box) { renderWorkspaceHint(); return; }
+  if (!TASKS.length) {
+    box.innerHTML = '<div class="empty">还没有工作区，点上面「打开本地文件夹」或新建一个</div>';
+    renderWorkspaceHint();
+    return;
+  }
+  box.innerHTML = TASKS.map(w => {
+    const av = wsAvatar(w.taskId);
+    return `<div class="ws-menu-item${w.taskId === CURRENT_TASK ? ' active' : ''}" onclick="selectTask('${jsq(w.taskId)}')" title="${esca(w.dir || '')}">
+    <span class="wm-ic" style="background:${av.color}">${esc(av.letter)}</span>
+    <span class="wm-main">
+      <div class="wm-name">${esc(w.taskId)}</div>
+      <div class="wm-path">${esc(w.dir || '')} · ${esc((w.mtime || '').replace('T', ' ').slice(5, 16))}</div>
+    </span>
+    ${w.taskId === CURRENT_TASK ? '<span class="wm-check">✓</span>' : ''}
+    <button class="wm-del" title="删除工作区" onclick="event.stopPropagation();deleteWorkspace('${jsq(w.taskId)}')">✕</button>
+  </div>`;
+  }).join('');
   renderWorkspaceHint();
+}
+
+// 顶栏工作区下拉：点按钮展开，点空白收起（按钮自身 stopPropagation）
+function closeWsMenu() {
+  const menu = document.getElementById('ws-menu');
+  if (menu) menu.classList.remove('open');
+}
+
+function toggleWsMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = document.getElementById('ws-menu');
+  if (menu) menu.classList.toggle('open');
 }
 
 // 删除工作区：导入目录只摘 junction 链接，源目录不动；真实目录才递归删
@@ -1026,19 +1236,22 @@ async function deleteWorkspace(taskId) {
       if (TASKS[0]) await selectTask(TASKS[0].taskId);
       else renderTrust();
     }
+    await loadConversations();
     if (RIGHT_TAB === 'settings') renderSettings();
   } catch (e) { toast(e.message, true); }
 }
 
 // ===== 右栏：文件 / 历史 / 设置 三分区 =====
 function switchRightTab(name) {
-  RIGHT_TAB = name || 'files';
+  RIGHT_TAB = (name === 'features' || name === 'files' || name === 'history' || name === 'settings') ? name : 'features';
   document.querySelectorAll('#rtabs .rtab').forEach(b => b.classList.toggle('active', b.dataset.rtab === RIGHT_TAB));
+  document.getElementById('rp-features').style.display = RIGHT_TAB === 'features' ? 'flex' : 'none';
   document.getElementById('rp-files').style.display = RIGHT_TAB === 'files' ? 'flex' : 'none';
   document.getElementById('rp-history').style.display = RIGHT_TAB === 'history' ? 'flex' : 'none';
   document.getElementById('rp-settings').style.display = RIGHT_TAB === 'settings' ? 'flex' : 'none';
   const note = document.getElementById('tree-note');
-  note.textContent = RIGHT_TAB === 'files' ? (CURRENT_TASK || '') : (RIGHT_TAB === 'history' ? '按运行回放' : '');
+  note.textContent = RIGHT_TAB === 'files' ? (CURRENT_TASK || '')
+    : (RIGHT_TAB === 'history' ? '按运行回放' : (RIGHT_TAB === 'features' ? '点一项进入' : ''));
   if (RIGHT_TAB === 'history') loadHistoryPanel();
   if (RIGHT_TAB === 'settings') renderSettings();
 }
@@ -1065,7 +1278,110 @@ function reloadHistoryPanel() {
   toast('已刷新');
 }
 
-// ---- 历史：运行回放 ----
+// ---- 左栏：历史对话（仿 Trae 的任务列表）----
+// 数据源仍是闭环运行记录（data/coding/loop_runs.json），只按「我名下的工作区」过滤；
+// 点一条就在中间栏回放那轮的事件流，不再挤占右栏历史。
+let CONVERSATIONS = [];
+let SELECTED_RUN = '';
+let CONV_LOADING = false;
+
+async function loadConversations() {
+  const box = document.getElementById('conv-list');
+  if (!box || CONV_LOADING) return;
+  CONV_LOADING = true;
+  try {
+    const st = await api('/api/coding/loop/status');
+    const mine = new Set(TASKS.map(t => t.taskId));
+    CONVERSATIONS = (Array.isArray(st.recent) ? st.recent : [])
+      .filter(r => r && r.id && mine.has(r.taskId))
+      .slice(0, 40);
+    renderConversations();
+  } catch (e) {
+    if (!CONVERSATIONS.length) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  } finally {
+    CONV_LOADING = false;
+  }
+}
+
+function renderConversations() {
+  const box = document.getElementById('conv-list');
+  if (!box) return;
+  const cnt = document.getElementById('conv-count');
+  if (cnt) cnt.textContent = String(CONVERSATIONS.length);
+  if (!CONVERSATIONS.length) {
+    box.innerHTML = '<div class="empty">还没有对话记录。<br>写个目标开跑，历史会留在这里。</div>';
+    return;
+  }
+  // 左侧每条对话：圆形状态图标 + 一行目标 + 一行「状态 · 工作区 · 时间」，仿 Trae 的任务列表
+  const ICONS = {
+    running: ['▶', 'warn'], awaiting_input: ['?', 'warn'],
+    passed: ['✓', 'ok'], failed: ['✕', 'bad'], stopped: ['■', ''], error: ['!', 'bad']
+  };
+  const LABELS = {
+    running: '执行中', awaiting_input: '等你回答', passed: '通过',
+    failed: '未通过', stopped: '已停止', error: '出错'
+  };
+  box.innerHTML = CONVERSATIONS.map(r => {
+    const [icon, lv] = ICONS[r.status] || ['•', ''];
+    const label = LABELS[r.status] || (r.status || '未知');
+    return `<div class="conv-item${r.id === SELECTED_RUN ? ' active' : ''}" onclick="openConversation('${jsq(r.id)}')" title="${esca(r.goal || '')}">
+      <div class="conv-ic ${lv}">${icon}</div>
+      <div class="conv-main">
+        <div class="conv-goal">${esc(r.goal || '（无目标）')}</div>
+        <div class="conv-sub">
+          <span>${esc(label)}</span><span class="dot">·</span>
+          <span class="cm-task">${esc(r.taskId || '')}</span><span class="dot">·</span>
+          <span>${esc((r.startedAt || '').replace('T', ' ').slice(5, 16))}</span>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// 在中间栏回放一次历史对话（只读，不重新执行）
+async function openConversation(runId) {
+  const run = CONVERSATIONS.find(r => r.id === runId);
+  if (!run) return;
+  if (RUNNING || STOPPING) { toast('这轮还在跑，结束再看回放', true); return; }
+  SELECTED_RUN = runId;
+  renderConversations();
+  if (run.taskId && run.taskId !== CURRENT_TASK) {
+    try { await selectTask(run.taskId); } catch (e) { /* 工作区可能已删，仍允许看回放 */ }
+  }
+  const chat = document.getElementById('chat');
+  if (!chat) return;
+  const head = `<div class="conv-replay-head"><b>${esc(run.goal || '（无目标）')}</b>
+    ${statusBadge(run.status)}
+    <span>${esc(run.taskId || '')} · ${esc((run.startedAt || '').replace('T', ' ').slice(0, 16))}</span>
+    <span style="margin-left:auto">${esc(run.id)}</span></div>`;
+  chat.innerHTML = head + '<div class="empty">加载事件流…</div>';
+  try {
+    const data = await api('/api/coding/runs/' + encodeURIComponent(runId) + '?limit=2000');
+    const events = Array.isArray(data.events) ? data.events : [];
+    chat.innerHTML = head + '<div class="chat-replay">'
+      + (events.length ? events.map(renderEvent).join('') : '<div class="empty">没有可回放的事件</div>')
+      + '</div>';
+    chat.scrollTop = 0;
+  } catch (e) {
+    chat.innerHTML = head + `<div class="empty">回放失败：${esc(e.message)}</div>`;
+  }
+}
+
+// 从回放切回实时流（发新目标前调用）
+function resetLiveChat() {
+  const chat = document.getElementById('chat');
+  if (chat) {
+    chat.innerHTML = '<div class="msg sys">在下面写下目标，她会带着编码工具自己迭代到通过判据。<br>每一步的模型正文、工具调用与结果都会实时落在这一栏。</div>';
+  }
+}
+
+function ensureLiveChat() {
+  if (!SELECTED_RUN) return;
+  SELECTED_RUN = '';
+  resetLiveChat();
+  renderConversations();
+}
+
 async function loadRuns() {
   const box = document.getElementById('hist-runs');
   box.innerHTML = '<div class="empty">加载中…</div>';
@@ -1257,15 +1573,16 @@ function deleteCurrentWorkspace() {
 }
 
 async function createWorkspace() {
-  const input = document.getElementById('new-taskid');
-  const taskId = input.value.trim();
-  if (!taskId) { toast('先填任务名', true); return; }
+  const input = document.getElementById('ws-new-id') || document.getElementById('new-taskid');
+  const taskId = (input && input.value || '').trim();
+  if (!taskId) { toast('先填工作区名', true); if (input) input.focus(); return; }
   try {
     const r = await post('/api/coding/workspace/create', { taskId });
     if (r.success === false) throw new Error(r.error || '创建失败');
-    input.value = '';
+    if (input) input.value = '';
     await loadWorkspaces();
     await selectTask(r.taskId || taskId);
+    await loadConversations();
     toast('工作区已就绪');
   } catch (e) { toast(e.message, true); }
 }
@@ -1285,6 +1602,10 @@ async function selectTask(taskId) {
   // 右栏停在历史/设置时，切工作区要把内容跟着换过来
   if (RIGHT_TAB === 'history') { REPLAY_RUN = ''; loadHistoryPanel(); }
   if (RIGHT_TAB === 'settings') renderSettings();
+  // 选完工作区收起下拉，并刷新左侧对话高亮
+  const wsMenu = document.getElementById('ws-menu');
+  if (wsMenu) wsMenu.classList.remove('open');
+  renderConversations();
 }
 
 async function loadTrust() {
@@ -1614,11 +1935,13 @@ function hydrateCurrent(cur) {
 }
 
 // 新开对话：只清空当前工作区的对话流，不删后端任何记录——每次运行都有独立 runId 与转录，
-// 右侧「历史」随时可回放。执行中 / 等回答时不允许清（否则提问卡和停止入口一起消失）。
+// 左侧「最近对话」与右栏「历史」随时可回放。执行中 / 等回答时不允许清（否则提问卡和停止入口一起消失）。
 function newChat() {
   if (RUNNING) { toast('正在执行，先点停止再开新对话', true); return; }
-  if (!confirm('清空当前对话流，开一段新对话？\n本次运行记录仍可在右侧「历史」里回放。')) return;
-  document.getElementById('chat').innerHTML = '<div class="msg sys">在下面写下目标，她会带着编码工具自己迭代到通过判据。<br>每一步的模型正文、工具调用与结果都会实时落在这一栏。</div>';
+  if (!confirm('清空当前对话流，开一段新对话？\n本次运行记录仍可在左侧「最近对话」里回放。')) return;
+  SELECTED_RUN = '';
+  resetLiveChat();
+  renderConversations();
   // 清屏后旧的工具卡 / 审批去重表都不能再指向已移除的 DOM 节点
   toolCards.clear();
   pendingToolCard = null;
@@ -1641,12 +1964,13 @@ function setRunning(running) {
 async function sendGoal() {
   const goal = document.getElementById('c-goal').value.trim();
   if (!goal) { toast('先写目标', true); return; }
-  if (!CURRENT_TASK) { toast('先在左边选一个工作区', true); return; }
+  if (!CURRENT_TASK) { toast('先在上方选择工作区', true); return; }
+  ensureLiveChat();
   const body = {
     taskId: CURRENT_TASK,
     goal,
     model: document.getElementById('c-model').value || undefined,
-    thinking: document.getElementById('c-thinking').value || 'enabled',
+    thinking: document.getElementById('c-thinking').value || 'disabled',
     maxIterations: parseInt(document.getElementById('c-iters').value, 10) || 5,
     passCommand: document.getElementById('c-pass').value.trim()
   };
@@ -1691,6 +2015,9 @@ function connectWs() {
   WS.onmessage = (ev) => {
     let data;
     try { data = JSON.parse(ev.data); } catch (e) { return; }
+    // 集群事件自带 type=fleet-xxx（AgentFleet.emit 的事件名会覆盖外层 type），
+    // 不能落到 handleCodingEvent 的 kind 分支里。
+    if (typeof data.type === 'string' && data.type.indexOf('fleet-') === 0) { handleFleetEvent(data); return; }
     if (data.type === 'coding-event') { handleCodingEvent(data); return; }
     if (data.type === 'tool-confirm-request') {
       // 只处理属于当前登录用户的编码审批（其它审批归主界面弹窗）
@@ -1709,6 +2036,10 @@ function handleCodingEvent(ev) {
   switch (ev.kind) {
     case 'run_start':
       STOPPING = false;
+      // 正在看历史回放时开了新跑：先把回放清掉，再落实时流
+      if (SELECTED_RUN) resetLiveChat();
+      SELECTED_RUN = '';
+      renderConversations();
       addSys(`闭环启动：${ev.goal}（底模 ${ev.model === 'custom' ? '自定义API' : ev.model} · 最多 ${ev.maxIterations} 轮 · 信任档 ${ev.trust}）`);
       setRunning(true);
       break;
@@ -1762,6 +2093,7 @@ function handleCodingEvent(ev) {
       addSys(`闭环结束：${label}${ev.rolledBackTo ? '（已回滚到 ' + ev.rolledBackTo.slice(0, 8) + '）' : ''}`, ev.status !== 'passed');
       if (ev.error) addSys(ev.error, true);
       loadTree();
+      loadConversations();
       const tab = parseKey(ACTIVE_FILE);
       if (tab.taskId === CURRENT_TASK && tab.path) openFile(tab.path);
       break;
@@ -1825,6 +2157,7 @@ async function confirmImport() {
     closeImportModal();
     await loadWorkspaces();
     await selectTask(r.taskId || taskId);
+    await loadConversations();
     toast(r.warning ? `目录已导入，但${r.warning}` : '目录已导入为工作区');
   } catch (e) { hint.textContent = e.message; hint.style.color = 'var(--red)'; }
 }
@@ -1871,10 +2204,11 @@ function closeBoard() {
   document.getElementById('board-modal').classList.remove('open');
   stopBoardPoll();
   stopArenaPoll();
+  stopFleetPoll();
 }
 
 function switchBoardTab(tab) {
-  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'discuss' || tab === 'runs' || tab === 'arena') ? tab : 'tasks';
+  BOARD_TAB = (tab === 'ideas' || tab === 'project' || tab === 'review' || tab === 'discuss' || tab === 'runs' || tab === 'arena' || tab === 'fleet') ? tab : 'tasks';
   document.querySelectorAll('#board-modal .board-tab').forEach(b => {
     b.classList.toggle('on', b.getAttribute('data-tab') === BOARD_TAB);
   });
@@ -1890,12 +2224,16 @@ function switchBoardTab(tab) {
   if (runsPane) runsPane.style.display = BOARD_TAB === 'runs' ? '' : 'none';
   const arenaPane = document.getElementById('board-arena');
   if (arenaPane) arenaPane.style.display = BOARD_TAB === 'arena' ? '' : 'none';
+  const fleetPane = document.getElementById('board-fleet');
+  if (fleetPane) fleetPane.style.display = BOARD_TAB === 'fleet' ? '' : 'none';
   // 项目记忆是低频只读，只在切到该项目 Tab 时拉一次，不进 refreshBoard、不轮询。
   if (BOARD_TAB === 'project') renderProjectPane();
   // 运行记录同理：切到才拉，评审面板切到时不自动发起（等用户粘代码）。
   if (BOARD_TAB === 'runs') renderRunsPane();
   // 竞技场：切到才拉；只在有比赛在跑时自轮询。
   if (BOARD_TAB === 'arena') renderArenaPane(); else stopArenaPoll();
+  // 集群：切到才拉；有集群在跑/暂停时自轮询。
+  if (BOARD_TAB === 'fleet') renderFleetPane(); else stopFleetPoll();
 }
 
 // 有闭环在跑才轮询（2.5s）；抽屉关了或全空闲就停，避免空转。
@@ -1911,7 +2249,11 @@ function stopBoardPoll() {
 }
 
 function refreshBoard() {
-  return Promise.all([renderTaskBoard(), renderIdeaBoard()]);
+  const base = Promise.all([renderTaskBoard(), renderIdeaBoard()]);
+  // 顶部「刷新」按当前 Tab 刷新对应面板：竞技场/集群是独立数据源，不能只刷任务板。
+  if (BOARD_TAB === 'arena') base.then(() => renderArenaPane());
+  if (BOARD_TAB === 'fleet') base.then(() => renderFleetPane());
+  return base;
 }
 
 async function renderTaskBoard(loopStatus) {
@@ -2400,6 +2742,45 @@ async function runDiscussToAgent() {
   }
 }
 
+// ⚡ 直接执行：跳过五人格开会，把这句话原样交给 Claude Code。
+// 「写个 hello 跑通」这种一句话的活，开会十段发言纯属把简单事拖长。
+async function runDirectToAgent() {
+  if (DISCUSSING) { toast('上一轮还在跑，等它结束再点。', true); return; }
+  const hint = document.getElementById('discuss-hint');
+  const resultEl = document.getElementById('discuss-result');
+  const topicInput = document.getElementById('discuss-topic');
+  const contextInput = document.getElementById('discuss-context');
+  const btn = document.getElementById('btn-discuss');
+  const btnAgent = document.getElementById('btn-discuss-agent');
+  const btnDirect = document.getElementById('btn-direct-agent');
+  const topic = topicInput ? String(topicInput.value || '').trim() : '';
+  const context = contextInput ? String(contextInput.value || '').trim() : '';
+  if (!topic) { flagDiscussTopic(hint, topicInput, !!context); return; }
+  if (!CURRENT_TASK) {
+    if (hint) { hint.textContent = '先在左侧选一个工作区，Claude Code 要在里面改代码。'; hint.style.color = 'var(--red)'; }
+    toast('先选一个工作区', true);
+    return;
+  }
+  DISCUSSING = true;
+  [btn, btnAgent, btnDirect].forEach((el) => { if (el) el.disabled = true; });
+  if (topicInput) topicInput.classList.remove('field-error');
+  if (hint) { hint.textContent = '不开会，直接把任务交给 Claude Code…'; hint.style.color = 'var(--dim)'; }
+  try {
+    const prompt = context ? topic + '\n\n【补充说明】\n' + context : topic;
+    const res = await post('/api/coding/agents/start', { taskId: CURRENT_TASK, prompt, title: topic.slice(0, 60) });
+    if (res && res.success === false) throw new Error(res.error || res.message || '启动失败');
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '已直接交给 Claude Code（没有开会）。执行输出在中间对话流。', 'empty')); }
+    if (res && res.run) watchAgentRun(resultEl, res.run);
+    if (hint) { hint.textContent = 'Claude Code 已接手（跳过开会）' + (res && res.run && res.run.dir ? '（' + res.run.dir + '）' : '') + '。'; hint.style.color = 'var(--dim)'; }
+  } catch (e) {
+    if (resultEl) { resultEl.textContent = ''; resultEl.appendChild(boardEl('div', '直接执行失败：' + e.message, 'empty')); }
+    if (hint) { hint.textContent = '直接执行失败：' + e.message; hint.style.color = 'var(--red)'; }
+  } finally {
+    DISCUSSING = false;
+    [btn, btnAgent, btnDirect].forEach((el) => { if (el) el.disabled = false; });
+  }
+}
+
 // 执行阶段可见性：/agents/team 返回时 Claude Code 已启动，这里 2s 轮询这次 run 的状态，
 // 连续计时 + 终态（完成/失败/已停止）落地，避免只有一行「已启动」然后毫无反馈。
 function watchAgentRun(resultEl, run) {
@@ -2629,10 +3010,12 @@ function toggleMoreMenu(ev) {
   const menu = document.getElementById('more-menu');
   if (menu) menu.classList.toggle('open');
 }
-// 点空白处收起「⋯」菜单（按钮自身的 click 已被 stopPropagation 拦下）
+// 点空白处收起「⋯」菜单与工作区下拉（按钮自身的 click 已被 stopPropagation 拦下）
 document.addEventListener('click', () => {
   const menu = document.getElementById('more-menu');
   if (menu) menu.classList.remove('open');
+  const wsMenu = document.getElementById('ws-menu');
+  if (wsMenu) wsMenu.classList.remove('open');
 });
 
 function openPlans() {
@@ -2976,10 +3359,10 @@ function arenaNumber(id, value, min) {
 }
 
 function buildArenaForm() {
-  const form = boardEl('div', 'arena-form');
+  const form = boardEl('div', null, 'arena-form');
   form.id = 'arena-form';
 
-  const goalLine = boardEl('div', 'board-diverge');
+  const goalLine = boardEl('div', null, 'board-diverge');
   const input = boardEl('input');
   input.type = 'text';
   input.id = 'arena-goal';
@@ -2991,7 +3374,7 @@ function buildArenaForm() {
   goalLine.appendChild(btn);
   form.appendChild(goalLine);
 
-  const line = boardEl('div', 'arena-line');
+  const line = boardEl('div', null, 'arena-line');
   line.appendChild(boardEl('span', '人数', 'hint'));
   line.appendChild(arenaSelect('arena-n', [['2', '2 人'], ['3', '3 人'], ['4', '4 人'], ['5', '5 人']], '3'));
   line.appendChild(boardEl('span', '模型', 'hint'));
@@ -3002,7 +3385,7 @@ function buildArenaForm() {
   line.appendChild(arenaNumber('arena-iters', 8, 1));
   form.appendChild(line);
 
-  const baseLine = boardEl('div', 'arena-line');
+  const baseLine = boardEl('div', null, 'arena-line');
   baseLine.appendChild(boardEl('span', '起点工作区', 'hint'));
   const bases = [['', '空白仓（从零开始）']].concat(
     (TASKS || []).map(t => [t.taskId, t.taskId + (t.title ? '（' + t.title + '）' : '')])
@@ -3075,7 +3458,7 @@ function buildArenaRow(item) {
   if (item.error) main.appendChild(boardEl('div', item.error, 'board-desc'));
   row.appendChild(main);
 
-  const actions = boardEl('div', 'board-actions');
+  const actions = boardEl('div', null, 'board-actions');
   const detailBtn = boardEl('button', ARENA_DETAIL[item.id] ? '收起' : '看排名');
   detailBtn.type = 'button';
   detailBtn.onclick = () => toggleArenaDetail(item.id);
@@ -3094,7 +3477,7 @@ function buildArenaRow(item) {
 }
 
 function buildArenaDetail(comp) {
-  const box = boardEl('div', 'arena-detail');
+  const box = boardEl('div', null, 'arena-detail');
   const cands = Array.isArray(comp.candidates) ? comp.candidates.slice() : [];
   const ranking = Array.isArray(comp.ranking) ? comp.ranking : [];
   const ordered = [];
@@ -3106,8 +3489,8 @@ function buildArenaDetail(comp) {
   const list = ordered.concat(cands);
 
   list.forEach((cand, i) => {
-    const card = boardEl('div', 'arena-cand');
-    const head = boardEl('div', 'arena-cand-head');
+    const card = boardEl('div', null, 'arena-cand');
+    const head = boardEl('div', null, 'arena-cand-head');
     const isWinner = !!comp.winner && comp.winner === cand.taskId;
     head.appendChild(boardEl('span', (i + 1) + '. ' + (cand.name || cand.taskId),
       'arena-rank' + (isWinner ? ' win' : '')));
@@ -3209,6 +3592,383 @@ async function stopArena(id, btn) {
   } catch (e) {
     toast('停止失败：' + e.message, true);
     if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '停止'; }
+  }
+}
+
+// ===== Agent 集群（16 槽：4 写手 + 12 侦察）=====
+// 中枢只做规划/接线/合并；这里展示 manifest（派发前声明）、槽位状态、预算与告警。
+let FLEET_TIMER = null;
+let FLEET_LIST = [];
+let FLEET_OPEN = '';
+let FLEET_PENDING_RENDER = null;
+
+const FLEET_STATUS_LABEL = {
+  planned: '已规划', running: '在跑', paused: '已暂停', pausing: '暂停中',
+  done: '已完成', partial: '部分完成', failed: '失败', stopped: '已停止',
+  budget_exhausted: '预算耗尽'
+};
+const FLEET_SLOT_LABEL = {
+  idle: '待派发', queued: '排队中', blocked: '等依赖', running: '执行中',
+  merging: '合并中', merged: '已合并', done: '已完成', failed: '失败',
+  stopped: '已停止', violated: '越界', stalled: '心跳超时', conflict: '冲突',
+  budget_exhausted: '预算耗尽'
+};
+const FLEET_BUSY_STATUS = ['running', 'paused', 'pausing', 'budget_exhausted'];
+
+function stopFleetPoll() {
+  if (FLEET_TIMER) { clearInterval(FLEET_TIMER); FLEET_TIMER = null; }
+}
+
+function startFleetPoll() {
+  if (FLEET_TIMER) return;
+  FLEET_TIMER = setInterval(() => {
+    if (!isBoardOpen() || BOARD_TAB !== 'fleet') { stopFleetPoll(); return; }
+    renderFleetPane({ silent: true });
+  }, 3000);
+}
+
+// 集群事件：type 形如 fleet-merged / fleet-violation（AgentFleet.emit 的事件名）
+function handleFleetEvent(ev) {
+  const t = String((ev && ev.type) || '');
+  if (t === 'fleet-violation') {
+    toast('写手越界：' + ((ev.paths || []).join('、') || ev.taskId || ''), true);
+  } else if (t === 'fleet-budget_exhausted') {
+    toast('集群预算耗尽，未派发槽位已熔断', true);
+  } else if (t === 'fleet-merge_conflict') {
+    toast('合并冲突：' + (ev.taskId || ''), true);
+  } else if (t === 'fleet-finished') {
+    toast('集群结束：' + (FLEET_STATUS_LABEL[ev.status] || ev.status || ''));
+  }
+  if (!isBoardOpen() || BOARD_TAB !== 'fleet') return;
+  if (!FLEET_OPEN && ev.fleetId) FLEET_OPEN = ev.fleetId;
+  // 事件可能短时间连发（16 槽并发），合并成一次重绘
+  if (FLEET_PENDING_RENDER) return;
+  FLEET_PENDING_RENDER = setTimeout(() => {
+    FLEET_PENDING_RENDER = null;
+    renderFleetPane({ silent: true });
+  }, 400);
+}
+
+function fleetBadge(status, cls) {
+  const label = FLEET_STATUS_LABEL[status] || status || '未知';
+  return boardEl('span', label, 'board-badge' + (cls || ''));
+}
+
+function buildFleetForm() {
+  const form = boardEl('div', null, 'arena-form');
+  form.id = 'fleet-form';
+
+  const goalLine = boardEl('div', null, 'board-diverge');
+  const input = boardEl('input');
+  input.type = 'text';
+  input.id = 'fleet-goal';
+  input.placeholder = '集群目标：先拆成 4 个写手的写集 + 12 个侦察的读集';
+  const btn = boardEl('button', '🧠 规划', 'primary');
+  btn.type = 'button';
+  btn.onclick = () => planFleet(btn);
+  goalLine.appendChild(input);
+  goalLine.appendChild(btn);
+  form.appendChild(goalLine);
+
+  const line = boardEl('div', null, 'arena-line');
+  line.appendChild(boardEl('span', '写手', 'hint'));
+  line.appendChild(arenaSelect('fleet-writers', [['1', '1 个'], ['2', '2 个'], ['3', '3 个'], ['4', '4 个']], '4'));
+  line.appendChild(boardEl('span', '侦察', 'hint'));
+  line.appendChild(arenaSelect('fleet-scouts', [['0', '0 个'], ['4', '4 个'], ['8', '8 个'], ['12', '12 个']], '12'));
+  line.appendChild(boardEl('span', '全局 token', 'hint'));
+  line.appendChild(arenaNumber('fleet-budget', 600000, 10000));
+  form.appendChild(line);
+
+  const baseLine = boardEl('div', null, 'arena-line');
+  baseLine.appendChild(boardEl('span', '源工作区', 'hint'));
+  const bases = [['', '空白仓（从零开始）']].concat(
+    (TASKS || []).map(t => [t.taskId, t.taskId + (t.title ? '（' + t.title + '）' : '')])
+  );
+  baseLine.appendChild(arenaSelect('fleet-base', bases, ''));
+  baseLine.appendChild(boardEl('span', '写手各自复制一份独立工作区，只合并声明过的写集；侦察只读基座。', 'hint'));
+  form.appendChild(baseLine);
+  return form;
+}
+
+async function renderFleetPane(options) {
+  const pane = document.getElementById('board-fleet');
+  if (!pane) return;
+  let res;
+  try {
+    res = await api('/api/coding/fleet/list');
+  } catch (e) {
+    if (!(options && options.silent)) {
+      pane.textContent = '';
+      pane.appendChild(boardEl('div', '加载集群失败：' + e.message, 'empty'));
+    }
+    return;
+  }
+  FLEET_LIST = (res && res.fleets) || [];
+  if (res && (res.ok === false || res.success === false) && !FLEET_LIST.length) {
+    if (!(options && options.silent)) {
+      pane.textContent = '';
+      pane.appendChild(boardEl('div', '加载集群失败：' + (res.error || '未知错误'), 'empty'));
+    }
+    return;
+  }
+
+  // 表单只建一次：轮询重绘不能把用户正在输入的目标冲掉
+  let box = document.getElementById('fleet-list-box');
+  if (!box) {
+    pane.textContent = '';
+    pane.appendChild(buildFleetForm());
+    box = boardEl('div');
+    box.id = 'fleet-list-box';
+    pane.appendChild(box);
+  }
+  if (!FLEET_OPEN) {
+    const busy = FLEET_LIST.find(f => FLEET_BUSY_STATUS.indexOf(f.status) >= 0);
+    FLEET_OPEN = (busy || FLEET_LIST[0] || {}).id || '';
+  }
+  const current = FLEET_LIST.find(f => f.id === FLEET_OPEN) || FLEET_LIST[0] || null;
+  if (current && !FLEET_OPEN) FLEET_OPEN = current.id;
+
+  box.textContent = '';
+  if (!current) {
+    box.appendChild(boardEl('div', '还没开过集群。填好目标点「规划」，先看派发声明再决定是否开跑。', 'empty'));
+    stopFleetPoll();
+    return;
+  }
+  box.appendChild(boardEl('div', '当前集群 · ' + (current.id || ''), 'board-sec'));
+  box.appendChild(current.status === 'planned' ? buildFleetPlanned(current) : buildFleetDetail(current));
+
+  if (FLEET_LIST.length > 1) {
+    box.appendChild(boardEl('div', '最近集群（' + FLEET_LIST.length + ' 场）', 'board-sec'));
+    FLEET_LIST.forEach(item => box.appendChild(buildFleetRow(item, current.id === item.id)));
+  }
+
+  const busy = FLEET_LIST.some(f => FLEET_BUSY_STATUS.indexOf(f.status) >= 0);
+  if (busy) startFleetPoll(); else stopFleetPoll();
+}
+
+// 派发前声明：可直接改 JSON（writes/reads/commands/dependsOn），再交给中枢接线
+function buildFleetPlanned(fleet) {
+  const box = boardEl('div');
+  box.appendChild(boardEl('div', '派发前声明：写手只写自己 writes 里的路径，侦察只读；接线员会拒绝写集冲突。', 'board-sec'));
+  const ta = boardEl('textarea', null, 'review-target');
+  ta.id = 'fleet-manifests';
+  ta.value = JSON.stringify(fleet.manifests || [], null, 2);
+  box.appendChild(ta);
+
+  const row = boardEl('div', null, 'review-row');
+  row.appendChild(boardEl('span',
+    (fleet.maxWriters || 0) + ' 写手 + ' + (fleet.maxScouts || 0) + ' 侦察 · 全局 '
+    + arenaTokens(fleet.tokenBudget) + ' tokens · 目标：' + (fleet.goal || ''), 'hint'));
+  const btn = boardEl('button', '🚀 派发', 'primary');
+  btn.type = 'button';
+  btn.onclick = () => dispatchFleet(fleet.id, btn);
+  row.appendChild(btn);
+  box.appendChild(row);
+
+  const grid = boardEl('div', null, 'fleet-grid');
+  (fleet.manifests || []).forEach(m => grid.appendChild(buildFleetManifestCard(m)));
+  box.appendChild(grid);
+  if ((fleet.alerts || []).length) {
+    box.appendChild(boardEl('div', '告警', 'board-sec'));
+    fleet.alerts.forEach(a => box.appendChild(boardEl('div', a, 'board-desc')));
+  }
+  return box;
+}
+
+function buildFleetManifestCard(m) {
+  const card = boardEl('div', null, 'fleet-slot ' + (m.role || ''));
+  const head = boardEl('div', null, 'fleet-slot-head');
+  head.appendChild(boardEl('span', m.agentId || m.taskId, 'fleet-slot-id'));
+  head.appendChild(boardEl('span', m.role === 'writer' ? '写手' : '侦察', 'board-badge'));
+  head.appendChild(boardEl('span', (m.dependsOn || []).length ? '依赖 ' + m.dependsOn.length : '无依赖', 'board-badge'));
+  card.appendChild(head);
+  if (m.goal) card.appendChild(boardEl('div', m.goal, 'fleet-slot-goal'));
+  if ((m.writes || []).length) card.appendChild(boardEl('div', '写：' + m.writes.join(', '), 'fleet-paths'));
+  if ((m.reads || []).length) card.appendChild(boardEl('div', '读：' + m.reads.join(', '), 'fleet-paths'));
+  if ((m.commands || []).length) card.appendChild(boardEl('div', '跑：' + m.commands.join(', '), 'fleet-paths'));
+  return card;
+}
+
+function buildFleetDetail(fleet) {
+  const box = boardEl('div');
+  const main = boardEl('div', null, 'board-main');
+  main.appendChild(boardEl('div',
+    (FLEET_STATUS_LABEL[fleet.status] || fleet.status) + ' · ' + (fleet.goal || '（无目标）'), 'board-title'));
+
+  const meta = boardEl('div', null, 'board-meta');
+  meta.appendChild(fleetBadge(fleet.status,
+    ['done'].indexOf(fleet.status) >= 0 ? ' ok'
+      : (['failed', 'partial', 'stopped', 'budget_exhausted'].indexOf(fleet.status) >= 0 ? ' bad' : '')));
+  meta.appendChild(boardEl('span', (fleet.maxWriters || 0) + ' 写手 + ' + (fleet.maxScouts || 0) + ' 侦察', 'board-badge'));
+  meta.appendChild(boardEl('span',
+    arenaTokens(fleet.usedTokens) + ' / ' + arenaTokens(fleet.tokenBudget) + ' tokens', 'board-badge'));
+  if (fleet.baseSha) meta.appendChild(boardEl('span', '基座 ' + String(fleet.baseSha).slice(0, 8), 'board-badge'));
+  if (fleet.createdAt) meta.appendChild(boardEl('span', fleet.createdAt, 'board-badge'));
+  main.appendChild(meta);
+
+  const actions = boardEl('div', null, 'board-actions');
+  if (fleet.status === 'running') {
+    const btn = boardEl('button', '⏸ 暂停');
+    btn.onclick = () => fleetControl(fleet.id, 'pause', btn);
+    actions.appendChild(btn);
+  }
+  if (fleet.status === 'paused') {
+    const btn = boardEl('button', '▶ 恢复');
+    btn.onclick = () => fleetControl(fleet.id, 'resume', btn);
+    actions.appendChild(btn);
+  }
+  if (FLEET_BUSY_STATUS.indexOf(fleet.status) >= 0) {
+    const btn = boardEl('button', '⏹ 停止');
+    btn.onclick = () => fleetControl(fleet.id, 'stop', btn);
+    actions.appendChild(btn);
+  }
+  main.appendChild(actions);
+  box.appendChild(main);
+
+  // 预算条：0.8 以上转红，提前提醒
+  const ratio = fleet.tokenBudget > 0 ? Math.min(1, (Number(fleet.usedTokens) || 0) / fleet.tokenBudget) : 0;
+  const bar = boardEl('div', null, 'fleet-budget' + (ratio >= 0.8 ? ' warn' : ''));
+  const fill = boardEl('span');
+  fill.style.width = (ratio * 100).toFixed(1) + '%';
+  bar.appendChild(fill);
+  box.appendChild(bar);
+
+  const byTask = {};
+  (fleet.manifests || []).forEach(m => { byTask[m.taskId] = m; });
+  const grid = boardEl('div', null, 'fleet-grid');
+  (fleet.slots || []).forEach(slot => grid.appendChild(buildFleetSlotCard(slot, byTask[slot.taskId])));
+  if (!(fleet.slots || []).length) grid.appendChild(boardEl('div', '没有槽位', 'empty'));
+  box.appendChild(grid);
+
+  if ((fleet.mergeQueue || []).length) {
+    box.appendChild(boardEl('div', '合并队列：' + fleet.mergeQueue.join(' → '), 'board-desc'));
+  }
+  if ((fleet.alerts || []).length) {
+    box.appendChild(boardEl('div', '告警', 'board-sec'));
+    fleet.alerts.forEach(a => box.appendChild(boardEl('div', a, 'board-desc')));
+  }
+  if (fleet.verification) {
+    box.appendChild(boardEl('div', '合并后验收', 'board-sec'));
+    const ok = !!fleet.verification.ok;
+    box.appendChild(fleetBadge(ok ? 'done' : 'failed', ok ? ' ok' : ' bad'));
+    (fleet.verification.checks || []).forEach(c => {
+      box.appendChild(boardEl('div', (c.ok ? '✔ ' : '✖ ') + (c.command || 'check'), 'board-desc'));
+    });
+  }
+  return box;
+}
+
+function buildFleetSlotCard(slot, manifest) {
+  const m = manifest || {};
+  const st = slot.status || '';
+  const ok = ['done', 'merged'].indexOf(st) >= 0;
+  const bad = ['failed', 'violated', 'stalled', 'conflict', 'budget_exhausted', 'stopped'].indexOf(st) >= 0;
+  const card = boardEl('div', null, 'fleet-slot ' + (slot.role || '') + (ok ? ' ok' : '') + (bad ? ' bad' : ''));
+  const head = boardEl('div', null, 'fleet-slot-head');
+  head.appendChild(boardEl('span', slot.agentId || slot.taskId, 'fleet-slot-id'));
+  head.appendChild(boardEl('span', slot.role === 'writer' ? '写手' : '侦察', 'board-badge'));
+  head.appendChild(boardEl('span', FLEET_SLOT_LABEL[st] || st || '未知', 'board-badge' + (ok ? ' ok' : '') + (bad ? ' bad' : '')));
+  if (slot.usage) head.appendChild(boardEl('span', arenaTokens(slot.usage) + ' tokens', 'board-badge'));
+  card.appendChild(head);
+  if (m.goal) card.appendChild(boardEl('div', m.goal, 'fleet-slot-goal'));
+  if ((m.writes || []).length) card.appendChild(boardEl('div', '写：' + m.writes.join(', '), 'fleet-paths'));
+  if ((m.reads || []).length) card.appendChild(boardEl('div', '读：' + m.reads.join(', '), 'fleet-paths'));
+  if (slot.error) {
+    const err = boardEl('div', String(slot.error).slice(0, 200), 'fleet-slot-goal');
+    err.style.color = 'var(--red)';
+    card.appendChild(err);
+  }
+  if (slot.findings) card.appendChild(boardEl('div', String(slot.findings).slice(0, 260), 'fleet-slot-goal'));
+  return card;
+}
+
+function buildFleetRow(item, active) {
+  const row = boardEl('div', null, 'board-row');
+  const main = boardEl('div', null, 'board-main');
+  main.appendChild(boardEl('div', (active ? '▸ ' : '') + (item.goal || '（无目标）'), 'board-title'));
+  const meta = boardEl('div', null, 'board-meta');
+  meta.appendChild(fleetBadge(item.status,
+    ['done'].indexOf(item.status) >= 0 ? ' ok'
+      : (['failed', 'partial', 'stopped', 'budget_exhausted'].indexOf(item.status) >= 0 ? ' bad' : '')));
+  meta.appendChild(boardEl('span', (item.maxWriters || 0) + ' 写手 + ' + (item.maxScouts || 0) + ' 侦察', 'board-badge'));
+  meta.appendChild(boardEl('span', arenaTokens(item.usedTokens) + ' tokens', 'board-badge'));
+  if (item.createdAt) meta.appendChild(boardEl('span', item.createdAt, 'board-badge'));
+  main.appendChild(meta);
+  row.appendChild(main);
+
+  const actions = boardEl('div', null, 'board-actions');
+  if (!active) {
+    const btn = boardEl('button', '查看');
+    btn.onclick = () => { FLEET_OPEN = item.id; renderFleetPane(); };
+    actions.appendChild(btn);
+  }
+  row.appendChild(actions);
+  return row;
+}
+
+async function planFleet(btn) {
+  const goalEl = document.getElementById('fleet-goal');
+  const goal = String((goalEl && goalEl.value) || '').trim();
+  if (!goal) { toast('先说清集群目标', true); if (goalEl) goalEl.focus(); return; }
+  const writersRaw = parseInt((document.getElementById('fleet-writers') || {}).value, 10);
+  const scoutsRaw = parseInt((document.getElementById('fleet-scouts') || {}).value, 10);
+  const writers = Number.isFinite(writersRaw) ? writersRaw : 4;
+  const scouts = Number.isFinite(scoutsRaw) ? scoutsRaw : 12;
+  const tokenBudget = parseInt((document.getElementById('fleet-budget') || {}).value, 10) || 0;
+  const sourceTaskId = (document.getElementById('fleet-base') || {}).value || '';
+  if (btn) { btn.disabled = true; btn.textContent = '规划中…'; }
+  try {
+    const out = await post('/api/coding/fleet/plan', { goal, writers, scouts, tokenBudget, sourceTaskId });
+    if (out && (out.success === false || out.ok === false)) throw new Error(out.error || out.message || '规划失败');
+    const fleet = (out && out.fleet) || {};
+    FLEET_OPEN = fleet.id || '';
+    toast('已规划 ' + (writers + scouts) + ' 个槽位，确认声明后再派发');
+    if (goalEl) goalEl.value = '';
+    renderFleetPane();
+  } catch (e) {
+    toast('规划失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '🧠 规划'; }
+  }
+}
+
+async function dispatchFleet(fleetId, btn) {
+  const ta = document.getElementById('fleet-manifests');
+  let manifests;
+  const raw = ta && String(ta.value || '').trim();
+  if (raw) {
+    try { manifests = JSON.parse(raw); } catch (e) {
+      toast('声明 JSON 解析失败：' + e.message, true);
+      return;
+    }
+    if (!Array.isArray(manifests)) { toast('声明必须是数组（每个槽位一份 manifest）', true); return; }
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '派发中…'; }
+  try {
+    const out = await post('/api/coding/fleet/dispatch', { fleetId, manifests });
+    if (out && (out.success === false || out.ok === false)) throw new Error(out.error || out.message || '派发失败');
+    toast('已派发：写手各用独立工作区，侦察只读基座');
+    renderFleetPane();
+    startFleetPoll();
+  } catch (e) {
+    toast('派发失败：' + e.message, true);
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '🚀 派发'; }
+  }
+}
+
+async function fleetControl(fleetId, action, btn) {
+  if (action === 'stop' && !window.confirm('停止这场集群？在跑的写手会被中断，未合并的改动保留在各自工作区。')) return;
+  const label = action === 'stop' ? '停止' : (action === 'pause' ? '暂停' : '恢复');
+  if (btn) { btn.disabled = true; btn.textContent = label + '中…'; }
+  try {
+    const out = await post('/api/coding/fleet/' + action, { fleetId });
+    if (out && (out.success === false || out.ok === false)) throw new Error(out.error || out.message || (label + '失败'));
+    toast('已' + label + '集群');
+    renderFleetPane();
+    if (action === 'resume') startFleetPoll();
+  } catch (e) {
+    toast(label + '失败：' + e.message, true);
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; }
   }
 }
 
@@ -3404,3 +4164,4 @@ boot();
 </script>
 </body>
 </html>
+

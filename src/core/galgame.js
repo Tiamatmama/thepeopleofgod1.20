@@ -2,6 +2,29 @@ const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 
+// 负向区间的修复阻尼（纯算术，不依赖实例与落盘，便于单独验证）：
+//   分数还在 0 以下时，正向收益按 damping 折算，至少保留 +1（做对的事不能毫无进展）；
+//   分数 >= 0、或本轮是负向变化 / 无变化时，原样返回。
+// damping 落在 [0, 1] 之外或非数字时按默认 0.7 处理；入参非有限数时原样返回，不制造 NaN。
+const DEFAULT_RECOVERY_DAMPING = 0.7;
+
+// 修复迟疑的窗口：阻尼生效后 48 小时内，她都处在「这句还没完全接住」的状态。
+// 回到正区间就当修复落定，不追加旧账；窗口过了还没走回来，这条迟疑按失效处理，不无限挂着
+const DELAYED_REPAIR_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+function applyRecoveryDamping(previousScore, scoreChange, damping = DEFAULT_RECOVERY_DAMPING) {
+  const prev = Number(previousScore);
+  const change = Number(scoreChange);
+  if (!Number.isFinite(prev) || !Number.isFinite(change)) return scoreChange;
+  if (prev >= 0 || change <= 0) return change;
+  // null / undefined 走默认（Number(null) 会是 0，等于把阻尼全关，这里显式挡掉）
+  const rawFactor = (damping === null || damping === undefined) ? NaN : Number(damping);
+  const factor = Number.isFinite(rawFactor)
+    ? Math.min(1, Math.max(0, rawFactor))
+    : DEFAULT_RECOVERY_DAMPING;
+  return Math.max(1, Math.round(change * factor));
+}
+
 class GalgameModule {
   // 确保存储目录存在
   ensureStorageDir(storagePath) {
@@ -206,6 +229,11 @@ class GalgameModule {
   // 最大历史长度
   maxHistoryLength = 50;
 
+  // 负向区间的修复阻尼：伤了之后再哄回来，本来就比一开始处好更难。
+  // 分数还在 0 以下时，正向收益只按七成计入（至少保留 +1，别让做对的事毫无进展）；
+  // 回到 0 以上立刻恢复原速。只管正向变化，负向照旧。算法见 applyRecoveryDamping
+  negativeRecoveryDamping = DEFAULT_RECOVERY_DAMPING;
+
   // 更新关系状态 - 支持API返回的好感度变化
   updateRelationship(inputData, apiAffectionChange = null, apiThinking = '', sessionId = 'default', userId = 'default') {
     const state = this.getRelationshipState(sessionId, userId);
@@ -243,8 +271,50 @@ class GalgameModule {
       scoreChange = damped;
     }
 
+    // 负向区间的修复阻尼：还在 0 分以下时正向收益只算七成，至少保留 +1。
+    // 满值黏性处理的是上一档（>=100）的负向变化，两者区间不重叠
+    const nowTs = Date.now();
+    // 过期就先清掉：迟疑不是无限期挂着的账
+    if (state.delayedRepair && nowTs >= (Number(state.delayedRepair.expireAt) || 0)) {
+      console.log('[Galgame] 修复迟疑已过 48 小时仍未走回正区间，按失效处理');
+      state.delayedRepair = null;
+    }
+    const dampedRecovery = applyRecoveryDamping(previousScore, scoreChange, this.negativeRecoveryDamping);
+    let delayedRepairApplied = false;
+    if (dampedRecovery !== scoreChange) {
+      console.log(`[Galgame] 好感度为负（${previousScore}），修复收益 ${scoreChange} 打折为 ${dampedRecovery}`);
+      delayedRepairApplied = true;
+      // 明账：阻尼不能只是数字上悄悄少给，得同时留下一条「这句还没接住」的迟疑，
+      // 供上层读出来让她说清楚，而不是让同一句道歉今天莫名不管用
+      if (state.delayedRepair && typeof state.delayedRepair === 'object') {
+        state.delayedRepair = {
+          ...state.delayedRepair,
+          lastAt: nowTs,
+          gap: (Number(state.delayedRepair.gap) || 0) + (scoreChange - dampedRecovery)
+        };
+      } else {
+        state.delayedRepair = {
+          at: nowTs,
+          lastAt: nowTs,
+          expireAt: nowTs + DELAYED_REPAIR_WINDOW_MS,
+          fromScore: previousScore,
+          gap: scoreChange - dampedRecovery
+        };
+      }
+      scoreChange = dampedRecovery;
+      changeReason = `${changeReason}（负向修复阻尼）`;
+    }
+
     // 更新好感度（支持-100到100范围）
     state.currentScore = Math.max(-100, Math.min(100, state.currentScore + scoreChange));
+
+    // 回到正区间 = 修复落定：迟疑清掉，不追加旧账（不因为「你欠我的」再罚一次）
+    let recovered = false;
+    if (state.currentScore >= 0 && state.delayedRepair) {
+      console.log(`[Galgame] 好感回到 ${state.currentScore}，修复落定，不追加旧账`);
+      state.delayedRepair = null;
+      recovered = true;
+    }
     
     // 确定当前关系阶段
     const currentStage = this.getRelationshipStage(sessionId, userId);
@@ -267,8 +337,12 @@ class GalgameModule {
     // 保存到文件
     this.saveRelationship(sessionId, userId);
     
-    // 记录好感度变化到日志
-    this.logAffectionChange(previousScore, state.currentScore, scoreChange, changeReason, thinkingProcess, sessionId, userId);
+    // 记录好感度变化到日志（把「明账」的两件事一起记进去：本轮是否被阻尼、修复是否落定）
+    this.logAffectionChange(previousScore, state.currentScore, scoreChange, changeReason, thinkingProcess, sessionId, userId, {
+      delayed: delayedRepairApplied,
+      recovered,
+      delayedRepair: state.delayedRepair ? { ...state.delayedRepair } : null
+    });
     
     const result = {
       stage: currentStage,
@@ -287,15 +361,37 @@ class GalgameModule {
         thinkingProcess: thinkingProcess,
         stageChanged: previousStage !== currentStage,
         previousStage: previousStage,
-        newStage: currentStage
+        newStage: currentStage,
+        // 明账：本轮被阻尼了 = 她这轮本来就该「慢半拍」；还没落定就继续挂着
+        delayed: delayedRepairApplied,
+        recovered,
+        delayedRepair: state.delayedRepair ? { ...state.delayedRepair } : null
       }
     };
     
     return result;
   }
   
+  // 读取「还没落定的修复迟疑」。上层可在下一轮开始前取一次，让她的语气带一点接不住的迟钝，
+  // 而不是同一句道歉今天莫名不管用——这才是把阻尼从暗账翻成明账的那一步
+  getDelayedRepair(sessionId = 'default', userId = 'default') {
+    const state = this.getRelationshipState(sessionId, userId);
+    const pending = state && state.delayedRepair;
+    if (!pending || typeof pending !== 'object') return null;
+    if (Date.now() >= (Number(pending.expireAt) || 0)) return null;
+    return {
+      at: Number(pending.at) || 0,
+      lastAt: Number(pending.lastAt) || 0,
+      expireAt: Number(pending.expireAt) || 0,
+      fromScore: Number(pending.fromScore) || 0,
+      gap: Number(pending.gap) || 0
+    };
+  }
+
   // 记录好感度变化到日志
-  logAffectionChange(previousScore, currentScore, change, reason, thinkingProcess, sessionId = 'default', userId = 'default') {
+  // opts.delayed / opts.recovered 是「明账」的两个观测字段：本轮是否被阻尼、修复是否落定。
+  // 只记分数不记这两项，负向修复就又变回暗账了
+  logAffectionChange(previousScore, currentScore, change, reason, thinkingProcess, sessionId = 'default', userId = 'default', opts = {}) {
     const logData = {
       timestamp: new Date().toISOString(),
       type: 'affection_change',
@@ -305,7 +401,10 @@ class GalgameModule {
       currentScore: currentScore,
       change: change,
       reason: reason,
-      thinkingProcess: thinkingProcess
+      thinkingProcess: thinkingProcess,
+      delayed: Boolean(opts.delayed),
+      recovered: Boolean(opts.recovered),
+      delayedRepair: opts.delayedRepair || null
     };
     
     try {
@@ -375,7 +474,10 @@ class GalgameModule {
       stageName: this.relationshipStages[currentStage].name,
       availableActions: this.relationshipStages[currentStage].availableActions,
       availableVoices: this.relationshipStages[currentStage].availableVoices,
-      permissions: this.relationshipStages[currentStage].permissions
+      permissions: this.relationshipStages[currentStage].permissions,
+      // 还没落定的修复迟疑（窗口内才有值）。随关系状态一起走，所有通道（网页/QQ/直播）
+      // 只要拿的是这份关系快照，就都能看见「上一轮那句她还没接住」，不必各自再查一次
+      delayedRepair: this.getDelayedRepair(sessionId, userId)
     };
   }
 
@@ -388,7 +490,8 @@ class GalgameModule {
       stageName: this.relationshipStages[stage].name,
       availableActions: this.relationshipStages[stage].availableActions,
       availableVoices: this.relationshipStages[stage].availableVoices,
-      permissions: this.relationshipStages[stage].permissions
+      permissions: this.relationshipStages[stage].permissions,
+      delayedRepair: null
     };
   }
 
@@ -512,3 +615,7 @@ class GalgameModule {
 }
 
 module.exports = GalgameModule;
+// 纯算术单独挂出来，供测试直接引用，不必构造实例（构造会读写 data/）
+module.exports.applyRecoveryDamping = applyRecoveryDamping;
+module.exports.DEFAULT_RECOVERY_DAMPING = DEFAULT_RECOVERY_DAMPING;
+module.exports.DELAYED_REPAIR_WINDOW_MS = DELAYED_REPAIR_WINDOW_MS;

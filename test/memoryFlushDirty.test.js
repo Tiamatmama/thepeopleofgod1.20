@@ -76,6 +76,46 @@ test('A1：循环中新产生的脏键不在快照内，不被误清', () => {
   assert.equal(mem._dirtyKeys.has('u2__role'), true);  // 快照外的新脏键保留
 });
 
+// ---- 分片落盘：单次回调不把全部脏键写完 ----
+
+test('分片落盘：maxKeys 只写前 N 个键，剩余键留在脏集合等下一批', () => {
+  const mem = makeMemory(['u1__role', 'u2__role', 'u3__role']);
+  mem.maintainStore = () => ({ sweep: null, evicted: 0 });
+  mem.saveUserMemories = () => true;
+
+  const n = mem.flushDirty({ maxKeys: 2 });
+
+  assert.equal(n, 2);
+  assert.equal(mem._dirtyKeys.size, 1);
+});
+
+test('分片落盘：有进展时按 200ms 续排下一批', () => {
+  const mem = makeMemory(['u1__role', 'u2__role', 'u3__role']);
+  mem.maintainStore = () => ({ sweep: null, evicted: 0 });
+  mem.saveUserMemories = (key) => key !== 'u3__role'; // u3 持续写失败
+  const delays = [];
+  mem.scheduleFlush = (delay) => delays.push(delay);
+
+  mem.flushDirtyChunk();
+
+  assert.equal(delays.length, 1);
+  assert.equal(delays[0], 200); // 2 条成功 → 尽快续刷
+});
+
+test('分片落盘：一条都没成功时退回常规节流，避免 200ms 空转', () => {
+  const mem = makeMemory(['u1__role']);
+  mem._flushDelayMs = 30000;
+  mem.maintainStore = () => ({ sweep: null, evicted: 0 });
+  mem.saveUserMemories = () => false;
+  const delays = [];
+  mem.scheduleFlush = (delay) => delays.push(delay);
+
+  mem.flushDirtyChunk();
+
+  assert.equal(delays.length, 1);
+  assert.equal(delays[0], 30000);
+});
+
 // ---- A6：遗忘扫描节流按用户分桶 ----
 
 // 裸实例：只补 maintainStore 需要的字段，getUserMemoryStore 桩成固定假 store

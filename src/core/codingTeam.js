@@ -409,13 +409,17 @@ class CodingTeam {
       ? `\n\n【讨论对象】工作区 ${sanitizeForPrompt(workspace.taskId)}${workspace.dir ? `（真实路径：${sanitizeForPrompt(workspace.dir)}）` : ''}。只读工具已钉在这个工作区内，路径都相对它。`
       : '';
 
+    // 议题边界（实测反馈）：议题只是「写个 hello 跑通」这种小活时，人格会顺着只读工具
+    // 把整个仓库审一遍，十段发言全跑偏。这里把讨论范围钉死在议题上。
+    const scopeNote = '\n\n【边界】只回答议题本身：议题只是让做一件小事时，直接给最短可执行步骤，不要扩展成对整个仓库的审查、重构或安全评估；不要主动去读议题之外的文件。';
+
     // 1) 常规发言轮
     for (let round = 1; round <= roundCount; round++) {
       for (const persona of members) {
         const prior = transcript.length ? `\n\n【已发言记录】\n${this.transcriptBlock(transcript)}` : '';
         const ask = round === 1
-          ? `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}${prior}\n\n请从你的抓点出发给出你的判断与建议。`
-          : `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}${prior}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
+          ? `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}${prior}${scopeNote}\n\n请从你的抓点出发给出你的判断与建议。`
+          : `议题：${safeTopic}${targetNote}${fencedMemory}${fencedContext}${prior}${scopeNote}\n\n这是第 ${round} 轮。针对上面的发言，补充、反驳或修正你的观点，别重复已经说过的。`;
         emit('speech');
         const text = tools
           ? await this.speakWithTools(persona, ask, takeUsage, tools, safeTopic)
