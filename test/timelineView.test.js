@@ -16,7 +16,7 @@ test('V1：按凌晨/上午/下午/晚上分段，时序升序', () => {
     ev('message.in', AT(20), { channel: 'web', text: '晚上好' }),
     ev('message.out', AT(9), { channel: 'web', text: '早' }),
     ev('speech.proactive', AT(3), { channel: 'qq', text: '睡不着' })
-  ]);
+  ], { now: AT(20) });
   assert.equal(view.date, '2026-11-06');
   assert.deepEqual(view.sections.map((s) => s.name), ['凌晨', '上午', '晚上']);
   assert.equal(view.sections[1].items[0].text, '她回：早');
