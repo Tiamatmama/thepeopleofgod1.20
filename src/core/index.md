@@ -12,7 +12,7 @@
 - **记忆与自我**：[memory.js](memory.js)、[memoryLifecycle.js](memoryLifecycle.js)、[memoryConsolidation.js](memoryConsolidation.js)、[selfModel.js](selfModel.js)、[mortality.js](mortality.js)、[mortalityShadow.js](mortalityShadow.js)、[deviation.js](deviation.js)、[deviationShadow.js](deviationShadow.js)、[emotion.js](emotion.js)、[emotionLedger.js](emotionLedger.js)、[expressionProjection.js](expressionProjection.js)、[cide.js](cide.js)
 - **人格与社交**：[personaEvolution.js](personaEvolution.js)、[personaEvolutionStore.js](personaEvolutionStore.js)、[personaDistill.js](personaDistill.js)、[roundtable.js](roundtable.js)、[socialPlaza.js](socialPlaza.js)、[plazaImpression.js](plazaImpression.js)、[qqChatRules.js](qqChatRules.js)、[qqMessage.js](qqMessage.js)、[gameTable.js](gameTable.js)、[galgame.js](galgame.js)、[skills.js](skills.js)、[autoToolStore.js](autoToolStore.js)
 - **时间与生活**：[timeline.js](timeline.js)、[timelineView.js](timelineView.js)、[artifactDelivery.js](artifactDelivery.js)、[appointmentBook.js](appointmentBook.js)、[privateLife.js](privateLife.js)、[schedule.js](schedule.js)、[proactiveScheduler.js](proactiveScheduler.js)
-- **编码与 Agent**：[toolRegistry.js](toolRegistry.js)、[codingLoop.js](codingLoop.js)、[coding.js](coding.js)、[codingTeam.js](codingTeam.js)、[codingWorkers.js](codingWorkers.js)、[codingCompetition.js](codingCompetition.js)、[codingPhilosophy.js](codingPhilosophy.js)、[codingPhilosophyShadow.js](codingPhilosophyShadow.js)、[codeIndex.js](codeIndex.js)、[plan.js](plan.js)、[checkpointLog.js](checkpointLog.js)、[taskManifest.js](taskManifest.js)、[dispatchDesk.js](dispatchDesk.js)、[fleetMonitor.js](fleetMonitor.js)、[fleetScout.js](fleetScout.js)、[agentFleet.js](agentFleet.js)、[workspaceCopy.js](workspaceCopy.js)、[sandboxExec.js](sandboxExec.js)、[sandboxAgents.js](sandboxAgents.js)、[webCheck.js](webCheck.js)、[healthCheck.js](healthCheck.js)、[deploy.js](deploy.js)、[relayHub.js](relayHub.js)、[readTools.js](readTools.js)、[trajectory.js](trajectory.js)、[progressTracker.js](progressTracker.js)
+- **编码与 Agent**：[toolDefinitions.js](toolDefinitions.js)、[toolRegistry.js](toolRegistry.js)、[codingLoop.js](codingLoop.js)、[coding.js](coding.js)、[codingTeam.js](codingTeam.js)、[codingWorkers.js](codingWorkers.js)、[codingCompetition.js](codingCompetition.js)、[codingPhilosophy.js](codingPhilosophy.js)、[codingPhilosophyShadow.js](codingPhilosophyShadow.js)、[codeIndex.js](codeIndex.js)、[plan.js](plan.js)、[checkpointLog.js](checkpointLog.js)、[taskManifest.js](taskManifest.js)、[dispatchDesk.js](dispatchDesk.js)、[fleetMonitor.js](fleetMonitor.js)、[fleetScout.js](fleetScout.js)、[agentFleet.js](agentFleet.js)、[workspaceCopy.js](workspaceCopy.js)、[sandboxExec.js](sandboxExec.js)、[sandboxAgents.js](sandboxAgents.js)、[webCheck.js](webCheck.js)、[healthCheck.js](healthCheck.js)、[deploy.js](deploy.js)、[relayHub.js](relayHub.js)、[readTools.js](readTools.js)、[trajectory.js](trajectory.js)、[progressTracker.js](progressTracker.js)、[webText.js](webText.js)
 - **媒体与设备**：[camera.js](camera.js)、[screen.js](screen.js)、[tts.js](tts.js)、[biliLiveBridge.js](biliLiveBridge.js)、[biliLiveConfig.js](biliLiveConfig.js)、[deviceLinkClient.js](deviceLinkClient.js)、[danmaku/index.js](danmaku/index.js)
 - **账号与运维**：[auth.js](auth.js)、[security.js](security.js)、[backup.js](backup.js)、[evolutionGate.js](evolutionGate.js)、[evolutionParams.js](evolutionParams.js)、[resourceGuard.js](resourceGuard.js)、[learningTask.js](learningTask.js)、[learningStore.js](learningStore.js)、[research.js](research.js)、[researchAgent.js](researchAgent.js)、[oneBotClient.js](oneBotClient.js)、[oneBotConfig.js](oneBotConfig.js)
 
@@ -100,12 +100,14 @@
 | `thinkingMap.js` | 27 | 不同后端的「思考模式」字段映射 | buildThinkingPayload | — |
 | `timeline.js` | 189 | 时间线事件总线（append-only，按天读回） | TimelineStore / getTimeline / dayKey / DEFAULT_DIR | timeline / timelineWiring |
 | `timelineView.js` | 115 | 「她的一天」读模型（纯函数投影） | buildDayView / SECTIONS / sectionOf / timeLabel | timelineView |
+| `toolDefinitions.js` | 1017 | 66 个工具的 OpenAI function calling schema（纯数据） | TOOL_DEFINITIONS（数组） | — |
 | `toolRegistry.js` | 2700 | 工具中枢：审批/信任档/60+ 工具分发与执行 | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | codingE2E / codingLoop / pinMemory / textGuard / toolRegistry |
 | `trajectory.js` | 78 | 自主能力轨迹：把一轮 run 拍平成可回归比对的序列 | ROUND_TOLERANCE / buildTrajectory / compareTrajectories | codingE2E / trajectory |
 | `tts.js` | 498 | GLM-TTS 语音合成（音色 / 语速 / 克隆） | TTSModule | — |
 | `usageStats.js` | 105 | 上下文缓存命中与 token 统计口径 | summarizeUsage / summarizeUsageList / summarizeTokens / sumTokens | usageStats |
 | `userApi.js` | 384 | 用户自带自定义 API 的校验与调用 | UserApiClient | — |
 | `webCheck.js` | 1422 | 页面级验收：本机 Chrome/Edge + CDP 驱动 | normalizeWebCheck / runWebCheck / findBrowserExecutable / launchBrowser | webCheck |
+| `webText.js` | 121 | 网页文本处理与 SSRF 校验（纯函数） | decodeHtmlEntities / htmlToText / extractMainContent / isBlockedHost | — |
 | `workspaceCopy.js` | 34 | 工作区复制（竞技场与 Agent 集群共用跳过表） | COPY_SKIP / copyTaskWorkspace | — |
 
 ## 约定
@@ -113,4 +115,4 @@
 - 改 `api.js` / `output.js` 前先看 `.trae/documents/` 里的提示词与记忆方案；这两处一动，缓存命中率会整体变化。
 - 纯逻辑与落盘必须分离（`mortality.js` ↔ `mortalityShadow.js`、`codingPhilosophy.js` ↔ `codingPhilosophyShadow.js`），不要把 fs 塞进纯逻辑模块。
 - 新增持久化文件：走 `storage/atomicWrite`，并在 `storage/storeSchema.js` 登记版本号。
-- 工具相关改动要同时改三处：`tools/definitions.js`（schema）、`core/toolRegistry.js`（execute 分发）、本索引。
+- 工具相关改动要同时改三处：`core/toolDefinitions.js`（schema）、`core/toolRegistry.js`（execute 分发）、本索引。

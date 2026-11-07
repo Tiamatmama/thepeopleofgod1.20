@@ -48,7 +48,7 @@ src/server  ──→  src/core  ──→  src/tools
 - **循环依赖**：[check-circular.js](../scripts/check-circular.js)，扫 `src/` 的 require 图，有环退出码 1 并打印整条环路径。单独跑 `npm run check:circular`。
 - **分层方向**：[check-layering.js](../scripts/check-layering.js)，只允许高层引用低层：`storage(0) < core(1) < tools / learning / session / intake(2) < server(3)`。新增倒挂直接失败；历史倒挂登记在脚本的 `EXCEPTIONS` 里并每次打印。单独跑 `npm run check:layering`。
 
-当前已登记的 5 处倒挂（技术债）：`toolRegistry` → `tools/{processManager,codeIntegrity,webText,definitions}`、`memory` → `learning/memoryVectorStore`。要清债就把纯函数/纯数据下沉到 core。
+当前已登记的 3 处倒挂（技术债）：`toolRegistry` → `tools/{processManager,codeIntegrity}`、`memory` → `learning/memoryVectorStore`。纯函数/纯数据（`webText`、`toolDefinitions`）已下沉到 core，不再计入。
 
 ## 文档
 

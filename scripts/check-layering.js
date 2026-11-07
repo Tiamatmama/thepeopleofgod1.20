@@ -43,16 +43,6 @@ const EXCEPTIONS = [
     reason: '完整性校验是工具中枢的执行器，属历史结构，待把执行器下沉到 tools 内部完成'
   },
   {
-    from: 'src/core/toolRegistry.js',
-    to: 'src/tools/webText.js',
-    reason: '纯函数（HTML 解析 / SSRF 校验）为零依赖模块，按分层应下沉到 core 或独立 common 层'
-  },
-  {
-    from: 'src/core/toolRegistry.js',
-    to: 'src/tools/definitions.js',
-    reason: '纯数据（工具 schema）为零依赖模块，按分层应下沉到 core 或独立 common 层'
-  },
-  {
     from: 'src/core/memory.js',
     to: 'src/learning/memoryVectorStore',
     reason: '向量索引是记忆的可选加速层，缺失时应降级到本地检索'

@@ -21,7 +21,7 @@ const {
   htmlToText,
   extractMainContent,
   validateFetchTarget
-} = require('../tools/webText');
+} = require('./webText');
 
 // Bing 免 key 搜索的结构化输出：给结果页加 format=rss 会返回标准 RSS，
 // 比解析结果页 HTML（b_algo 块）更稳定、标题/链接/摘要更完整，作为首选免 key 源
@@ -148,7 +148,7 @@ function isProtectedTestPath(...candidates) {
     .some(seg => seg.toLowerCase() === 'test'));
 }
 
-const TOOL_DEFINITIONS = require('../tools/definitions');
+const TOOL_DEFINITIONS = require('./toolDefinitions');
 
 // 画板坐标系与前端 board-canvas 一致（public/index.html 里 BOARD_W / BOARD_H）
 const CANVAS_WIDTH = 1200;
