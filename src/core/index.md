@@ -108,7 +108,7 @@
 | `userApi.js` | 384 | 用户自带自定义 API 的校验与调用 | UserApiClient | — |
 | `webCheck.js` | 1422 | 页面级验收：本机 Chrome/Edge + CDP 驱动 | normalizeWebCheck / runWebCheck / findBrowserExecutable / launchBrowser | webCheck |
 | `webText.js` | 121 | 网页文本处理与 SSRF 校验（纯函数） | decodeHtmlEntities / htmlToText / extractMainContent / isBlockedHost | — |
-| `workingMemory.js` | 165 | L1 短时/工作记忆：4 个活动块、按轮次续命与淘汰、同 tag 话题干扰、首因/近因排序；`output.js` 用 `activeMemories` 维护跨轮活动块（上轮提过、本轮没召回的记忆保留 3 轮） | WorkingMemory / orderForInjection / arrangePrimacyRecency / DEFAULT_CAPACITY | workingMemory |
+| `workingMemory.js` | 150 | L1 短时/工作记忆纯逻辑：4 个活动块、按轮次续命与淘汰、同 tag 干扰、首因/近因排序。**未接线**（表达层不持状态）；仅 `arrangePrimacyRecency` 供 output.js 注入排序，类留给 CIDE GlobalWorkspace | WorkingMemory / arrangePrimacyRecency / DEFAULT_CAPACITY | workingMemory |
 | `workspaceCopy.js` | 34 | 工作区复制（竞技场与 Agent 集群共用跳过表） | COPY_SKIP / copyTaskWorkspace | — |
 
 ## 约定

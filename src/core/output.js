@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
 const { stripInvisibleChars } = require('./textGuard');
-const { orderForInjection, WorkingMemory } = require('./workingMemory');
+const { arrangePrimacyRecency } = require('./workingMemory');
 const UserApiClient = require('./userApi');
 // 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见《类脑记忆生命周期设计方案（v2）》§4.5
 const memoryConsolidation = require('./memoryConsolidation');
@@ -378,29 +378,18 @@ const MORTALITY_FORBIDDEN_PATTERNS = [
   '你会走吗', '你还会回来吗', '没有你我就', '你走了我就'
 ];
 
-// 记忆注入的取材与排序（L1 工作记忆的容量 + 序列位置）：召回 5 条只注入 4 条，
-// 最重要放首位、次重要放末位。权重优先取召回分数，其次显著性/重要度；都没有按 0 处理，
-// 此时保持召回原序，保证同一输入每次注入顺序一致（提示词缓存友好、可复现）。
-function memoryInjectionWeight(memory) {
-  if (!memory || typeof memory !== 'object') return 0;
-  for (const key of ['score', 'salience', 'importance']) {
-    const value = Number(memory[key]);
-    if (Number.isFinite(value)) return value;
-  }
-  return 0;
-}
-
-function orderMemoriesForPrompt(preloaded, { capacity = 4 } = {}) {
-  if (Array.isArray(preloaded)) {
-    return orderForInjection(preloaded, { capacity, weightOf: memoryInjectionWeight });
-  }
-  // AI 态是 { ai: [...], role: [...] } 两档，各自取材、各自排序，其他字段原样保留
+// 记忆注入顺序（序列位置效应）：最强放首位、次强放末位、其余按重要度升序填中间。
+// 只重排、不截断：注入总量由 memory 层（limit + 同话题配额）决定，表达层不写死条数。
+// 入参需已按相关度降序（memory.js 的召回输出即为降序）；返回新数组，不改入参。
+function orderMemoriesForPrompt(preloaded) {
+  if (Array.isArray(preloaded)) return arrangePrimacyRecency(preloaded);
+  // AI 态是 { ai: [...], role: [...] } 两档，各自排序，其他字段原样保留
   if (preloaded && typeof preloaded === 'object') {
     const ordered = { ...preloaded };
     let touched = false;
     for (const key of ['role', 'ai']) {
       if (Array.isArray(preloaded[key])) {
-        ordered[key] = orderForInjection(preloaded[key], { capacity, weightOf: memoryInjectionWeight });
+        ordered[key] = arrangePrimacyRecency(preloaded[key]);
         touched = true;
       }
     }
@@ -416,8 +405,6 @@ class OutputModule {
     // 由 runtimes 在装配时打上通道标签；undefined 视为网页（老调用/测试）
     this.timelineChannel = null;
     this.memoryModule = memoryModule;
-    // 🧠 L1 工作记忆：按「用户 + 视角」分开维护活动块，跨轮续命/TTL 淘汰；只存内存，不落盘
-    this.workingMemoryByScope = new Map();
     this.unifiedAPI = new UnifiedAPI();
     // 每个登录用户自带的自定义 API 客户端（由服务端把该用户的原始配置传进来）
     this.userApiClient = new UserApiClient();
@@ -448,62 +435,6 @@ class OutputModule {
     this.styleSnapshots = new Map();
     // 🚧 本轮注入过的界线：key = sessionId|memoryUserId，发言后核对完即清，不跨轮记账
     this._boundaryInjections = new Map();
-  }
-
-  // 🧠 L1 工作记忆：把本轮召回放进活动块，跨轮续命；返回此刻仍活跃的 ≤4 条。
-  // 与纯排序的 orderMemoriesForPrompt 不同：这里留住「上一轮提到、这一轮没再召回」的记忆，
-  // 由 TTL（3 轮）自然淘汰，模拟工作记忆的复述与干扰，而不是每轮从零重建。
-  activeMemories(scopeKey, records) {
-    const list = Array.isArray(records) ? records : [];
-    const key = String(scopeKey || 'default');
-    let wm = this.workingMemoryByScope.get(key);
-    if (!wm) {
-      wm = new WorkingMemory({ capacity: 4, ttlTurns: 3 });
-      this.workingMemoryByScope.set(key, wm);
-      // 多用户场景防泄漏：只保留最近 200 个作用域（Map 迭代序即插入序）
-      if (this.workingMemoryByScope.size > 200) {
-        this.workingMemoryByScope.delete(this.workingMemoryByScope.keys().next().value);
-      }
-    }
-    wm.tick();
-
-    // 每个作用域内按本轮最高分归一化，避免不同轮次的分数尺度不可比
-    const scores = list.map(memoryInjectionWeight);
-    const maxScore = Math.max(0.0001, ...scores);
-    list.forEach((record, index) => {
-      const id = record && record.id ? String(record.id) : '';
-      if (!id) return;
-      wm.mention(`mem:${id}`, {
-        kind: 'memory',
-        label: String(record.text || ''),
-        text: String(record.text || ''),
-        tier: String(record.tier || ''),
-        ts: Number(record.ts) || 0,
-        weight: scores[index] / maxScore
-      });
-    });
-
-    return wm.ordered()
-      .filter(slot => slot.text)
-      .map(slot => ({
-        id: slot.key.replace(/^mem:/, ''),
-        text: slot.text,
-        tier: slot.tier,
-        ts: Number(slot.ts) || 0,
-        score: slot.weight
-      }));
-  }
-
-  // 把「记忆注入」的两档形态（数组 / {role, ai}）各自送进独立工作记忆，保持字段与视角不变
-  recallIntoWorkingSet(scopeKey, preloaded) {
-    if (Array.isArray(preloaded)) return this.activeMemories(`${scopeKey}:role`, preloaded);
-    if (preloaded && typeof preloaded === 'object') {
-      const out = { ...preloaded };
-      if (Array.isArray(preloaded.role)) out.role = this.activeMemories(`${scopeKey}:role`, preloaded.role);
-      if (Array.isArray(preloaded.ai)) out.ai = this.activeMemories(`${scopeKey}:ai`, preloaded.ai);
-      return out;
-    }
-    return preloaded;
   }
 
   async generateOutputAsync(emotionState, relationshipStatus, inputData, history = [], sessionId = null, userId = null, userApiConfig = null, personaScope = 'role', sceneHint = '', toolOptions = {}) {
@@ -555,8 +486,8 @@ class OutputModule {
       console.warn('[OutputModule] 长期记忆向量召回失败，改用同步字面召回:', error.message);
       preloadedMemories = null;
     }
-    // 🧠 L1 工作记忆：容量 4、跨轮续命（TTL 3 轮）、首因/近因排序；不动召回逻辑本身
-    preloadedMemories = this.recallIntoWorkingSet(String(userId || 'default'), preloadedMemories);
+    // 🧠 注入顺序（首因/近因）：只重排、不截断；条数仍由 memory 层的 limit + 配额决定
+    preloadedMemories = orderMemoriesForPrompt(preloadedMemories);
 
     // historyUserId 用原始键：会话历史本身就是按 personaLineageId 过滤的，不能再叠一代后缀
     let systemMessage = this.buildSystemPrompt(sessionId, relationStage, emotion, emotionIntensity, memoryUserId, userInput, preloadedMemories, scope, slowMood, rawUserId, delayedRepair);

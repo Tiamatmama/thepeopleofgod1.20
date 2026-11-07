@@ -5,7 +5,7 @@
 ## 运行
 
 ```bash
-npm test                                          # 全量（串行，约 80s，当前基线 947 用例）
+npm test                                          # 全量（串行，约 80s，当前基线 935 用例）
 node --test test/memoryRecall.test.js             # 单文件
 node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 ```

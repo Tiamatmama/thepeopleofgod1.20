@@ -6,6 +6,11 @@
 //
 // 职责边界：只回答「此刻哪几块还活跃、按什么顺序进场」。
 // 真正的落库（情景/语义）仍由 memory.js 负责，晋升门槛也放在调用方。
+//
+// 接线状态：**未接入运行时**。按角色哲学「器官层是唯一持有状态的地方，表达层只读消费」，
+// 活动块账本不能挂在 OutputModule 上（否则等于表达层持状态，且与 memory.js 的 R9
+// 召回不应期方向相反）。当前只有纯函数 arrangePrimacyRecency 被 output.js 用于注入排序；
+// 类本身留给未来 CIDE GlobalWorkspace 复用，不单独落盘。
 
 const DEFAULT_CAPACITY = 4;      // 4±1 个 chunk
 const DEFAULT_TTL_TURNS = 3;     // 连续 3 轮没被提及才淘汰（不是按秒，按交互轮次）
@@ -27,23 +32,6 @@ function arrangePrimacyRecency(sortedDesc) {
   if (list.length <= 2) return [...list];
   const [head, ...rest] = list;
   return [head, ...rest.reverse()];
-}
-
-// 一轮注入的选材与排序（纯函数，不改入参）：
-// 1) 按 weightOf 降序取前 capacity 条，同权重保持输入顺序（保证可复现）；
-// 2) 再按首因/近因重排，让「最重要」与「第二重要」落在首尾两个高回忆位。
-function orderForInjection(items, { capacity = DEFAULT_CAPACITY, weightOf = () => 0 } = {}) {
-  const list = Array.isArray(items) ? items : [];
-  const cap = Number.isInteger(capacity) ? Math.max(0, capacity) : DEFAULT_CAPACITY;
-  if (cap === 0 || list.length === 0) return [];
-
-  const scored = list.map((item, index) => {
-    let weight = Number(weightOf(item));
-    if (!Number.isFinite(weight)) weight = 0;
-    return { item, index, weight };
-  });
-  scored.sort((a, b) => (b.weight - a.weight) || (a.index - b.index));
-  return arrangePrimacyRecency(scored.slice(0, cap)).map(entry => entry.item);
 }
 
 class WorkingMemory {
@@ -158,7 +146,6 @@ class WorkingMemory {
 module.exports = {
   WorkingMemory,
   arrangePrimacyRecency,
-  orderForInjection,
   DEFAULT_CAPACITY,
   DEFAULT_TTL_TURNS,
   DEFAULT_INTERFERENCE
