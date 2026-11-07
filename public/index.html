@@ -1549,7 +1549,14 @@
         <div class="panel" style="grid-column: span 2;">
             <div class="panel-title">对话</div>
             <div id="user-chat-messages" style="background: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1rem; max-height: 400px; overflow-y: auto; min-height: 200px;"></div>
-            <div style="display: flex; gap: 0.5rem; margin-top: 1rem;">
+            <div id="user-image-preview" style="display: none; margin-top: 0.75rem; align-items: center; gap: 0.75rem;">
+                <img id="user-image-thumb" alt="待发送图片" style="max-height: 120px; max-width: 200px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15);">
+                <button class="btn btn-secondary" onclick="clearUserImage()" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;">移除图片</button>
+                <span style="color: #a0aec0; font-size: 0.8rem;">只随这一轮发给模型，不落盘</span>
+            </div>
+            <div style="display: flex; gap: 0.5rem; margin-top: 1rem; align-items: center;">
+                <input type="file" id="user-image-input" accept="image/*" style="display: none;" onchange="handleUserImagePick(event)">
+                <button class="btn btn-secondary" onclick="document.getElementById('user-image-input').click()" title="附一张图片">📷</button>
                 <input type="text" class="form-input" id="user-message-input" placeholder="输入消息..." style="flex: 1;" onkeypress="handleUserChatKeypress(event)">
                 <button class="btn btn-primary" onclick="sendUserMessage()">发送</button>
                 <button class="btn btn-secondary" onclick="clearUserChat()">清空</button>
@@ -5038,30 +5045,95 @@
             }
         }
 
+        // 🖼️ 附图：先在本地压到 1280px / JPEG，控制体积；只保存在内存里，不发就不留
+        let pendingUserImage = '';
+
+        function clearUserImage() {
+            pendingUserImage = '';
+            const preview = document.getElementById('user-image-preview');
+            const thumb = document.getElementById('user-image-thumb');
+            if (thumb) thumb.removeAttribute('src');
+            if (preview) preview.style.display = 'none';
+        }
+
+        function compressUserImage(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onerror = () => reject(new Error('读取图片失败'));
+                reader.onload = () => {
+                    const img = new Image();
+                    img.onerror = () => reject(new Error('无法解析这张图片'));
+                    img.onload = () => {
+                        const maxSide = 1280;
+                        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.max(1, Math.round(img.width * scale));
+                        canvas.height = Math.max(1, Math.round(img.height * scale));
+                        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                        // 与服务端上限（900KB）保持一致，超了继续降质量
+                        const limit = 900 * 1024;
+                        let url = '';
+                        for (const quality of [0.82, 0.65, 0.5]) {
+                            url = canvas.toDataURL('image/jpeg', quality);
+                            if (url.length <= limit) break;
+                        }
+                        if (url && url.length <= limit) return resolve(url);
+                        reject(new Error('图片太大了，换一张小一点的'));
+                    };
+                    img.src = String(reader.result);
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function handleUserImagePick(event) {
+            const file = event.target.files && event.target.files[0];
+            event.target.value = '';
+            if (!file) return;
+            if (!/^image\//.test(file.type)) {
+                alert('只支持图片文件');
+                return;
+            }
+            compressUserImage(file).then(url => {
+                pendingUserImage = url;
+                const preview = document.getElementById('user-image-preview');
+                const thumb = document.getElementById('user-image-thumb');
+                if (thumb) thumb.src = url;
+                if (preview) preview.style.display = 'flex';
+            }).catch(error => alert(error.message));
+        }
+
         function sendUserMessage() {
             const input = document.getElementById('user-message-input');
             if (!input) return;
             const message = input.value.trim();
-            if (!message) return;
+            const image = pendingUserImage;
+            if (!message && !image) return;
             
             const messagesContainer = document.getElementById('user-chat-messages');
             if (messagesContainer) {
+                const imageHtml = image
+                    ? `<div style="margin-top: 0.4rem;"><img src="${image}" alt="图片" style="max-height: 180px; max-width: 100%; border-radius: 8px;"></div>`
+                    : '';
                 messagesContainer.innerHTML += `
                     <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: rgba(255,255,255,0.05); border-radius: 8px;">
                         <div style="color: #667eea; font-size: 0.85rem;">你:</div>
-                        <div style="color: #e2e8f0;">${sanitizeHTML(message)}</div>
+                        <div style="color: #e2e8f0;">${message ? sanitizeHTML(message) : '（图片）'}</div>
+                        ${imageHtml}
                     </div>
                 `;
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
             }
             
             const data = { type: 'text', data: message };
+            if (image) data.image = image;
             if (currentSession && currentUser) {
                 data.sessionId = currentSession.sessionId;
                 data.userId = currentUser.userId;
             }
             sendToServer(data);
             input.value = '';
+            clearUserImage();
         }
 
         // ==================== 她的动态（朋友圈）====================

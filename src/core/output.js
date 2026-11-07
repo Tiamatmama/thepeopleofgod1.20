@@ -46,6 +46,18 @@ function appendPrefixLog(line) {
 // 一次蒸馏交给模型的素材上限：一批 100 条可能超限，超了就掐头留尾地截，不整段丢
 const ARCHIVE_DIGEST_SOURCE_LIMIT = 8000;
 
+// 🖼️ 用户附图：只认 JPEG/PNG/WebP 的 base64 data URL，且限制体积。
+// 图只随本轮 user 消息进入模型，不落盘、不进历史文本（历史里只留「[图片]」标记）。
+const IMAGE_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+const IMAGE_MAX_CHARS = 900 * 1024;
+
+function normalizeImageDataUrl(value) {
+  if (typeof value !== 'string') return '';
+  const raw = value.trim();
+  if (!raw || raw.length > IMAGE_MAX_CHARS) return '';
+  return IMAGE_DATA_URL_RE.test(raw) ? raw : '';
+}
+
 // REM 跨话题联想（方向一③）单次最多落库几条：保守取 1，且只在本次确有成规模的巩固候选时才触发，
 // 避免一次刷出一堆弱关联。落库为 kind='association'，不注入提示词、不占用源记忆。
 const REM_MAX_PER_RUN = 1;
@@ -578,10 +590,24 @@ class OutputModule {
       }
     }
     
+    // 🖼️ 本轮用户附图（可选）：只附加在最后一条 user 消息上，不影响历史注入与工具循环
+    const imageUrl = normalizeImageDataUrl(inputData && inputData.image);
     if (typeof userInput === 'string' && userInput.trim().length > 0) {
+      const text = userInput.trim().substring(0, 2000);
       messages.push({
         role: "user",
-        content: userInput.trim().substring(0, 2000)
+        content: imageUrl
+          ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: imageUrl } }]
+          : text
+      });
+    } else if (imageUrl) {
+      // 只发图不打字也是合法一轮：给模型一句短说明，别让它面对空正文
+      messages.push({
+        role: "user",
+        content: [
+          { type: 'text', text: '（我发来一张图片，你看看）' },
+          { type: 'image_url', image_url: { url: imageUrl } }
+        ]
       });
     } else {
       messages.push({
@@ -669,7 +695,8 @@ class OutputModule {
         if (sessionId && userId && this.sessionManager) {
           this.sessionManager.addConversationMessage(sessionId, userId, {
             role: 'user',
-            content: inputText
+            // 历史只存文字标记：原图不落盘，下一轮也不会被重复上传
+            content: imageUrl ? `${inputText} [图片]` : inputText
           });
           this.sessionManager.addConversationMessage(sessionId, userId, {
             role: 'assistant',
@@ -708,7 +735,7 @@ class OutputModule {
       try {
         this.sessionManager.addConversationMessage(sessionId, userId, {
           role: 'user',
-          content: userInput
+          content: imageUrl ? `${userInput} [图片]` : userInput
         });
         this.sessionManager.addConversationMessage(sessionId, userId, {
           role: 'assistant',
@@ -2819,6 +2846,8 @@ module.exports = OutputModule;
 // 供跑分脚本复用：提示词文案与好感度工具定义都以线上这份为准，脚本不再各写一份
 module.exports.buildStylePromptText = buildStylePromptText;
 module.exports.buildRecentSelfPrompt = buildRecentSelfPrompt;
+// 🖼️ 用户附图校验：单测直接钉「只认 JPEG/PNG/WebP + 体积上限」
+module.exports.normalizeImageDataUrl = normalizeImageDataUrl;
 // 记忆注入格式化：召回记录 → 提示词行，单测直接钉「折平 + 相对时间」这两个行为
 module.exports.formatMemoryLine = formatMemoryLine;
 module.exports.formatMemoryAge = formatMemoryAge;

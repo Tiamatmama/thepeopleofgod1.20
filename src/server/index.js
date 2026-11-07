@@ -847,6 +847,10 @@ async function processInput(data) {
   if (data && !data.timestamp) {
     data.timestamp = Date.now();
   }
+  // 🖼️ 只发图不打字也放行：补一行占位正文，记忆/历史/日志都有可读内容
+  if (data && data.image && (!data.data || !String(data.data).trim())) {
+    data.data = '[图片]';
+  }
   // 唯一输入闸门：先把肉眼不可见的字符剥掉，再往下走。
   // 放在这里而不是 output.js，是因为这条原文还会被写进历史、记忆、情绪、日程——
   // 只清 prompt 不清存档，下一轮从历史里又把它读回来，等于没防。
@@ -857,10 +861,14 @@ async function processInput(data) {
       data.data = scrubbed.text;
     }
   }
-  devTool.logSendData(data);
+  // 附图 base64 不写进日志/调试面板：只留长度，避免几十万字符刷屏
+  const loggable = (data && data.image)
+    ? { ...data, image: `[图片 base64 ${String(data.image).length} 字符]` }
+    : data;
+  devTool.logSendData(loggable);
   
   try {
-    console.log('开始处理输入数据:', data);
+    console.log('开始处理输入数据:', loggable);
     
     const { sessionId, userId } = data;
 

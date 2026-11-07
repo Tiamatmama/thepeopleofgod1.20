@@ -69,7 +69,7 @@
 | `narrator.js` | 1550 | 旁白与内心独白：按场景生成她的叙述与转场 | SystemNarrator | appointmentBook / dialogueInternalBlocks / emotionInternalSignal |
 | `oneBotClient.js` | 263 | OneBot v11 客户端（动作白名单） | OneBotClient / READ_ACTIONS / SEND_ACTIONS / MANAGE_ACTIONS | — |
 | `oneBotConfig.js` | 132 | OneBot 连接配置（NapCat 地址 / token） | getConfig / getMasked / update / reset | — |
-| `output.js` | 2811 | 主对话链：组装提示词、调模型、解析情绪/好感、剥离内部块 | OutputModule / buildStylePromptText / buildRecentSelfPrompt / formatMemoryLine | delayedRepairPrompt / deviation / dialogueInternalBlocks / memoryDedupWiring / memoryRecall / memoryRem / mortalityPrompt / selfModelLifecycle |
+| `output.js` | 2855 | 主对话链：组装提示词、调模型、解析情绪/好感、剥离内部块；用户附图（data URL）只挂本轮 user 消息 | OutputModule / buildStylePromptText / buildRecentSelfPrompt / formatMemoryLine / normalizeImageDataUrl | delayedRepairPrompt / deviation / dialogueInternalBlocks / imageInput / memoryDedupWiring / memoryRecall / memoryRem / mortalityPrompt / selfModelLifecycle |
 | `personaDistill.js` | 469 | 大神蒸馏：联网语料 → 人格 → 二次筛查 | PersonaDistiller / ExpertLibrary / EXPERTS_DIR / ROUNDTABLE_DIR | personaDistill |
 | `personaEvolution.js` | 741 | 角色自写新版人设与信号提炼 | PersonaEvolution / PERSONA_IDS / MIN_FOCUS_SCORE / normalizeLesson | personaEvolution |
 | `personaEvolutionStore.js` | 592 | 人格进化落盘层（只碰 fs） | PersonaEvolutionStore / DEFAULT_DIR | personaEvolution |
