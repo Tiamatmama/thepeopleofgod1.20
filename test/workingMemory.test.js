@@ -10,9 +10,12 @@ const assert = require('node:assert/strict');
 
 const {
     WorkingMemory,
+    orderForInjection,
+    arrangePrimacyRecency,
     DEFAULT_CAPACITY,
     DEFAULT_TTL_TURNS
 } = require('../src/core/workingMemory');
+const { orderMemoriesForPrompt } = require('../src/core/output');
 
 test('默认容量是 4 个块，默认存活 3 轮', () => {
     assert.equal(DEFAULT_CAPACITY, 4);
@@ -123,4 +126,70 @@ test('clear() 清空所有块', () => {
     wm.mention('a');
     wm.clear();
     assert.equal(wm.slots().length, 0);
+});
+
+// ---- 注入顺序（首因/近因）：把「取哪几条、按什么顺序」钉死，防止提示词顺序被顺手改掉 ----
+
+const mem = (id, score) => ({ id, score, data: `记忆${id}` });
+
+test('orderForInjection：只取权重最高的 4 条，最强在首、次强在尾', () => {
+    const items = [
+        mem('a', 0.9), mem('b', 0.2), mem('c', 0.1), mem('d', 0.7), mem('e', 0.5)
+    ];
+    const order = orderForInjection(items, { capacity: 4, weightOf: m => m.score });
+    // 降序 [a,d,e,b]（c 被截掉）→ 首因 a，尾部其次强 d
+    assert.deepEqual(order.map(m => m.id), ['a', 'b', 'e', 'd']);
+});
+
+test('orderForInjection：同权重保持输入顺序，结果可复现', () => {
+    const items = [mem('a', 0.5), mem('b', 0.5), mem('c', 0.5), mem('d', 0.5)];
+    const first = orderForInjection(items, { weightOf: m => m.score }).map(m => m.id);
+    const second = orderForInjection(items, { weightOf: m => m.score }).map(m => m.id);
+    assert.deepEqual(first, ['a', 'd', 'c', 'b']);
+    assert.deepEqual(second, first);
+});
+
+test('orderForInjection：不改动入参，异常输入返回空数组', () => {
+    const items = [mem('a', 0.9), mem('b', 0.1)];
+    const snapshot = JSON.parse(JSON.stringify(items));
+    orderForInjection(items, { weightOf: m => m.score });
+    assert.deepEqual(items, snapshot);
+
+    assert.deepEqual(orderForInjection(null), []);
+    assert.deepEqual(orderForInjection('x'), []);
+    assert.deepEqual(orderForInjection(items, { capacity: 0 }), []);
+});
+
+test('arrangePrimacyRecency：≤2 条原样返回，>2 条首强尾次强', () => {
+    assert.deepEqual(arrangePrimacyRecency([1]), [1]);
+    assert.deepEqual(arrangePrimacyRecency([1, 2]), [1, 2]);
+    assert.deepEqual(arrangePrimacyRecency([1, 2, 3, 4]), [1, 4, 3, 2]);
+});
+
+test('orderMemoriesForPrompt：数组形态按 score 取 4 条并首因/近因排序', () => {
+    const list = [
+        mem('a', 0.9), mem('b', 0.2), mem('c', 0.1), mem('d', 0.7), mem('e', 0.5)
+    ];
+    assert.deepEqual(orderMemoriesForPrompt(list).map(m => m.id), ['a', 'b', 'e', 'd']);
+});
+
+test('orderMemoriesForPrompt：AI 态 role/ai 两档各自取材，其他字段原样保留', () => {
+    const preloaded = {
+        role: [mem('r1', 0.9), mem('r2', 0.1), mem('r3', 0.7), mem('r4', 0.5), mem('r5', 0.3)],
+        ai: [mem('a1', 0.2), mem('a2', 0.8)],
+        extra: '保留'
+    };
+    const out = orderMemoriesForPrompt(preloaded);
+    // 降序 [r1,r3,r4,r5]（r2 被截）→ 首 r1、尾 r3
+    assert.deepEqual(out.role.map(m => m.id), ['r1', 'r5', 'r4', 'r3']);
+    assert.deepEqual(out.ai.map(m => m.id), ['a2', 'a1']);
+    assert.equal(out.extra, '保留');
+    assert.equal(preloaded.role.length, 5, '不改动入参');
+});
+
+test('orderMemoriesForPrompt：null / 空对象原样返回', () => {
+    assert.equal(orderMemoriesForPrompt(null), null);
+    assert.equal(orderMemoriesForPrompt(undefined), undefined);
+    const empty = {};
+    assert.equal(orderMemoriesForPrompt(empty), empty);
 });

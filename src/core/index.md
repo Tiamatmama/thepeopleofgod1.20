@@ -108,7 +108,7 @@
 | `userApi.js` | 384 | 用户自带自定义 API 的校验与调用 | UserApiClient | — |
 | `webCheck.js` | 1422 | 页面级验收：本机 Chrome/Edge + CDP 驱动 | normalizeWebCheck / runWebCheck / findBrowserExecutable / launchBrowser | webCheck |
 | `webText.js` | 121 | 网页文本处理与 SSRF 校验（纯函数） | decodeHtmlEntities / htmlToText / extractMainContent / isBlockedHost | — |
-| `workingMemory.js` | 145 | L1 短时/工作记忆：4 个活动块、按轮次淘汰、同 tag 话题干扰、首因/近因排序（纯逻辑） | WorkingMemory / DEFAULT_CAPACITY / DEFAULT_TTL_TURNS | workingMemory |
+| `workingMemory.js` | 160 | L1 短时/工作记忆：4 个活动块、按轮次淘汰、同 tag 话题干扰、首因/近因排序；`orderForInjection` 已接入 `output.js` 记忆注入（容量 4 + 首强尾次强） | WorkingMemory / orderForInjection / arrangePrimacyRecency / DEFAULT_CAPACITY | workingMemory |
 | `workspaceCopy.js` | 34 | 工作区复制（竞技场与 Agent 集群共用跳过表） | COPY_SKIP / copyTaskWorkspace | — |
 
 ## 约定

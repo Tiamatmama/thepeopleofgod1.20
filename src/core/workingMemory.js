@@ -20,6 +20,32 @@ const clamp01 = (x) => {
 
 const round4 = (x) => Number(x.toFixed(4));
 
+// 把「已按重要度降序」的列表重排成首因/近因友好的顺序：
+// 最强在首、次强在尾，其余按重要度升序填中间。长度 ≤2 时原样返回。
+function arrangePrimacyRecency(sortedDesc) {
+  const list = Array.isArray(sortedDesc) ? sortedDesc : [];
+  if (list.length <= 2) return [...list];
+  const [head, ...rest] = list;
+  return [head, ...rest.reverse()];
+}
+
+// 一轮注入的选材与排序（纯函数，不改入参）：
+// 1) 按 weightOf 降序取前 capacity 条，同权重保持输入顺序（保证可复现）；
+// 2) 再按首因/近因重排，让「最重要」与「第二重要」落在首尾两个高回忆位。
+function orderForInjection(items, { capacity = DEFAULT_CAPACITY, weightOf = () => 0 } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const cap = Number.isInteger(capacity) ? Math.max(0, capacity) : DEFAULT_CAPACITY;
+  if (cap === 0 || list.length === 0) return [];
+
+  const scored = list.map((item, index) => {
+    let weight = Number(weightOf(item));
+    if (!Number.isFinite(weight)) weight = 0;
+    return { item, index, weight };
+  });
+  scored.sort((a, b) => (b.weight - a.weight) || (a.index - b.index));
+  return arrangePrimacyRecency(scored.slice(0, cap)).map(entry => entry.item);
+}
+
 class WorkingMemory {
   constructor({ capacity = DEFAULT_CAPACITY, ttlTurns = DEFAULT_TTL_TURNS, interferenceFactor = DEFAULT_INTERFERENCE } = {}) {
     this.capacity = Number.isInteger(capacity) ? Math.max(0, capacity) : DEFAULT_CAPACITY;
@@ -90,10 +116,7 @@ class WorkingMemory {
   // 进场顺序（首因/近因）：最强的放首位、次强的放末尾，其余按权重升序填中间。
   // 序列位置效应：开头和结尾的条目回忆率最高，中间最容易被淹没。
   ordered() {
-    const list = this.slots();
-    if (list.length <= 2) return list;
-    const [head, ...rest] = list;
-    return [head, ...rest.reverse()];
+    return arrangePrimacyRecency(this.slots());
   }
 
   clear() {
@@ -128,6 +151,8 @@ class WorkingMemory {
 
 module.exports = {
   WorkingMemory,
+  arrangePrimacyRecency,
+  orderForInjection,
   DEFAULT_CAPACITY,
   DEFAULT_TTL_TURNS,
   DEFAULT_INTERFERENCE

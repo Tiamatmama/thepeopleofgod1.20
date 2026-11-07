@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
 const { stripInvisibleChars } = require('./textGuard');
+const { orderForInjection } = require('./workingMemory');
 const UserApiClient = require('./userApi');
 // 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见《类脑记忆生命周期设计方案（v2）》§4.5
 const memoryConsolidation = require('./memoryConsolidation');
@@ -377,6 +378,37 @@ const MORTALITY_FORBIDDEN_PATTERNS = [
   '你会走吗', '你还会回来吗', '没有你我就', '你走了我就'
 ];
 
+// 记忆注入的取材与排序（L1 工作记忆的容量 + 序列位置）：召回 5 条只注入 4 条，
+// 最重要放首位、次重要放末位。权重优先取召回分数，其次显著性/重要度；都没有按 0 处理，
+// 此时保持召回原序，保证同一输入每次注入顺序一致（提示词缓存友好、可复现）。
+function memoryInjectionWeight(memory) {
+  if (!memory || typeof memory !== 'object') return 0;
+  for (const key of ['score', 'salience', 'importance']) {
+    const value = Number(memory[key]);
+    if (Number.isFinite(value)) return value;
+  }
+  return 0;
+}
+
+function orderMemoriesForPrompt(preloaded, { capacity = 4 } = {}) {
+  if (Array.isArray(preloaded)) {
+    return orderForInjection(preloaded, { capacity, weightOf: memoryInjectionWeight });
+  }
+  // AI 态是 { ai: [...], role: [...] } 两档，各自取材、各自排序，其他字段原样保留
+  if (preloaded && typeof preloaded === 'object') {
+    const ordered = { ...preloaded };
+    let touched = false;
+    for (const key of ['role', 'ai']) {
+      if (Array.isArray(preloaded[key])) {
+        ordered[key] = orderForInjection(preloaded[key], { capacity, weightOf: memoryInjectionWeight });
+        touched = true;
+      }
+    }
+    return touched ? ordered : preloaded;
+  }
+  return preloaded;
+}
+
 class OutputModule {
   constructor(memoryModule, sessionManager = null, cide = null, toolRegistry = null, appointmentBook = null, emotionModule = null, privateLife = null) {
     // 🕰️ 时间线实例由装配处注入（runtimes 统一挂上）；未注入则整段静默（测试/老调用）
@@ -465,6 +497,8 @@ class OutputModule {
       console.warn('[OutputModule] 长期记忆向量召回失败，改用同步字面召回:', error.message);
       preloadedMemories = null;
     }
+    // 🧠 L1 工作记忆：容量 4、首因/近因排序。只改「注什么、按什么顺序」，不动召回逻辑本身
+    preloadedMemories = orderMemoriesForPrompt(preloadedMemories, { capacity: 4 });
 
     // historyUserId 用原始键：会话历史本身就是按 personaLineageId 过滤的，不能再叠一代后缀
     let systemMessage = this.buildSystemPrompt(sessionId, relationStage, emotion, emotionIntensity, memoryUserId, userInput, preloadedMemories, scope, slowMood, rawUserId, delayedRepair);
@@ -2797,6 +2831,8 @@ module.exports.buildRecentSelfPrompt = buildRecentSelfPrompt;
 // 记忆注入格式化：召回记录 → 提示词行，单测直接钉「折平 + 相对时间」这两个行为
 module.exports.formatMemoryLine = formatMemoryLine;
 module.exports.formatMemoryAge = formatMemoryAge;
+// L1 工作记忆注入：容量截断 + 首因/近因排序，单测直接钉「取哪几条、按什么顺序」
+module.exports.orderMemoriesForPrompt = orderMemoriesForPrompt;
 // 内部思考块剥离器：自主发言链（narrator.parseSpeech）复用同一份，两条正文化链口径一致
 module.exports.stripInternalBlocks = stripInternalBlocks;
 // 事实边界约束：自主发言与正式回复共用同一份，避免两条链对"编造事实"口径不一
