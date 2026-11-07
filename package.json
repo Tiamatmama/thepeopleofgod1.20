@@ -8,7 +8,8 @@
     "start:mock": "node -r ./scripts/timeshift.js src/server/index.js",
     "dev": "nodemon src/server/index.js",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
-    "lint": "eslint src test scripts public device-link"
+    "lint": "eslint src test scripts public device-link && node scripts/check-circular.js",
+    "check:circular": "node scripts/check-circular.js"
   },
   "dependencies": {
     "axios": "^1.18.0",

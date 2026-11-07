@@ -41,6 +41,12 @@ src/server  ──→  src/core  ──→  src/tools
 
 运行时数据都在仓库根的 `data/`（未纳入 git）。常用位置：`data/sessions/`（会话）、`data/research/`、`data/coding/`、`data/learn/`、`data/timeline/`、`data/persona-evolution/`、`data/globalConfig.json`。
 
+## 架构检查
+
+- `npm run lint` = ESLint + 循环依赖检查（[check-circular.js](../scripts/check-circular.js)，零依赖，扫 `src/`）。
+- 单独跑：`npm run check:circular`；有环时退出码 1 并打印整条环路径。
+- CI 在 [ci.yml](../.github/workflows/ci.yml) 里先跑 `npm run lint` 再跑 `npm test`，依赖方向被硬性拦住。
+
 ## 文档
 
 - 深度设计文档：`.trae/documents/`、`docs/`。

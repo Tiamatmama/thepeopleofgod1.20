@@ -22,7 +22,7 @@ jobs:
       - name: 安装依赖（锁定版本）
         run: npm ci
 
-      - name: 代码检查（ESLint）
+      - name: 代码检查（ESLint + 循环依赖）
         run: npm run lint
 
       - name: 单元 / 集成测试
