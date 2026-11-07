@@ -62,7 +62,7 @@
 | `learningStore.js` | 285 | 学习产物留存层（只认带 manifest 的目录） | LearningStore / newId / safeFileName / sha256 | learningStore / learningTask |
 | `learningTask.js` | 446 | 学习任务：取数 → 分析/训练 → 沉淀（受管） | LearningTaskCenter / validateSource / validateRequest / resolvePython | learningTask |
 | `memory.js` | 2406 | 记忆主模块：持久化 + 检索 + 注入（生命周期逻辑在 memoryLifecycle） | MemoryModule | deviation / memoryDedup / memoryDedupWiring / memoryFlushDirty / memoryMoodRecall / memoryRecall / memoryRem / memoryScopeKey / pinMemory / storeGuard / storeSchema / timelineWiring |
-| `memoryConsolidation.js` | 560 | 记忆巩固：情景 → 语义（纯逻辑）；`minSpanDays` 要求跨天重复，缺时间戳时 fail-open | DEFAULTS / MAX_SEMANTIC_LEN / effectiveLen / isConsolidationCandidate / clusterDistinctDays | memoryConsolidation / memoryDedup |
+| `memoryConsolidation.js` | 542 | 记忆巩固：情景 → 语义（纯逻辑） | DEFAULTS / MAX_SEMANTIC_LEN / effectiveLen / isConsolidationCandidate | memoryConsolidation / memoryDedup |
 | `memoryLifecycle.js` | 359 | 记忆生命周期纯逻辑：衰减 / 强化 / 归档 / 淘汰 | DEFAULTS / isProtected / isPinned / isDurable | memoryDedup / memoryLifecycle |
 | `mortality.js` | 61 | 死亡恐惧恒定底盘（纯计算） | DEFAULTS / BAND_BASE / BAND_URGENT / computeMortalityPressure | mortality / mortalityPrompt |
 | `mortalityShadow.js` | 43 | 死亡恐惧 shadow 观测落盘 | appendMortalityShadow / stampFor / DEFAULT_DIR | mortalityPrompt |

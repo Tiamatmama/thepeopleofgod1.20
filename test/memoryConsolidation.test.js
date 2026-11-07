@@ -18,7 +18,6 @@ const {
     clusterByText,
     clusterCandidates,
     pickClusters,
-    clusterDistinctDays,
     REM_DEFAULTS,
     planRemAssociations,
     findConsolidatedSources,
@@ -168,40 +167,6 @@ test('pickClusters：默认最小簇规模为 3，可被 opts 覆盖', () => {
     const one = [mk()];
     assert.equal(pickClusters([one]).length, 0);
     assert.equal(pickClusters([one], { minClusterSize: 1 }).length, 1);
-});
-
-// ---- 系统巩固的时间门槛：跨天才允许情景 → 语义（默认关闭，运行时传 2） ----
-
-const DAY = 86400000;
-const at = (dayOffset) => ({ ...m(`第 ${dayOffset} 天的同一件事`), timestamp: 1700000000000 + dayOffset * DAY });
-
-test('clusterDistinctDays：数不同自然日，全无时间戳返回 null', () => {
-    assert.equal(clusterDistinctDays([at(0), at(0), at(0)]), 1);
-    assert.equal(clusterDistinctDays([at(0), at(2), at(5)]), 3);
-    assert.equal(clusterDistinctDays([{ data: 'a' }, { data: 'b' }]), null);
-    assert.equal(clusterDistinctDays([]), null);
-});
-
-test('pickClusters：minSpanDays=2 时，同一天的簇不巩固', () => {
-    const sameDay = [at(0), at(0), at(0)];
-    assert.equal(pickClusters([sameDay], { minSpanDays: 2 }).length, 0);
-});
-
-test('pickClusters：minSpanDays=2 时，跨两天的簇才巩固', () => {
-    const twoDays = [at(0), at(1), at(1)];
-    const picked = pickClusters([twoDays], { minSpanDays: 2 });
-    assert.equal(picked.length, 1);
-    assert.equal(picked[0].length, 3);
-});
-
-test('pickClusters：时间戳缺失时 fail-open，不阻断老数据', () => {
-    const unknown = [{ data: '老数据一' }, { data: '老数据二' }, { data: '老数据三' }];
-    assert.equal(pickClusters([unknown], { minSpanDays: 2 }).length, 1);
-});
-
-test('pickClusters：默认 minSpanDays=0 保持旧行为（同一天也巩固）', () => {
-    const sameDay = [at(0), at(0), at(0)];
-    assert.equal(pickClusters([sameDay]).length, 1);
 });
 
 test('parseConsolidationOutput：去围栏/引号/列表前缀，取首行，拒绝 JSON 与过短', () => {
