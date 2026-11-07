@@ -5,7 +5,7 @@
 ## 运行
 
 ```bash
-npm test                                          # 全量（串行，约 65s，当前基线 913 用例）
+npm test                                          # 全量（串行，约 65s，当前基线 924 用例）
 node --test test/memoryRecall.test.js             # 单文件
 node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 ```
@@ -17,7 +17,7 @@ node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 | 领域 | 测试文件 |
 |---|---|
 | 编码闭环 / Agent 集群 | `codingAutonomy` `codingBoard` `codingCompetition` `codingDiscussTrace` `codingDiscussUI` `codingE2E` `codingFleetManifest` `codingGit` `codingIdeation` `codingLoop` `codingP1` `codingPhilosophy` `codingPlan` `codingPolicy` `codingProgress` `codingProjectMemory` `codingResume` `codingReviewUI` `codingStage` `codingWorkers` `agentFleet` `checkpointLog` `deploy` `healthCheck` `trajectory` `webCheck` `progressTracker` |
-| 记忆 / 自我 / 情绪 | `memoryConsolidation` `memoryDedup` `memoryDedupWiring` `memoryFlushDirty` `memoryLifecycle` `memoryMoodRecall` `memoryRecall` `memoryRem` `memoryScopeKey` `selfModel` `selfModelLifecycle` `mortality` `mortalityPrompt` `deviation` `emotionInternalSignal` `emotionLedgerTrim` `expressionProjection` `cide` `delayedRepairPrompt` `dialogueInternalBlocks` `historyBudget` |
+| 记忆 / 自我 / 情绪 | `workingMemory` `memoryConsolidation` `memoryDedup` `memoryDedupWiring` `memoryFlushDirty` `memoryLifecycle` `memoryMoodRecall` `memoryRecall` `memoryRem` `memoryScopeKey` `selfModel` `selfModelLifecycle` `mortality` `mortalityPrompt` `deviation` `emotionInternalSignal` `emotionLedgerTrim` `expressionProjection` `cide` `delayedRepairPrompt` `dialogueInternalBlocks` `historyBudget` |
 | 时间线 / 生活 | `timeline` `timelineView` `timelineWiring` `appointmentBook` `artifactDelivery` |
 | 对话 / 工具 | `toolRegistry` `pinMemory` `readTools` `textGuard` `qqMessage` `usageStats` `relayAuthToken` |
 | 社交 / 人格 | `personaDistill` `personaEvolution` `plazaImpression` `autoToolStore` `skills`（在 codingIdeation 内） |
