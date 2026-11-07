@@ -58,7 +58,7 @@ class WorkingMemory {
 
   // 提及一块记忆：已存在则续命（mentions+1、刷新 lastTurn），否则尝试入槽。
   // 新话题入槽时，会对同 tag 的旧话题施加干扰衰减。
-  mention(key, { kind = 'topic', label = '', weight = 0.5, tags = [] } = {}) {
+  mention(key, { kind = 'topic', label = '', weight = 0.5, tags = [], text = '', tier = '' } = {}) {
     const k = key == null ? '' : String(key).trim();
     if (!k) return null;
 
@@ -69,6 +69,8 @@ class WorkingMemory {
       // 续命只加不减：这次权重低，不该把之前的高权重冲掉
       existing.weight = Math.max(existing.weight, clamp01(weight));
       if (label) existing.label = String(label);
+      if (text) existing.text = String(text);
+      if (tier) existing.tier = String(tier);
       return existing;
     }
 
@@ -82,6 +84,8 @@ class WorkingMemory {
       mentions: 1,
       lastTurn: this.turn,
       tags: Array.isArray(tags) ? tags.map(t => String(t)).filter(Boolean) : [],
+      text: text ? String(text) : '',
+      tier: tier ? String(tier) : '',
       order: this._seq++
     };
     this._slots.set(k, slot);

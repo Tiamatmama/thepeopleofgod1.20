@@ -16,6 +16,7 @@ const {
     DEFAULT_TTL_TURNS
 } = require('../src/core/workingMemory');
 const { orderMemoriesForPrompt } = require('../src/core/output');
+const OutputModule = require('../src/core/output');
 
 test('默认容量是 4 个块，默认存活 3 轮', () => {
     assert.equal(DEFAULT_CAPACITY, 4);
@@ -192,4 +193,77 @@ test('orderMemoriesForPrompt：null / 空对象原样返回', () => {
     assert.equal(orderMemoriesForPrompt(undefined), undefined);
     const empty = {};
     assert.equal(orderMemoriesForPrompt(empty), empty);
+});
+
+// ---- 跨轮状态：活动块续命 / TTL 淘汰 / 多作用域隔离（output.js 的 L1 接线） ----
+
+const record = (id, score, text = `正文${id}`, tier = 'episodic') => ({ id, score, text, tier });
+
+// 只借原型，不跑真实构造（构造会建 UnifiedAPI / CIDE）
+const newOutput = () => {
+    const om = Object.create(OutputModule.prototype);
+    om.workingMemoryByScope = new Map();
+    return om;
+};
+
+test('activeMemories：本轮召回的块按顺序注入，且带出正文', () => {
+    const om = newOutput();
+    const out = om.activeMemories('u', [record('a', 0.9), record('b', 0.5)]);
+    assert.deepEqual(out.map(m => m.id), ['a', 'b']);
+    assert.equal(out[0].text, '正文a');
+    assert.equal(out[0].tier, 'episodic');
+});
+
+test('activeMemories：下一轮没再召回的记忆仍然保留（复述窗口）', () => {
+    const om = newOutput();
+    om.activeMemories('u', [record('a', 0.9), record('b', 0.5)]);
+    const out = om.activeMemories('u', [record('c', 0.8)]);
+    assert.equal(out.length, 3);
+    assert.deepEqual(out.map(m => m.id).sort(), ['a', 'b', 'c']);
+});
+
+test('activeMemories：连续 3 轮没提及仍在，第 4 轮淘汰', () => {
+    const om = newOutput();
+    om.activeMemories('u', [record('a', 0.9)]);        // 第 1 轮：提及
+    om.activeMemories('u', []);                        // 第 2 轮
+    om.activeMemories('u', []);                        // 第 3 轮
+    // 第 4 轮：恰好 3 轮未提及，仍在
+    assert.deepEqual(om.activeMemories('u', []).map(m => m.id), ['a']);
+    // 第 5 轮：超过 TTL，淘汰
+    assert.deepEqual(om.activeMemories('u', []), []);
+});
+
+test('activeMemories：单轮召回超过 4 条时截到 4 条', () => {
+    const om = newOutput();
+    const out = om.activeMemories('u', [
+        record('a', 0.9), record('b', 0.8), record('c', 0.7), record('d', 0.6), record('e', 0.5)
+    ]);
+    assert.equal(out.length, 4);
+    assert.ok(!out.some(m => m.id === 'e'), '最弱的 e 被挤掉');
+});
+
+test('activeMemories：不同用户互不影响', () => {
+    const om = newOutput();
+    om.activeMemories('u1', [record('a', 0.9)]);
+    const out = om.activeMemories('u2', [record('b', 0.9)]);
+    assert.deepEqual(out.map(m => m.id), ['b']);
+});
+
+test('recallIntoWorkingSet：role / ai 两档各自维护，其他字段保留', () => {
+    const om = newOutput();
+    const preloaded = { role: [record('r1', 0.9)], ai: [record('a1', 0.9)], extra: '保留' };
+    const out = om.recallIntoWorkingSet('u', preloaded);
+    assert.deepEqual(out.role.map(m => m.id), ['r1']);
+    assert.deepEqual(out.ai.map(m => m.id), ['a1']);
+    assert.equal(out.extra, '保留');
+
+    // 下一轮只召回 role：ai 档不受影响，role 档保留复述
+    const next = om.recallIntoWorkingSet('u', { role: [record('r2', 0.5)], ai: [] });
+    assert.deepEqual(next.role.map(m => m.id).sort(), ['r1', 'r2']);
+    assert.deepEqual(next.ai.map(m => m.id), ['a1']);
+});
+
+test('recallIntoWorkingSet：null 原样透传，不会凭空造出记忆', () => {
+    const om = newOutput();
+    assert.equal(om.recallIntoWorkingSet('u', null), null);
 });
