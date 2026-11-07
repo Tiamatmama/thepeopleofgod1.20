@@ -5,7 +5,7 @@
 ## 运行
 
 ```bash
-npm test                                          # 全量（串行，约 50s，当前基线 910 用例）
+npm test                                          # 全量（串行，约 65s，当前基线 913 用例）
 node --test test/memoryRecall.test.js             # 单文件
 node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 ```
@@ -24,6 +24,7 @@ node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 | 存储 / 安全 | `atomicWrite` `storeGuard` `storeSchema` `writeLock` `authSecurity` `sandboxExec` `sandboxAgents` |
 | 学习 / 准入 | `learningRetrieval` `learningStore` `learningTask` `resourceGuard` `intake` |
 | 研究平台 | `research` |
+| server 装配 / 路由 | `serverRoutes`（23 个路由模块 + onebotRoutes + bilibili） |
 
 ## 约定
 
