@@ -2417,6 +2417,65 @@ class MemoryModule {
     return true;
   }
 
+  // 用户主动归档（同意闸门）：只把条目降级为 archived，不删原文，可还原。
+  // 返回 { ok, reason?, previousTier? }；落盘失败回滚内存里的改动
+  archiveMemoryRecord(userId = 'default', memoryId) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const memory = userStore.memories.find((m) => m && String(m.id) === String(memoryId));
+    if (!memory) return { ok: false, reason: 'not_found' };
+    const previousTier = memory.tier;
+    if (previousTier === 'archived') return { ok: true, previousTier };
+    memory.tier = 'archived';
+    memory.archivedAt = Date.now();
+    if (!this.saveUserMemories(key)) {
+      memory.tier = previousTier;
+      delete memory.archivedAt;
+      return { ok: false, reason: 'save_failed' };
+    }
+    return { ok: true, previousTier };
+  }
+
+  // 还原一条被归档的记忆（用户主动操作）：回到原层级，默认 episodic
+  restoreMemoryRecord(userId = 'default', memoryId, tier = 'episodic') {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const memory = userStore.memories.find((m) => m && String(m.id) === String(memoryId));
+    if (!memory) return { ok: false, reason: 'not_found' };
+    if (memory.tier !== 'archived') return { ok: true, tier: memory.tier };
+    const target = ['episodic', 'semantic'].includes(tier) ? tier : 'episodic';
+    memory.tier = target;
+    delete memory.archivedAt;
+    if (!this.saveUserMemories(key)) {
+      memory.tier = 'archived';
+      return { ok: false, reason: 'save_failed' };
+    }
+    return { ok: true, tier: target };
+  }
+
+  // 记忆管理面板的只读视图：不带向量等内部字段，按时间倒序，可按层级/关键词过滤
+  listMemoryViews(userId = 'default', opts = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const limit = Math.max(1, Math.min(200, Number(opts.limit) || 50));
+    const tier = typeof opts.tier === 'string' ? opts.tier.trim() : '';
+    const query = typeof opts.query === 'string' ? opts.query.trim() : '';
+    return userStore.memories
+      .filter(m => m && typeof m.data === 'string' && m.data.trim().length > 0)
+      .filter(m => (tier ? m.tier === tier : true))
+      .filter(m => (query ? m.data.includes(query) : true))
+      .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
+      .slice(0, limit)
+      .map(m => ({
+        id: m.id,
+        text: m.data,
+        tier: m.tier || 'episodic',
+        timestamp: Number(m.timestamp) || 0,
+        pinned: !!m.pinned,
+        salience: Number(m.salience) || 0
+      }));
+  }
+
   // 按 id 只读取一条记忆的轻量视图（pin_memory 回确认语用）；找不到返回 null
   getMemoryById(userId = 'default', memoryId) {
     const key = this.normalizeScopeKey(userId);

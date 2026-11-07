@@ -30,6 +30,7 @@
 | `social.js` | 54 | 群聊大厅（仅网页端） | (函数) | — |
 | `status.js` | 110 | 状态 / 记忆概览 / 记忆维护 | registerStatusRoutes | — |
 | `timeline.js` | 34 | 「她的一天」接口 | — | — |
+| `memory.js` | 72 | 记忆管理：列表 / 钉住 / 归档（需 confirm）/ 还原；scope 只取登录会话 | — | memoryManage |
 | `userApi.js` | 126 | 用户自定义 API 配置与测试 | registerUserApiRoutes | — |
 
 ## 约定

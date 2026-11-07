@@ -1114,6 +1114,7 @@ require('./routes/social')(app, { requireLogin, serverError, socialPlaza });
 require('./routes/feed')(app, { requireLogin, serverError, privateLife, sessionManager, outputModule });
 // 🌙 她的一天：只从登录会话解析 scope，不认请求里的 userId（防后缀穿透）
 require('./routes/timeline')(app, { requireLogin, serverError, timeline, memoryModule });
+require('./routes/memory')(app, { requireLogin, serverError, memoryModule });
 // 🌱 学习任务：白名单取数 / 沙箱分析训练 / 带 manifest 沉淀到 data/learn（读需登录，写入需本机）
 require('./routes/learning')(app, { requireLogin, requireHost, serverError, learning: toolRegistry.learning });
 
