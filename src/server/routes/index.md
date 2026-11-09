@@ -13,7 +13,7 @@
 | `auth.js` | 180 | 登录 / 注册 / 登出 / 改密 | registerAuthRoutes | — |
 | `canvas.js` | 100 | 画板笔迹存档（data/canvas/*.json） | registerCanvasRoutes | — |
 | `capture.js` | 49 | 摄像头 / 屏幕状态与配置 | registerCaptureRoutes | — |
-| `coding.js` | 1012 | 编程沙箱 / 团队 / 点子板 / 编码闭环 | registerCodingRoutes | — |
+| `coding.js` | 1052 | 编程沙箱 / 团队 / 点子板 / 编码闭环；工作区文件读写（编辑器保存）与相对 HEAD 的逐块审阅基线 | registerCodingRoutes | — |
 | `evolution.js` | 127 | 沙箱进化闸管理端 API | registerEvolutionRoutes | — |
 | `experts.js` | 115 | 大神蒸馏 + 圆桌讨论 | (函数) | — |
 | `feed.js` | 130 | 她的动态（朋友圈） | (函数) | — |

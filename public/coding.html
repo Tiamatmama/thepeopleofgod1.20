@@ -318,7 +318,24 @@
   .tab .x { color: var(--dim); font-size: 12px; }
   .tab .x:hover { color: var(--red); }
   .code-view { flex: 1; overflow: auto; padding: 8px 10px; background: #0b1120; font-family: Consolas, monospace; font-size: 12px; line-height: 1.62; white-space: pre; color: #b9c6f0; }
+  .code-view.monaco-host { position: relative; padding: 0; white-space: normal; overflow: hidden; }
+  .code-meta { display: flex; align-items: center; gap: 8px; }
+  .code-meta .meta-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .code-meta .mini { flex: none; }
   .code-meta { flex: 0 0 auto; padding: 5px 12px; font-size: 11px; color: var(--dim); border-bottom: 1px solid var(--line); }
+  /* 逐块审阅：相对 git HEAD 的改动，按块拒绝 */
+  .review-mask { position: fixed; inset: 0; background: rgba(4, 8, 18, .72); z-index: 120; display: none; align-items: center; justify-content: center; }
+  .review-mask.on { display: flex; }
+  .review-box { width: min(880px, 92vw); max-height: 82vh; display: flex; flex-direction: column; background: #0d1526; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .review-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--text); }
+  .review-head .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .review-list { overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .review-hunk { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .review-hunk pre { margin: 0; padding: 8px 10px; font-size: 11.5px; line-height: 1.6; overflow: auto; white-space: pre; }
+  .review-hunk pre.old { background: rgba(248, 81, 73, .1); color: #ffb3ae; }
+  .review-hunk pre.new { background: rgba(63, 185, 80, .1); color: #a6f3b8; }
+  .review-hunk-foot { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); }
+  .review-empty { color: var(--dim); font-size: 12px; padding: 8px 0; }
 
   /* 右栏：文件 / 历史 / 设置 三分区 */
   .rtabs { gap: 4px; align-items: center; padding: 6px 10px; overflow: hidden; }
@@ -644,7 +661,7 @@
     <div class="rpanel" id="rp-files" style="display:none;">
       <div class="tree" id="tree"><div class="empty">选个工作区</div></div>
       <div class="tabs" id="tabs"></div>
-      <div class="code-meta" id="code-meta">未打开文件</div>
+      <div class="code-meta" id="code-meta"><span class="meta-text" id="code-meta-text">未打开文件</span><button class="mini" id="btn-review" onclick="reviewActiveFile()" title="对比上次提交，逐块拒绝" style="display:none;">审阅改动</button><button class="mini" id="btn-save" onclick="saveActiveFile()" title="保存 (Ctrl+S)" style="display:none;">保存</button></div>
       <div class="code-view" id="code-view"></div>
     </div>
 
@@ -898,6 +915,18 @@
 
 <div class="toast" id="toast"></div>
 
+<div class="review-mask" id="review-mask">
+  <div class="review-box">
+    <div class="review-head">
+      <span class="grow" id="review-title">审阅改动</span>
+      <button class="mini" onclick="closeReview()">保留全部并关闭</button>
+      <button class="mini" onclick="closeReview()">关闭</button>
+    </div>
+    <div class="review-list" id="review-list"></div>
+  </div>
+</div>
+
+<script src="/vendor/monaco/vs/loader.js"></script>
 <script src="/coding-board.js"></script>
 <script>
 // ===== 身份与请求 =====
@@ -1230,8 +1259,8 @@ async function deleteWorkspace(taskId) {
       document.getElementById('tree').innerHTML = '<div class="empty">选个工作区</div>';
       document.getElementById('tree-note').textContent = '';
       document.getElementById('tabs').innerHTML = '';
-      document.getElementById('code-view').textContent = '';
-      document.getElementById('code-meta').textContent = '未打开文件';
+      clearEditor();
+      setMetaText('未打开文件', false);
       renderWorkspaces();
       if (TASKS[0]) await selectTask(TASKS[0].taskId);
       else renderTrust();
@@ -1598,7 +1627,7 @@ async function selectTask(taskId) {
   renderTabs();
   const active = parseKey(ACTIVE_FILE);
   if (active.taskId === CURRENT_TASK && active.path) openFile(active.path);
-  else { document.getElementById('code-view').textContent = ''; document.getElementById('code-meta').textContent = '未打开文件'; }
+  else clearEditor();
   // 右栏停在历史/设置时，切工作区要把内容跟着换过来
   if (RIGHT_TAB === 'history') { REPLAY_RUN = ''; loadHistoryPanel(); }
   if (RIGHT_TAB === 'settings') renderSettings();
@@ -1678,6 +1707,7 @@ function renderTabs() {
 
 async function openFile(path) {
   if (!CURRENT_TASK) return;
+  if (!confirmDiscard()) return;
   const key = fileKey(path);
   if (!OPEN_FILES.includes(key)) OPEN_FILES.push(key);
   ACTIVE_FILE = key;
@@ -1687,28 +1717,325 @@ async function openFile(path) {
   document.getElementById('tree').querySelectorAll('.tree-item').forEach(el => {
     el.classList.toggle('active', el.title === path);
   });
-  const meta = document.getElementById('code-meta');
-  const view = document.getElementById('code-view');
-  meta.textContent = '读取中…';
+  setMetaText('读取中…', false);
   try {
     const data = await api('/api/coding/ws/file?taskId=' + encodeURIComponent(CURRENT_TASK) + '&path=' + encodeURIComponent(path));
     if (data.success === false) throw new Error(data.error || '读取失败');
-    meta.textContent = `${data.path} · ${data.totalLines} 行${data.truncated ? '（已截断）' : ''}`;
-    view.textContent = data.content || '';
-  } catch (e) { meta.textContent = '读取失败'; view.textContent = e.message; }
+    applyEditorContent(data.path || path, data.content || '');
+    setMetaText(`${data.path} · ${data.totalLines} 行${data.truncated ? '（已截断）' : ''}`, false);
+  } catch (e) {
+    applyEditorContent(path, '');
+    setMetaText('读取失败：' + e.message, false);
+  }
 }
 
 function closeFile(path) {
   const key = fileKey(path);
+  if (key === ACTIVE_FILE && !confirmDiscard()) return;
   OPEN_FILES = OPEN_FILES.filter(k => k !== key);
   if (ACTIVE_FILE === key) {
     const rest = OPEN_FILES.filter(k => parseKey(k).taskId === CURRENT_TASK);
     ACTIVE_FILE = rest.length ? rest[rest.length - 1] : '';
     if (ACTIVE_FILE) openFile(parseKey(ACTIVE_FILE).path);
-    else { document.getElementById('code-view').textContent = ''; document.getElementById('code-meta').textContent = '未打开文件'; }
+    else clearEditor();
   }
   saveState();
   renderTabs();
+}
+
+// ===== 代码编辑器：Monaco（本地 vendor，不走外网 CDN）=====
+// 目标：代码面板从只读 <pre> 升级为可编辑编辑器，Ctrl/Cmd+S 直接落盘到工作区。
+let codeEditor = null;
+let codeEditorReady = false;
+let codeEditorLoading = false;
+let pendingEditorContent = null;
+let savedContent = '';
+let editorDirty = false;
+let suppressEditorChange = false;
+
+const MONACO_LANG = {
+  js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
+  ts: 'typescript', tsx: 'typescript', json: 'json', html: 'html', htm: 'html',
+  css: 'css', scss: 'scss', less: 'less', md: 'markdown', py: 'python',
+  java: 'java', go: 'go', rs: 'rust', sh: 'shell', ps1: 'powershell',
+  yml: 'yaml', yaml: 'yaml', xml: 'xml', sql: 'sql',
+  c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', txt: 'plaintext'
+};
+
+function setMetaText(text, dirty) {
+  const el = document.getElementById('code-meta-text');
+  if (el) el.textContent = dirty ? text + ' · 未保存' : text;
+  const btn = document.getElementById('btn-save');
+  if (btn) btn.style.display = dirty ? '' : 'none';
+}
+
+function syncDirty() {
+  if (!codeEditor) return;
+  editorDirty = codeEditor.getValue() !== savedContent;
+  const file = parseKey(ACTIVE_FILE);
+  setMetaText(file.path || '未打开文件', editorDirty);
+}
+
+function ensureEditor() {
+  if (codeEditor || codeEditorLoading) return;
+  const host = document.getElementById('code-view');
+  if (!host || typeof window.require !== 'function') {
+    fallbackCodeView();
+    return;
+  }
+  codeEditorLoading = true;
+  window.require.config({ paths: { vs: '/vendor/monaco/vs' } });
+  window.require.onError = () => fallbackCodeView();
+  setTimeout(() => { if (!codeEditor) fallbackCodeView(); }, 8000);
+  window.require(['vs/editor/editor.main'], () => {
+    if (codeEditor) return;
+    host.classList.add('monaco-host');
+    host.textContent = '';
+    monaco.editor.defineTheme('sandbox-dark', {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [{ token: 'comment', foreground: '6b7a99' }],
+      colors: {
+        'editor.background': '#0b1120',
+        'editor.lineHighlightBackground': '#101a30',
+        'editorLineNumber.foreground': '#3d4f75'
+      }
+    });
+    codeEditor = monaco.editor.create(host, {
+      value: '',
+      language: 'plaintext',
+      theme: 'sandbox-dark',
+      automaticLayout: true,
+      fontSize: 12.5,
+      lineHeight: 20,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      tabSize: 4,
+      wordWrap: 'off',
+      readOnly: false
+    });
+    codeEditor.onDidChangeModelContent(() => {
+      if (suppressEditorChange) return;
+      syncDirty();
+    });
+    codeEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveActiveFile());
+    codeEditorReady = true;
+    codeEditorLoading = false;
+    if (pendingEditorContent) {
+      const pending = pendingEditorContent;
+      pendingEditorContent = null;
+      applyEditorContent(pending.path, pending.content);
+    }
+  });
+}
+
+function fallbackCodeView() {
+  if (codeEditor) return;
+  const host = document.getElementById('code-view');
+  if (!host) return;
+  host.classList.remove('monaco-host');
+  host.textContent = pendingEditorContent ? pendingEditorContent.content : '';
+  setMetaText('编辑器加载失败，已回退只读视图', false);
+}
+
+function applyEditorContent(path, content) {
+  if (!codeEditor) {
+    pendingEditorContent = { path, content };
+    if (typeof window.require !== 'function') {
+      fallbackCodeView();
+      return;
+    }
+    ensureEditor();
+    return;
+  }
+  const ext = String(path).split('.').pop().toLowerCase();
+  const lang = MONACO_LANG[ext] || 'plaintext';
+  suppressEditorChange = true;
+  codeEditor.setValue(content || '');
+  const model = codeEditor.getModel();
+  if (model) monaco.editor.setModelLanguage(model, lang);
+  suppressEditorChange = false;
+  savedContent = content || '';
+  editorDirty = false;
+  const reviewBtn = document.getElementById('btn-review');
+  if (reviewBtn) reviewBtn.style.display = '';
+  setMetaText(path, false);
+}
+
+function clearEditor() {
+  savedContent = '';
+  editorDirty = false;
+  pendingEditorContent = null;
+  if (codeEditor) {
+    suppressEditorChange = true;
+    codeEditor.setValue('');
+    suppressEditorChange = false;
+  } else {
+    const host = document.getElementById('code-view');
+    if (host) host.textContent = '';
+  }
+  const reviewBtn = document.getElementById('btn-review');
+  if (reviewBtn) reviewBtn.style.display = 'none';
+  setMetaText('未打开文件', false);
+}
+
+async function saveActiveFile() {
+  if (!codeEditor || !CURRENT_TASK || !ACTIVE_FILE || !editorDirty) return;
+  const file = parseKey(ACTIVE_FILE);
+  const content = codeEditor.getValue();
+  try {
+    const data = await post('/api/coding/ws/file', {
+      taskId: file.taskId || CURRENT_TASK,
+      path: file.path,
+      content
+    });
+    if (data.success === false) throw new Error(data.error || '保存失败');
+    savedContent = content;
+    editorDirty = false;
+    setMetaText(file.path, false);
+    toast('已保存 ' + file.path);
+  } catch (e) {
+    toast('保存失败：' + e.message, true);
+  }
+}
+
+function confirmDiscard() {
+  return !editorDirty || confirm('当前文件有未保存改动，切换会丢弃，继续？');
+}
+
+// ===== 逐块审阅：基线 = git HEAD，块内拒绝即把该段还原成基线内容 =====
+let REVIEW_BASE = null;
+let REVIEW_PATH = '';
+
+function splitLines(text) {
+  return String(text == null ? '' : text).split('\n');
+}
+
+// 行级 LCS：返回改动块列表 [{ startOld, startNew, oldLines, newLines }]
+function diffLines(baseLines, curLines) {
+  const cap = 1200; // 超过就放弃逐块审阅，避免 O(n*m) 把页面卡死
+  const n = baseLines.length;
+  const m = curLines.length;
+  if (n > cap || m > cap) return null;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = baseLines[i] === curLines[j]
+        ? dp[i + 1][j + 1] + 1
+        : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const hunks = [];
+  let cur = null;
+  let i = 0;
+  let j = 0;
+  const flush = () => {
+    if (cur && (cur.oldLines.length || cur.newLines.length)) hunks.push(cur);
+    cur = null;
+  };
+  while (i < n || j < m) {
+    if (i < n && j < m && baseLines[i] === curLines[j]) {
+      flush();
+      i++;
+      j++;
+      continue;
+    }
+    if (!cur) cur = { startOld: i + 1, startNew: j + 1, oldLines: [], newLines: [] };
+    if (j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j])) {
+      cur.newLines.push(curLines[j]);
+      j++;
+    } else {
+      cur.oldLines.push(baseLines[i]);
+      i++;
+    }
+  }
+  flush();
+  return hunks;
+}
+
+function reviewActiveFile() {
+  if (!codeEditor || !ACTIVE_FILE || !CURRENT_TASK) return;
+  const file = parseKey(ACTIVE_FILE);
+  const url = '/api/coding/ws/diff?taskId=' + encodeURIComponent(file.taskId || CURRENT_TASK)
+    + '&path=' + encodeURIComponent(file.path);
+  api(url).then(data => {
+    if (data.success === false) throw new Error(data.error || '读取失败');
+    if (!data.hasBaseline) {
+      toast('这个文件还没有提交过，没有可比对的基线', true);
+      return;
+    }
+    REVIEW_BASE = splitLines(data.baseline);
+    REVIEW_PATH = data.path || file.path;
+    const hunks = diffLines(REVIEW_BASE, splitLines(codeEditor.getValue()));
+    if (!hunks) {
+      toast('文件超过 1200 行，暂不支持逐块审阅', true);
+      return;
+    }
+    document.getElementById('review-title').textContent = REVIEW_PATH + ' · 相对上次提交';
+    document.getElementById('review-mask').classList.add('on');
+    renderReview(hunks);
+  }).catch(e => toast('读取基线失败：' + e.message, true));
+}
+
+function closeReview() {
+  document.getElementById('review-mask').classList.remove('on');
+}
+
+function renderReview(hunks) {
+  const list = document.getElementById('review-list');
+  list.textContent = '';
+  if (!hunks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'review-empty';
+    empty.textContent = '当前内容与上次提交一致，没有待审阅的改动。';
+    list.appendChild(empty);
+    return;
+  }
+  hunks.forEach((hunk, index) => {
+    const card = document.createElement('div');
+    card.className = 'review-hunk';
+    const oldBlock = document.createElement('pre');
+    oldBlock.className = 'old';
+    oldBlock.textContent = hunk.oldLines.map(line => '- ' + line).join('\n') || '（无删除行）';
+    const newBlock = document.createElement('pre');
+    newBlock.className = 'new';
+    newBlock.textContent = hunk.newLines.map(line => '+ ' + line).join('\n') || '（无新增行）';
+    const foot = document.createElement('div');
+    foot.className = 'review-hunk-foot';
+    const hint = document.createElement('span');
+    hint.className = 'review-empty';
+    hint.style.marginRight = 'auto';
+    hint.textContent = '第 ' + hunk.startNew + ' 行起';
+    const keep = document.createElement('button');
+    keep.className = 'mini';
+    keep.textContent = '保留';
+    keep.onclick = () => card.remove();
+    const reject = document.createElement('button');
+    reject.className = 'mini';
+    reject.textContent = '拒绝这块';
+    reject.onclick = () => rejectHunk(index);
+    foot.append(hint, keep, reject);
+    card.append(oldBlock, newBlock, foot);
+    list.appendChild(card);
+  });
+}
+
+function rejectHunk(index) {
+  if (!codeEditor || !REVIEW_BASE) return;
+  const hunks = diffLines(REVIEW_BASE, splitLines(codeEditor.getValue()));
+  const hunk = hunks && hunks[index];
+  if (!hunk) return;
+  const lines = splitLines(codeEditor.getValue());
+  lines.splice(hunk.startNew - 1, hunk.newLines.length, ...hunk.oldLines);
+  const text = lines.join('\n');
+  suppressEditorChange = true;
+  codeEditor.setValue(text);
+  suppressEditorChange = false;
+  editorDirty = text !== savedContent;
+  setMetaText(REVIEW_PATH, editorDirty);
+  const next = diffLines(REVIEW_BASE, splitLines(text));
+  renderReview(next || []);
+  toast('已拒绝第 ' + (index + 1) + ' 块，Ctrl+S 保存结果');
 }
 
 // ===== 对话流渲染 =====

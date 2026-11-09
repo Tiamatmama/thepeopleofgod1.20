@@ -858,6 +858,47 @@ app.get('/api/coding/ws/file', requireCodingUser, (req, res) => {
     }
 });
 
+// 写回工作区文件：编辑器里 Ctrl+S 直接保存，不再绕道让 agent 打 patch。
+// 这里是人主动保存，覆盖是明确意图，故 overwrite:true；测试目录仍由 codeWriteFile 拦截。
+app.post('/api/coding/ws/file', requireCodingUser, (req, res) => {
+    try {
+        const body = req.body || {};
+        res.json(toolRegistry.codeWriteFile({
+            userId: codingOwner(req),
+            taskId: body.taskId,
+            path: body.path,
+            content: body.content,
+            overwrite: true
+        }));
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
+// 逐块审阅的基线：取 git HEAD 里的同一文件，和当前工作区内容对照。
+// 没有基线（未提交过/未跟踪）时 hasBaseline:false，前端只提示、不伪造空文件。
+app.get('/api/coding/ws/diff', requireCodingUser, (req, res) => {
+    try {
+        const userId = codingOwner(req);
+        const current = toolRegistry.codeReadRange({
+            userId,
+            taskId: req.query.taskId,
+            path: req.query.path
+        });
+        if (current.success === false) return res.json(current);
+        const base = toolRegistry.coding.git(userId, req.query.taskId, ['show', `HEAD:${current.path}`]);
+        res.json({
+            success: true,
+            path: current.path,
+            current: String(current.content || ''),
+            baseline: base.success ? String(base.output || '') : '',
+            hasBaseline: !!base.success
+        });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
 // 每用户面板状态：打开了哪些文件 / 当前激活文件 / 各任务信任档
 app.get('/api/coding/state', requireCodingUser, (req, res) => {
     try {

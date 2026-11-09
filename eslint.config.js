@@ -73,7 +73,9 @@ module.exports = [
             'coverage/**',
             'skills/**',
             '.trae/**',
-            'assets/**'
+            'assets/**',
+            // 第三方前端库（Monaco 编辑器）原样 vendor，不参与本项目 lint
+            'public/vendor/**'
         ]
     }
 ];
