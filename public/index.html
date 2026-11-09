@@ -852,18 +852,131 @@
             from { opacity: 0; transform: translateY(8px); }
             to { opacity: 1; transform: translateY(0); }
         }
-        .chat-line { animation: chatLineIn 0.42s ease both; }
-        .chat-welcome {
-            padding: 1.4rem 0.3rem;
-            font-family: Consolas, "Courier New", monospace;
+
+        /* ===== 对话页：对话框几乎占满整屏 ===== */
+        #user-chat-tab-content { padding: 0; }
+        #user-chat-tab-content.hidden { display: none; }
+        .chat-shell {
+            display: flex;
+            flex-direction: column;
+            height: calc(100vh - 61px);
+            min-height: 420px;
         }
-        .chat-welcome div {
-            color: #cfc9c1;
-            font-size: 0.95rem;
+        .chat-log {
+            flex: 1;
+            overflow-y: auto;
+            padding: 30px max(20px, calc((100vw - 1020px) / 2)) 18px;
+            background:
+                radial-gradient(800px 480px at 88% 0%, rgba(244, 120, 95, 0.05), transparent 62%),
+                transparent;
+        }
+        .chat-msg { margin-bottom: 1rem; }
+        .chat-line, .chat-line-static {
+            display: flex;
+            align-items: baseline;
+            gap: 0.05rem;
+            font-size: 0.97rem;
             line-height: 1.9;
-            animation: chatLineIn 0.5s ease both;
+            color: #e6e1da;
         }
-        .chat-welcome .muted { color: #6c675f; font-size: 0.78rem; margin-top: 0.6rem; }
+        .chat-line { animation: chatLineIn 0.42s ease both; }
+        .chat-name { color: #f4785f; flex: 0 0 auto; }
+        .chat-line.user .chat-name, .chat-line-static.user .chat-name { color: #7fb4ff; }
+        .chat-line.system .chat-name, .chat-line-static.system .chat-name { color: #8a857d; }
+        .chat-text { white-space: pre-wrap; word-break: break-word; }
+        .chat-image-preview {
+            display: none;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.6rem max(20px, calc((100vw - 1020px) / 2));
+            background: #0c0c0e;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            color: #8a857d;
+            font-size: 0.75rem;
+        }
+        .chat-image-preview img {
+            max-height: 88px;
+            max-width: 160px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        .chat-compose {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 14px max(20px, calc((100vw - 1020px) / 2)) 18px;
+            border-top: 1px solid rgba(255, 255, 255, 0.07);
+            background: rgba(10, 10, 11, 0.92);
+        }
+        .chat-tool-btn {
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #b9b3ab;
+            font-size: 17px;
+            cursor: pointer;
+            transition: color 0.2s ease, border-color 0.2s ease;
+        }
+        .chat-tool-btn:hover { color: #f4785f; border-color: rgba(244, 120, 95, 0.4); }
+        .chat-input {
+            flex: 1;
+            background: rgba(255, 255, 255, 0.045);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+            padding: 0.75rem 1rem;
+            color: #e8e4de;
+            font-size: 0.95rem;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .chat-input:focus {
+            border-color: rgba(244, 120, 95, 0.55);
+            box-shadow: 0 0 0 3px rgba(244, 120, 95, 0.12);
+        }
+        .chat-input::placeholder { color: #4f4b45; }
+        .chat-send-btn {
+            background: linear-gradient(100deg, #f4785f, #c9553f);
+            color: #14100e;
+            border: none;
+            border-radius: 10px;
+            padding: 0.75rem 1.5rem;
+            font-weight: 600;
+            font-size: 0.9rem;
+            cursor: pointer;
+            font-family: inherit;
+        }
+        .chat-send-btn:hover { box-shadow: 0 6px 20px rgba(244, 120, 95, 0.25); }
+        .chat-clear-btn {
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #8a857d;
+            border-radius: 10px;
+            padding: 0.75rem 1rem;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 0.85rem;
+        }
+        .chat-clear-btn:hover { color: #e8e4de; border-color: rgba(255, 255, 255, 0.25); }
+
+        /* ===== 其他页面统一到同一套深色 / 珊瑚色 ===== */
+        .main-content { background: transparent; }
+        .panel { border-radius: 12px; }
+        .panel-title { color: #efe9e2; }
+        .section-label { color: #f4785f; letter-spacing: 0.12em; }
+        .form-input, select.form-input {
+            background: rgba(255, 255, 255, 0.04);
+            border-color: rgba(255, 255, 255, 0.1);
+            color: #e8e4de;
+        }
+        .form-input:focus { border-color: rgba(244, 120, 95, 0.55); box-shadow: 0 0 0 3px rgba(244, 120, 95, 0.12); }
+        .btn-primary { background: linear-gradient(100deg, #f4785f, #c9553f); color: #14100e; }
+        .btn-primary:hover { box-shadow: 0 6px 20px rgba(244, 120, 95, 0.25); }
+        .btn-secondary { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: #d7d1c9; }
+        .btn-secondary:hover { background: rgba(255, 255, 255, 0.09); }
+        .guide-box { background: rgba(244, 120, 95, 0.06); border-left-color: #f4785f; }
     </style>
 </head>
 <body>
@@ -1347,6 +1460,61 @@
             </div>
         </details>
 
+                <div class="section-label">聊天辅助 · 从对话页搬来的</div>
+
+                <div class="panel">
+                    <div class="panel-title">语音朗读</div>
+                    <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0.75rem;">
+                        <input type="checkbox" id="auto-tts-toggle" onchange="toggleAutoTTS()" style="width: 18px; height: 18px;">
+                        <span style="font-size: 0.85rem; color: #a0aec0;">自动朗读 AI 回复</span>
+                    </label>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1rem;">
+                        <div class="form-group">
+                            <label class="form-label">音色</label>
+                            <select class="form-input" id="user-tts-voice">
+                                <option value="xiangye" selected>香夜梨·软萌萝莉（默认）</option>
+                                <option value="chuichui">吹吹·日系幼萝莉</option>
+                                <option value="tongtong">童童·萝莉声线</option>
+                                <option value="xiaochen">小晨·女声</option>
+                                <option value="kazi">卡子·女声</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">语速: <span id="user-tts-speed-value">1.15</span></label>
+                            <input type="range" class="form-input" id="user-tts-speed" min="0.5" max="2" step="0.05" value="1.15"
+                                   oninput="document.getElementById('user-tts-speed-value').textContent = this.value">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">音量: <span id="user-tts-volume-value">5</span></label>
+                            <input type="range" class="form-input" id="user-tts-volume" min="1" max="10" step="0.5" value="5"
+                                   oninput="document.getElementById('user-tts-volume-value').textContent = this.value">
+                        </div>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0.5rem;">
+                        <button class="btn btn-primary" onclick="readLastAIMessage()" id="read-ai-btn">朗读最后回复</button>
+                        <button class="btn btn-secondary" onclick="stopUserTTS()">停止</button>
+                    </div>
+                    <audio id="user-tts-audio" controls style="width: 100%; margin-top: 0.5rem; display: none;"></audio>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-title">快捷输入</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+                        <button class="btn btn-secondary" onclick="quickMessage('你好')">你好</button>
+                        <button class="btn btn-secondary" onclick="quickMessage('今天天气真好')">今天天气真好</button>
+                        <button class="btn btn-secondary" onclick="quickMessage('你在做什么？')">你在做什么？</button>
+                        <button class="btn btn-secondary" onclick="quickMessage('我想你了')">我想你了</button>
+                        <button class="btn btn-secondary" onclick="quickMessage('晚安')">晚安</button>
+                        <button class="btn btn-secondary" onclick="quickMessage('陪我聊聊')">陪我聊聊</button>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-title">最近记忆</div>
+                    <div id="user-chat-memories" style="max-height: 300px; overflow-y: auto;"></div>
+                    <button class="btn btn-secondary" onclick="loadUserChatMemories()" style="margin-top: 0.5rem;">刷新</button>
+                </div>
+
             </div>
         </div>
     </div>
@@ -1664,90 +1832,20 @@
     </div>
 
     <div id="user-chat-tab-content" class="main-content">
-        <div class="panel" style="grid-column: span 2;">
-            <div class="panel-title">情绪状态</div>
-            <div class="emotion-bar-container" id="chat-emotion-container"></div>
-            <div style="margin-top: 1rem; text-align: center;">
-                <span style="font-size: 0.9rem; color: #a0aec0;">主导情绪: </span>
-                <span style="font-size: 1.1rem; font-weight: 600; color: #667eea;" id="chat-dominant-emotion">平静</span>
+        <div class="chat-shell">
+            <div class="chat-log" id="user-chat-messages"></div>
+            <div id="user-image-preview" class="chat-image-preview">
+                <img id="user-image-thumb" alt="待发送图片">
+                <button class="btn btn-secondary" onclick="clearUserImage()" style="padding: 0.3rem 0.6rem; font-size: 0.78rem;">移除图片</button>
+                <span>只随这一轮发给模型，不落盘</span>
             </div>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title">关系</div>
-            <div class="relationship-stage" id="chat-relationship-stage">陌生人</div>
-        </div>
-
-        <div class="panel" style="grid-column: span 2;">
-            <div class="panel-title">对话</div>
-            <div id="user-chat-messages" style="background: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1rem; max-height: 400px; overflow-y: auto; min-height: 200px;"></div>
-            <div id="user-image-preview" style="display: none; margin-top: 0.75rem; align-items: center; gap: 0.75rem;">
-                <img id="user-image-thumb" alt="待发送图片" style="max-height: 120px; max-width: 200px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15);">
-                <button class="btn btn-secondary" onclick="clearUserImage()" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;">移除图片</button>
-                <span style="color: #a0aec0; font-size: 0.8rem;">只随这一轮发给模型，不落盘</span>
-            </div>
-            <div style="display: flex; gap: 0.5rem; margin-top: 1rem; align-items: center;">
+            <div class="chat-compose">
                 <input type="file" id="user-image-input" accept="image/*" style="display: none;" onchange="handleUserImagePick(event)">
-                <button class="btn btn-secondary" onclick="document.getElementById('user-image-input').click()" title="附一张图片">📷</button>
-                <input type="text" class="form-input" id="user-message-input" placeholder="输入消息..." style="flex: 1;" onkeypress="handleUserChatKeypress(event)">
-                <button class="btn btn-primary" onclick="sendUserMessage()">发送</button>
-                <button class="btn btn-secondary" onclick="clearUserChat()">清空</button>
+                <button class="chat-tool-btn" onclick="document.getElementById('user-image-input').click()" title="附一张图片">＋</button>
+                <input type="text" class="chat-input" id="user-message-input" placeholder="和她说点什么…" onkeypress="handleUserChatKeypress(event)">
+                <button class="chat-send-btn" onclick="sendUserMessage()">发送</button>
+                <button class="chat-clear-btn" onclick="clearUserChat()">清空</button>
             </div>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title">快捷输入</div>
-            <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
-                <button class="btn btn-secondary" onclick="quickMessage('你好')">你好</button>
-                <button class="btn btn-secondary" onclick="quickMessage('今天天气真好')">今天天气真好</button>
-                <button class="btn btn-secondary" onclick="quickMessage('你在做什么？')">你在做什么？</button>
-                <button class="btn btn-secondary" onclick="quickMessage('我想你了')">我想你了</button>
-                <button class="btn btn-secondary" onclick="quickMessage('晚安')">晚安</button>
-                <button class="btn btn-secondary" onclick="quickMessage('陪我聊聊')">陪我聊聊</button>
-            </div>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title" style="display: flex; justify-content: space-between; align-items: center;">
-                <span>语音朗读</span>
-                <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
-                    <input type="checkbox" id="auto-tts-toggle" onchange="toggleAutoTTS()" style="width: 18px; height: 18px;">
-                    <span style="font-size: 0.85rem; color: #a0aec0;">自动朗读AI回复</span>
-                </label>
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1rem; margin-top: 0.5rem;">
-                <div class="form-group">
-                    <label class="form-label">音色</label>
-                    <select class="form-input" id="user-tts-voice">
-                        <option value="xiangye" selected>香夜梨·软萌萝莉（默认）</option>
-                        <option value="chuichui">吹吹·日系幼萝莉</option>
-                        <option value="tongtong">童童·萝莉声线</option>
-                        <option value="xiaochen">小晨·女声</option>
-                        <option value="kazi">卡子·女声</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label class="form-label">语速: <span id="user-tts-speed-value">1.15</span></label>
-                    <input type="range" class="form-input" id="user-tts-speed" min="0.5" max="2" step="0.05" value="1.15" 
-                           oninput="document.getElementById('user-tts-speed-value').textContent = this.value">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">音量: <span id="user-tts-volume-value">5</span></label>
-                    <input type="range" class="form-input" id="user-tts-volume" min="1" max="10" step="0.5" value="5" 
-                           oninput="document.getElementById('user-tts-volume-value').textContent = this.value">
-                </div>
-            </div>
-            <div class="btn-group" style="margin-top: 0.5rem;">
-                <button class="btn btn-primary" onclick="readLastAIMessage()" id="read-ai-btn">朗读最后回复</button>
-                <button class="btn btn-secondary" onclick="stopUserTTS()">停止</button>
-            </div>
-            <audio id="user-tts-audio" controls style="width: 100%; margin-top: 0.5rem; display: none;"></audio>
-        </div>
-
-        <div class="panel">
-            <div class="panel-title">最近记忆</div>
-            <div id="user-chat-memories" style="max-height: 300px; overflow-y: auto;"></div>
-            <button class="btn btn-secondary" onclick="loadUserChatMemories()" style="margin-top: 0.5rem;">刷新</button>
         </div>
     </div>
 
@@ -1945,8 +2043,9 @@
                 loadCameraConfig();
                 loadScreenConfig();
                 loadSessionsList();
-            } else if (tab === 'user-chat') {
                 loadUserChatMemories();
+            } else if (tab === 'user-chat') {
+                // 对话页只留对话，记忆/朗读都搬去伪开发者页了
             } else if (tab === 'semantic') {
                 loadSemanticTrainCount();
             } else if (tab === 'canvas') {
@@ -2687,13 +2786,8 @@
                         const messagesContainer = document.getElementById('user-chat-messages');
                         if (messagesContainer) {
                             const prefix = data.isSystemNarration ? '系统' : (currentSession?.characterConfig?.name || 'AI');
-                            const color = data.isSystemNarration ? '#f6ad55' : '#48bb78';
-                            messagesContainer.innerHTML += `
-                                <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: rgba(255,255,255,0.08); border-radius: 8px;">
-                                    <div style="color: ${color}; font-size: 0.85rem;">${prefix}:</div>
-                                    <div style="color: #e2e8f0; line-height: 1.8;">${renderChatLines(data.data)}</div>
-                                </div>
-                            `;
+                            const kind = data.isSystemNarration ? 'system' : '';
+                            messagesContainer.innerHTML += `<div class="chat-msg">${renderMessageLines(prefix, data.data, { kind })}</div>`;
                             messagesContainer.scrollTop = messagesContainer.scrollHeight;
                         }
                         // 保存最后一条AI回复（非系统旁白）用于朗读
@@ -3610,10 +3704,7 @@
             const messagesContainer = document.getElementById('user-chat-messages');
             if (!messagesContainer) return;
             messagesContainer.innerHTML = '';
-            if (!session || !user || !user.userId) {
-                messagesContainer.innerHTML = renderChatWelcome(session?.characterConfig?.name);
-                return;
-            }
+            if (!session || !user || !user.userId) return;
 
             try {
                 const response = await fetch(`/api/session/${session.sessionId}/user/${user.userId}/history?limit=50`, {
@@ -3626,18 +3717,9 @@
                 result.history.forEach(msg => {
                     const isUser = msg.role === 'user';
                     const name = isUser ? '你' : (msg.role === 'system' ? '系统' : aiName);
-                    const color = isUser ? '#667eea' : (msg.role === 'system' ? '#f6ad55' : '#48bb78');
-                    const bg = isUser ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.08)';
-                    messagesContainer.innerHTML += `
-                        <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: ${bg}; border-radius: 8px;">
-                            <div style="color: ${color}; font-size: 0.85rem;">${name}:</div>
-                            <div style="color: #e2e8f0;">${sanitizeHTML(msg.content)}</div>
-                        </div>
-                    `;
+                    const kind = isUser ? 'user' : (msg.role === 'system' ? 'system' : '');
+                    messagesContainer.innerHTML += `<div class="chat-msg">${renderMessageLines(name, msg.content, { animate: false, kind })}</div>`;
                 });
-                if (result.history.length === 0) {
-                    messagesContainer.innerHTML = renderChatWelcome(aiName);
-                }
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
             } catch (error) {
                 console.error('加载角色对话历史失败:', error);
@@ -3653,8 +3735,6 @@
                 });
                 const result = await resp.json();
                 if (!result.success || !Array.isArray(result.sessions) || result.sessions.length === 0) {
-                    const box = document.getElementById('user-chat-messages');
-                    if (box) box.innerHTML = renderChatWelcome('她');
                     return;
                 }
                 const sessionId = result.sessions[0].sessionId;
@@ -5327,12 +5407,11 @@
             const messagesContainer = document.getElementById('user-chat-messages');
             if (messagesContainer) {
                 const imageHtml = image
-                    ? `<div style="margin-top: 0.4rem;"><img src="${image}" alt="图片" style="max-height: 180px; max-width: 100%; border-radius: 8px;"></div>`
+                    ? `<div style="margin: 0.35rem 0 0 0;"><img src="${image}" alt="图片" style="max-height: 180px; max-width: 100%; border-radius: 10px;"></div>`
                     : '';
                 messagesContainer.innerHTML += `
-                    <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: rgba(255,255,255,0.05); border-radius: 8px;">
-                        <div style="color: #667eea; font-size: 0.85rem;">你:</div>
-                        <div style="color: #e2e8f0;">${message ? sanitizeHTML(message) : '（图片）'}</div>
+                    <div class="chat-msg">
+                        ${renderMessageLines('你', message || '（图片）', { kind: 'user' })}
                         ${imageHtml}
                     </div>
                 `;
@@ -6123,24 +6202,22 @@
             return text.replace(/[&<>"'`=\/]/g, (char) => entities[char] || char);
         }
 
-        // 把回复拆成一行一行，按 90ms 的节奏依次浮现，模拟「正在说出口」的速度
-        function renderChatLines(text, baseDelay) {
-            const delay = typeof baseDelay === 'number' ? baseDelay : 0;
+        // 每条消息带身份前缀：香夜梨: 在吗 / 你: 在；多行时后续行不再重复名字
+        function renderMessageLines(name, text, options) {
+            const opts = options || {};
+            const animate = opts.animate !== false;
+            const kindClass = opts.kind === 'user' ? ' user' : (opts.kind === 'system' ? ' system' : '');
             return String(text == null ? '' : text)
                 .split('\n')
-                .map((line, i) => `<div class="chat-line" style="animation-delay:${delay + i * 90}ms">${sanitizeHTML(line) || '&nbsp;'}</div>`)
+                .map((line, i) => {
+                    const cls = animate ? `chat-line${kindClass}` : `chat-line-static${kindClass}`;
+                    const delay = animate ? `animation-delay:${i * 90}ms;` : '';
+                    const who = i === 0 ? `<span class="chat-name">${sanitizeHTML(name)}:</span>` : '';
+                    return `<div class="${cls}" style="${delay}">${who}<span class="chat-text">${sanitizeHTML(line) || '&nbsp;'}</span></div>`;
+                })
                 .join('');
         }
 
-        // 空会话时的欢迎词：也用逐行浮现，别让首屏是一块空白
-        function renderChatWelcome(name) {
-            const who = sanitizeHTML(name || '她');
-            return `<div class="chat-welcome">
-                <div style="animation-delay:0ms">&gt; 世界已就绪</div>
-                <div style="animation-delay:150ms">&gt; ${who} 正在看着你</div>
-                <div class="muted" style="animation-delay:340ms">在下方说第一句话，或者贴一张图片给她。</div>
-            </div>`;
-        }
 
         async function validateLogin() {
             const sessionId = localStorage.getItem('sessionId');
@@ -6623,12 +6700,6 @@
             
             // 新账号 / 换了账号：自动选第一个角色，首屏直接进入聊天
             await ensureDefaultSession();
-            if (currentTab === 'user-chat') {
-                const box = document.getElementById('user-chat-messages');
-                if (box && !box.innerHTML.trim()) {
-                    box.innerHTML = renderChatWelcome(currentSession?.characterConfig?.name);
-                }
-            }
 
             setInterval(fetchStatus, 5000);
         });
