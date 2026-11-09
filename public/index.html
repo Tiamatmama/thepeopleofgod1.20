@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>情感中枢系统 - 开发者控制台</title>
+    <title>情感中枢系统 · 角色聊天</title>
     <style>
         * {
             margin: 0;
@@ -736,6 +736,134 @@
             border: 1px solid #2d3748;
             border-radius: 8px;
         }
+
+        /* ===== 深色底 + 右侧抽屉导航（悬停出、10 秒隐）===== */
+        body {
+            background: #08080a;
+            color: #e8e4de;
+        }
+        body::before {
+            content: '';
+            position: fixed;
+            inset: 0;
+            z-index: -1;
+            background:
+                radial-gradient(900px 620px at 84% 6%, rgba(244, 120, 95, 0.09), transparent 62%),
+                linear-gradient(165deg, #0a0a0b 0%, #0d0d10 60%, #09090b 100%);
+        }
+        .header {
+            position: sticky;
+            top: 0;
+            z-index: 800;
+            background: rgba(10, 10, 11, 0.82);
+            backdrop-filter: blur(14px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .header h1 {
+            background: none;
+            -webkit-text-fill-color: currentColor;
+            color: #e8e4de;
+            font-size: 1.02rem;
+            font-weight: 600;
+            letter-spacing: 0.3em;
+        }
+        #nav-tabs {
+            position: fixed;
+            top: 0;
+            right: 0;
+            width: 218px;
+            height: 100vh;
+            padding: 78px 12px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            overflow-y: auto;
+            background: rgba(14, 14, 16, 0.95);
+            backdrop-filter: blur(18px);
+            border-left: 1px solid rgba(255, 255, 255, 0.07);
+            box-shadow: -18px 0 60px rgba(0, 0, 0, 0.45);
+            transform: translateX(103%);
+            transition: transform 0.38s cubic-bezier(0.22, 0.8, 0.28, 1);
+            z-index: 960;
+        }
+        #nav-tabs.open { transform: translateX(0); }
+        #nav-tabs .nav-tab {
+            text-align: left;
+            padding: 0.6rem 0.75rem;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            background: transparent;
+            color: #b6b0a8;
+            border: 1px solid transparent;
+        }
+        #nav-tabs .nav-tab:hover { background: rgba(255, 255, 255, 0.05); color: #e8e4de; }
+        #nav-tabs .nav-tab.active {
+            background: rgba(244, 120, 95, 0.14);
+            color: #f4785f;
+            border-color: rgba(244, 120, 95, 0.26);
+        }
+        #nav-edge {
+            position: fixed;
+            top: 0;
+            right: 0;
+            width: 16px;
+            height: 100vh;
+            z-index: 950;
+        }
+        #nav-edge::after {
+            content: '';
+            position: absolute;
+            right: 3px;
+            top: 50%;
+            width: 3px;
+            height: 64px;
+            margin-top: -32px;
+            border-radius: 3px;
+            background: rgba(244, 120, 95, 0.5);
+            opacity: 0.45;
+            transition: opacity 0.25s ease;
+        }
+        #nav-edge:hover::after { opacity: 1; }
+        #nav-edge::before {
+            content: '≡';
+            position: absolute;
+            right: 4px;
+            top: calc(50% - 100px);
+            color: rgba(244, 120, 95, 0.55);
+            font-size: 18px;
+            line-height: 1;
+            transition: color 0.2s ease, transform 0.2s ease;
+        }
+        #nav-edge:hover::before { color: #f4785f; transform: translateX(-2px); }
+        .nav-drawer-hint {
+            font-family: Consolas, monospace;
+            font-size: 0.62rem;
+            letter-spacing: 0.16em;
+            color: #5b5750;
+            padding: 0 0.45rem 8px;
+        }
+        .panel {
+            background: rgba(255, 255, 255, 0.035);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        /* ===== 回复像一行一行蹦出来 ===== */
+        @keyframes chatLineIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .chat-line { animation: chatLineIn 0.42s ease both; }
+        .chat-welcome {
+            padding: 1.4rem 0.3rem;
+            font-family: Consolas, "Courier New", monospace;
+        }
+        .chat-welcome div {
+            color: #cfc9c1;
+            font-size: 0.95rem;
+            line-height: 1.9;
+            animation: chatLineIn 0.5s ease both;
+        }
+        .chat-welcome .muted { color: #6c675f; font-size: 0.78rem; margin-top: 0.6rem; }
     </style>
 </head>
 <body>
@@ -767,28 +895,32 @@
 
     <div class="header">
         <h1>情感中枢系统</h1>
-        <div class="nav-tabs" id="nav-tabs">
-            <button class="nav-tab active" onclick="showTab('developer')">开发者控制台</button>
-            <button class="nav-tab" onclick="showTab('pseudo-dev')">伪开发者界面</button>
-            <button class="nav-tab" onclick="showTab('user-chat')" id="user-chat-tab" style="display: none;">用户对话</button>
-            <button class="nav-tab" onclick="showTab('feed')" id="feed-tab">她的动态</button>
-            <button class="nav-tab" onclick="showTab('games')" id="games-tab">陪她玩</button>
-            <button class="nav-tab" onclick="showTab('semantic')" id="semantic-tab">语义分析</button>
-            <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
-            <button class="nav-tab" onclick="showTab('settings')" id="settings-tab-btn">⚙️ 设置</button>
-            <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">🔬 研究平台</button>
-            <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">💻 编程沙箱</button>
-            <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">💬 社交平台</button>
-            <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">🎙️ 大神圆桌</button>
-            <button class="nav-tab" onclick="window.open('/memory.html', '_blank')" title="看她记住了什么：钉住 / 归档 / 还原">🧠 记忆管理</button>
-        </div>
         <div id="user-info" style="display: none; align-items: center; gap: 1rem;">
-            <span style="color: #a0aec0; font-size: 0.9rem;">欢迎, <span style="color: #667eea;" id="current-user"></span></span>
+            <span style="color: #a0aec0; font-size: 0.9rem;">欢迎, <span style="color: #f4785f;" id="current-user"></span></span>
             <button class="btn btn-secondary" onclick="logout()" style="padding: 0.3rem 0.75rem; font-size: 0.8rem;">登出</button>
         </div>
     </div>
 
-    <div id="developer-tab" class="main-content">
+    <!-- 右侧抽屉：鼠标贴到屏幕右边出现，移开后 10 秒自动收起 -->
+    <div id="nav-edge" aria-label="悬停打开菜单"></div>
+    <div class="nav-tabs" id="nav-tabs">
+        <div class="nav-drawer-hint">&gt; menu</div>
+        <button class="nav-tab active" onclick="showTab('user-chat')" id="user-chat-tab">角色聊天</button>
+        <button class="nav-tab" onclick="showTab('developer')">开发者控制台</button>
+        <button class="nav-tab" onclick="showTab('pseudo-dev')">伪开发者界面</button>
+        <button class="nav-tab" onclick="showTab('feed')" id="feed-tab">她的动态</button>
+        <button class="nav-tab" onclick="showTab('games')" id="games-tab">陪她玩</button>
+        <button class="nav-tab" onclick="showTab('semantic')" id="semantic-tab">语义分析</button>
+        <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
+        <button class="nav-tab" onclick="showTab('settings')" id="settings-tab-btn">设置</button>
+        <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">研究平台</button>
+        <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">编程沙箱</button>
+        <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">社交平台</button>
+        <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">大神圆桌</button>
+        <button class="nav-tab" onclick="window.open('/memory.html', '_blank')" title="看她记住了什么：钉住 / 归档 / 还原">记忆管理</button>
+    </div>
+
+    <div id="developer-tab" class="main-content hidden">
         <div class="panel" style="grid-column: span 2;">
             <div class="panel-title">系统状态概览</div>
             <div class="guide-box">
@@ -1531,7 +1663,7 @@
         </div>
     </div>
 
-    <div id="user-chat-tab-content" class="main-content hidden">
+    <div id="user-chat-tab-content" class="main-content">
         <div class="panel" style="grid-column: span 2;">
             <div class="panel-title">情绪状态</div>
             <div class="emotion-bar-container" id="chat-emotion-container"></div>
@@ -1785,14 +1917,16 @@
 
     <script>
         let ws;
-        let currentTab = 'developer';
+        let currentTab = 'user-chat';
         let currentSession = null;
         let currentUser = null;
 
         function showTab(tab) {
             currentTab = tab;
             document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-            document.querySelector(`[onclick="showTab('${tab}')"]`).classList.add('active');
+            const activeBtn = document.querySelector(`[onclick="showTab('${tab}')"]`);
+            if (activeBtn) activeBtn.classList.add('active');
+            closeNavDrawer();
             document.getElementById('developer-tab').classList.toggle('hidden', tab !== 'developer');
             document.getElementById('pseudo-dev-tab').classList.toggle('hidden', tab !== 'pseudo-dev');
             document.getElementById('user-chat-tab-content').classList.toggle('hidden', tab !== 'user-chat');
@@ -1835,6 +1969,40 @@
                 loadSchedule();
                 loadBackups();
             }
+        }
+
+        // ===== 右侧抽屉导航：鼠标贴边出现，移开后 10 秒自动收起 =====
+        const NAV_HIDE_DELAY = 10000;
+        let navHideTimer = null;
+
+        function openNavDrawer() {
+            clearTimeout(navHideTimer);
+            const drawer = document.getElementById('nav-tabs');
+            if (drawer) drawer.classList.add('open');
+        }
+
+        function closeNavDrawer() {
+            clearTimeout(navHideTimer);
+            const drawer = document.getElementById('nav-tabs');
+            if (drawer) drawer.classList.remove('open');
+        }
+
+        function scheduleNavAutoHide() {
+            clearTimeout(navHideTimer);
+            navHideTimer = setTimeout(closeNavDrawer, NAV_HIDE_DELAY);
+        }
+
+        function initNavDrawer() {
+            const edge = document.getElementById('nav-edge');
+            const drawer = document.getElementById('nav-tabs');
+            if (!edge || !drawer) return;
+            edge.addEventListener('mouseenter', openNavDrawer);
+            edge.addEventListener('mouseleave', scheduleNavAutoHide);
+            drawer.addEventListener('mouseenter', () => clearTimeout(navHideTimer));
+            drawer.addEventListener('mouseleave', scheduleNavAutoHide);
+            document.addEventListener('keydown', e => {
+                if (e.key === 'Escape') closeNavDrawer();
+            });
         }
 
         // ==================== 画板 ====================
@@ -2523,7 +2691,7 @@
                             messagesContainer.innerHTML += `
                                 <div style="margin-bottom: 0.75rem; padding: 0.5rem; background: rgba(255,255,255,0.08); border-radius: 8px;">
                                     <div style="color: ${color}; font-size: 0.85rem;">${prefix}:</div>
-                                    <div style="color: #e2e8f0;">${sanitizeHTML(data.data)}</div>
+                                    <div style="color: #e2e8f0; line-height: 1.8;">${renderChatLines(data.data)}</div>
                                 </div>
                             `;
                             messagesContainer.scrollTop = messagesContainer.scrollHeight;
@@ -3442,7 +3610,10 @@
             const messagesContainer = document.getElementById('user-chat-messages');
             if (!messagesContainer) return;
             messagesContainer.innerHTML = '';
-            if (!session || !user || !user.userId) return;
+            if (!session || !user || !user.userId) {
+                messagesContainer.innerHTML = renderChatWelcome(session?.characterConfig?.name);
+                return;
+            }
 
             try {
                 const response = await fetch(`/api/session/${session.sessionId}/user/${user.userId}/history?limit=50`, {
@@ -3464,9 +3635,52 @@
                         </div>
                     `;
                 });
+                if (result.history.length === 0) {
+                    messagesContainer.innerHTML = renderChatWelcome(aiName);
+                }
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
             } catch (error) {
                 console.error('加载角色对话历史失败:', error);
+            }
+        }
+
+        // 没有缓存会话时，自动落到第一个角色——登录后默认就是和角色聊天，而不是空白页
+        async function ensureDefaultSession() {
+            if (currentSession && currentSession.sessionId) return;
+            try {
+                const resp = await fetch('/api/session/list', {
+                    headers: { 'x-session-id': currentSessionId }
+                });
+                const result = await resp.json();
+                if (!result.success || !Array.isArray(result.sessions) || result.sessions.length === 0) {
+                    const box = document.getElementById('user-chat-messages');
+                    if (box) box.innerHTML = renderChatWelcome('她');
+                    return;
+                }
+                const sessionId = result.sessions[0].sessionId;
+                const joinResp = await fetch(`/api/session/${sessionId}/join`, {
+                    method: 'POST',
+                    headers: { 'x-session-id': currentSessionId, 'Content-Type': 'application/json' }
+                });
+                const joinResult = await joinResp.json();
+                if (!joinResult.success) return;
+
+                const sessionResp = await fetch(`/api/session/get/${sessionId}`, {
+                    headers: { 'x-session-id': currentSessionId }
+                });
+                const sessionResult = await sessionResp.json();
+                if (!sessionResult.success || !sessionResult.session) return;
+
+                currentSession = sessionResult.session;
+                currentUser = joinResult.user || sessionResult.session.users[joinResult.userId]
+                    || Object.values(sessionResult.session.users || {})[0] || null;
+                localStorage.setItem('current-session', JSON.stringify(currentSession));
+                localStorage.setItem('current-user', JSON.stringify(currentUser));
+                document.getElementById('user-chat-tab').style.display = 'block';
+                await loadCharacterChatHistory(currentSession, currentUser);
+                fetchStatus();
+            } catch (error) {
+                console.warn('默认角色加载失败:', error.message);
             }
         }
 
@@ -5909,6 +6123,25 @@
             return text.replace(/[&<>"'`=\/]/g, (char) => entities[char] || char);
         }
 
+        // 把回复拆成一行一行，按 90ms 的节奏依次浮现，模拟「正在说出口」的速度
+        function renderChatLines(text, baseDelay) {
+            const delay = typeof baseDelay === 'number' ? baseDelay : 0;
+            return String(text == null ? '' : text)
+                .split('\n')
+                .map((line, i) => `<div class="chat-line" style="animation-delay:${delay + i * 90}ms">${sanitizeHTML(line) || '&nbsp;'}</div>`)
+                .join('');
+        }
+
+        // 空会话时的欢迎词：也用逐行浮现，别让首屏是一块空白
+        function renderChatWelcome(name) {
+            const who = sanitizeHTML(name || '她');
+            return `<div class="chat-welcome">
+                <div style="animation-delay:0ms">&gt; 世界已就绪</div>
+                <div style="animation-delay:150ms">&gt; ${who} 正在看着你</div>
+                <div class="muted" style="animation-delay:340ms">在下方说第一句话，或者贴一张图片给她。</div>
+            </div>`;
+        }
+
         async function validateLogin() {
             const sessionId = localStorage.getItem('sessionId');
             const role = localStorage.getItem('userRole');
@@ -6064,7 +6297,7 @@
                 if (settingsTabBtn) settingsTabBtn.style.display = 'block';
                 // QQ 对接是管理员专属，普通用户看不到这块
                 if (qqSettingsPanel) qqSettingsPanel.style.display = 'none';
-                showTab('pseudo-dev');
+                showTab('user-chat');
             }
         }
 
@@ -6078,6 +6311,9 @@
             }
 
             if (page === 'user') {
+                showTab('user-chat');
+            } else if (page !== 'developer') {
+                // 默认落点就是角色聊天；开发者工具改从右侧抽屉进入
                 showTab('user-chat');
             }
         }
@@ -6309,6 +6545,7 @@
 
             updateNavigationForRole();
             checkPageAccess();
+            initNavDrawer();
 
             initWebSocket();
             fetchStatus();
@@ -6384,6 +6621,15 @@
                 }
             }
             
+            // 新账号 / 换了账号：自动选第一个角色，首屏直接进入聊天
+            await ensureDefaultSession();
+            if (currentTab === 'user-chat') {
+                const box = document.getElementById('user-chat-messages');
+                if (box && !box.innerHTML.trim()) {
+                    box.innerHTML = renderChatWelcome(currentSession?.characterConfig?.name);
+                }
+            }
+
             setInterval(fetchStatus, 5000);
         });
     </script>
