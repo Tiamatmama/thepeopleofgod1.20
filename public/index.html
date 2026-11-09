@@ -802,6 +802,11 @@
             color: #f4785f;
             border-color: rgba(244, 120, 95, 0.26);
         }
+        #ambient-toggle.music-on {
+            background: rgba(244, 120, 95, 0.12);
+            color: #f4785f;
+            border-color: rgba(244, 120, 95, 0.24);
+        }
         #nav-edge {
             position: fixed;
             top: 0;
@@ -1068,6 +1073,7 @@
         <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">社交平台</button>
         <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">大神圆桌</button>
         <button class="nav-tab" onclick="window.open('/memory.html', '_blank')" title="看她记住了什么：钉住 / 归档 / 还原">记忆管理</button>
+        <button class="nav-tab" id="ambient-toggle" onclick="toggleAmbient()" title="低频氛围垫音，点了才响">背景音乐 · 关</button>
     </div>
 
     <div id="developer-tab" class="main-content hidden">
@@ -2146,6 +2152,82 @@
             document.addEventListener('keydown', e => {
                 if (e.key === 'Escape') closeNavDrawer();
             });
+        }
+
+        // ===== 背景氛围音：Web Audio 现场合成，不依赖任何音频文件 =====
+        let ambientCtx = null;
+        let ambientMaster = null;
+        let ambientOn = false;
+
+        function buildAmbientGraph() {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return null;
+            const ctx = new Ctx();
+            const master = ctx.createGain();
+            master.gain.value = 0;
+            master.connect(ctx.destination);
+            const filter = ctx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 720;
+            filter.Q.value = 0.3;
+            filter.connect(master);
+            // A2 / E3 / A3 / C#4：柔和的大三和弦垫音，每层再叠一点极慢的呼吸起伏
+            [110, 164.81, 220, 277.18].forEach((freq, index) => {
+                const osc = ctx.createOscillator();
+                osc.type = index % 2 === 0 ? 'sine' : 'triangle';
+                osc.frequency.value = freq;
+                osc.detune.value = (index - 1.5) * 4;
+                const gain = ctx.createGain();
+                gain.gain.value = 0.18 / (index + 1);
+                const lfo = ctx.createOscillator();
+                lfo.frequency.value = 0.045 + index * 0.016;
+                const lfoDepth = ctx.createGain();
+                lfoDepth.gain.value = 0.05 / (index + 1);
+                lfo.connect(lfoDepth);
+                lfoDepth.connect(gain.gain);
+                osc.connect(gain);
+                gain.connect(filter);
+                osc.start();
+                lfo.start();
+            });
+            return { ctx, master };
+        }
+
+        function rampAmbient(target, seconds) {
+            if (!ambientCtx || !ambientMaster) return;
+            const now = ambientCtx.currentTime;
+            ambientMaster.gain.cancelScheduledValues(now);
+            ambientMaster.gain.setValueAtTime(ambientMaster.gain.value, now);
+            ambientMaster.gain.linearRampToValueAtTime(target, now + seconds);
+        }
+
+        async function toggleAmbient() {
+            const btn = document.getElementById('ambient-toggle');
+            if (!ambientCtx) {
+                const graph = buildAmbientGraph();
+                if (!graph) return;
+                ambientCtx = graph.ctx;
+                ambientMaster = graph.master;
+            }
+            if (!ambientOn) {
+                if (ambientCtx.state === 'suspended') await ambientCtx.resume();
+                rampAmbient(0.14, 2.6);
+                ambientOn = true;
+                if (btn) {
+                    btn.textContent = '背景音乐 · 开';
+                    btn.classList.add('music-on');
+                }
+            } else {
+                rampAmbient(0, 1.1);
+                ambientOn = false;
+                if (btn) {
+                    btn.textContent = '背景音乐 · 关';
+                    btn.classList.remove('music-on');
+                }
+                setTimeout(() => {
+                    if (!ambientOn && ambientCtx && ambientCtx.state === 'running') ambientCtx.suspend();
+                }, 1300);
+            }
         }
 
         // ==================== 画板 ====================
