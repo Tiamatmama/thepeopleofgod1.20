@@ -1883,6 +1883,7 @@
                           stroke-linecap="square" stroke-linejoin="miter"/>
                 </svg>
             </div>
+            <audio id="ambient-audio" src="/audio/ambient-rest-now.mp3" loop preload="none"></audio>
             <div class="chat-log" id="user-chat-messages"></div>
             <div id="user-image-preview" class="chat-image-preview">
                 <img id="user-image-thumb" alt="待发送图片">
@@ -2154,79 +2155,61 @@
             });
         }
 
-        // ===== 背景氛围音：Web Audio 现场合成，不依赖任何音频文件 =====
-        let ambientCtx = null;
-        let ambientMaster = null;
+        // ===== 背景音乐：Rest Now / Eugenio Mininni（Mixkit 免费授权，无需署名，可商用）=====
+        // 本地文件：public/audio/ambient-rest-now.mp3；来源 https://mixkit.co/free-stock-music/tag/relaxation/
+        let ambientAudio = null;
+        let ambientFadeTimer = null;
         let ambientOn = false;
 
-        function buildAmbientGraph() {
-            const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (!Ctx) return null;
-            const ctx = new Ctx();
-            const master = ctx.createGain();
-            master.gain.value = 0;
-            master.connect(ctx.destination);
-            const filter = ctx.createBiquadFilter();
-            filter.type = 'lowpass';
-            filter.frequency.value = 1500;
-            filter.Q.value = 0.2;
-            filter.connect(master);
-            // C3 / G3 / C4 / E4 / C5：开阔的大三和弦，全是正弦，去掉低频轰鸣
-            [130.81, 196.0, 261.63, 329.63, 523.25].forEach((freq, index) => {
-                const osc = ctx.createOscillator();
-                osc.type = 'sine';
-                osc.frequency.value = freq;
-                osc.detune.value = (index - 2) * 3;
-                const gain = ctx.createGain();
-                gain.gain.value = index === 4 ? 0.035 : 0.15 / (index + 1);
-                const lfo = ctx.createOscillator();
-                lfo.frequency.value = 0.08 + index * 0.013;
-                const lfoDepth = ctx.createGain();
-                lfoDepth.gain.value = 0.04 / (index + 1);
-                lfo.connect(lfoDepth);
-                lfoDepth.connect(gain.gain);
-                osc.connect(gain);
-                gain.connect(filter);
-                osc.start();
-                lfo.start();
-            });
-            return { ctx, master };
+        function getAmbientAudio() {
+            if (!ambientAudio) {
+                ambientAudio = document.getElementById('ambient-audio');
+                if (ambientAudio) ambientAudio.volume = 0;
+            }
+            return ambientAudio;
         }
 
-        function rampAmbient(target, seconds) {
-            if (!ambientCtx || !ambientMaster) return;
-            const now = ambientCtx.currentTime;
-            ambientMaster.gain.cancelScheduledValues(now);
-            ambientMaster.gain.setValueAtTime(ambientMaster.gain.value, now);
-            ambientMaster.gain.linearRampToValueAtTime(target, now + seconds);
+        function fadeAmbientTo(target, duration) {
+            const audio = getAmbientAudio();
+            if (!audio) return;
+            clearInterval(ambientFadeTimer);
+            const start = audio.volume;
+            const beganAt = Date.now();
+            ambientFadeTimer = setInterval(() => {
+                const ratio = Math.min(1, (Date.now() - beganAt) / duration);
+                audio.volume = Math.max(0, Math.min(1, start + (target - start) * ratio));
+                if (ratio >= 1) clearInterval(ambientFadeTimer);
+            }, 40);
         }
 
         async function toggleAmbient() {
+            const audio = getAmbientAudio();
             const btn = document.getElementById('ambient-toggle');
-            if (!ambientCtx) {
-                const graph = buildAmbientGraph();
-                if (!graph) return;
-                ambientCtx = graph.ctx;
-                ambientMaster = graph.master;
-            }
+            if (!audio) return;
             if (!ambientOn) {
-                if (ambientCtx.state === 'suspended') await ambientCtx.resume();
-                rampAmbient(0.14, 2.6);
+                try {
+                    audio.volume = 0;
+                    await audio.play();
+                } catch (error) {
+                    if (btn) btn.textContent = '背景音乐 · 加载失败';
+                    return;
+                }
+                fadeAmbientTo(0.35, 2200);
                 ambientOn = true;
                 if (btn) {
                     btn.textContent = '背景音乐 · 开';
                     btn.classList.add('music-on');
                 }
             } else {
-                rampAmbient(0, 1.1);
+                fadeAmbientTo(0, 900);
                 ambientOn = false;
                 if (btn) {
                     btn.textContent = '背景音乐 · 关';
                     btn.classList.remove('music-on');
                 }
                 setTimeout(() => {
-                    if (!ambientOn && ambientCtx && ambientCtx.state === 'running') ambientCtx.suspend();
-                }, 1300);
+                    if (!ambientOn && audio) audio.pause();
+                }, 1000);
             }
         }
 
