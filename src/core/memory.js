@@ -4,7 +4,7 @@ const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 const { withFileLock } = require('../storage/writeLock');
 const { cleanTempFiles, quarantineCorruptFiles } = require('../storage/storeGuard');
 const storeSchema = require('../storage/storeSchema');
-const MemoryVectorStore = require('../learning/memoryVectorStore');
+const { createVectorStore } = require('../learning/vectorStore');
 // 🧠 类脑记忆生命周期（遗忘/强化/归档/淘汰）纯逻辑，见《类脑记忆生命周期设计方案（v2）》
 const memoryLifecycle = require('./memoryLifecycle');
 // 🧠 记忆巩固（情景 → 语义）的分组/解析纯逻辑，见方案 §4.5
@@ -104,10 +104,11 @@ class MemoryModule {
     this.SUMMARY_EVENT_THRESHOLD = 20;
     this.SUMMARY_TIME_THRESHOLD = 3600000;
 
-    // 🧠 记忆的向量索引（Qdrant）。本地 JSON 才是真相源，向量只是 best-effort 双写，
-    // 实例化失败/云端不通都不影响记忆主流程
+    // 🧠 记忆的向量索引：配了 Qdrant 走远端，否则走进程内本地索引。
+    // 本地 JSON 才是真相源，向量只是 best-effort 双写，
+    // 实例化失败/索引目录不可用都不影响记忆主流程
     try {
-      this.vectorStore = new MemoryVectorStore();
+      this.vectorStore = createVectorStore();
     } catch (error) {
       console.warn('[Memory] 向量存储初始化失败，长期记忆只用本地字面召回:', error.message);
       this.vectorStore = null;

@@ -5,7 +5,7 @@
 ## 运行
 
 ```bash
-npm test                                          # 全量（串行，约 150s，当前基线 964 用例）
+npm test                                          # 全量（串行，约 150s，当前基线 975 用例）
 node --test test/memoryRecall.test.js             # 单文件
 node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 ```
@@ -22,7 +22,7 @@ node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 | 对话 / 工具 | `toolRegistry` `autoDiagnose` `pinMemory` `readTools` `textGuard` `imageInput` `qqMessage` `usageStats` `relayAuthToken` |
 | 社交 / 人格 | `personaDistill` `personaEvolution` `plazaImpression` `autoToolStore` `skills`（在 codingIdeation 内） |
 | 存储 / 安全 | `atomicWrite` `storeGuard` `storeSchema` `writeLock` `authSecurity` `sandboxExec` `sandboxAgents` |
-| 学习 / 准入 | `learningRetrieval` `learningStore` `learningTask` `resourceGuard` `intake` |
+| 学习 / 准入 | `learningRetrieval` `learningStore` `learningTask` `localVectorStore` `resourceGuard` `intake` |
 | 研究平台 | `research` |
 | server 装配 / 路由 | `serverRoutes`（23 个路由模块 + onebotRoutes + bilibili） |
 

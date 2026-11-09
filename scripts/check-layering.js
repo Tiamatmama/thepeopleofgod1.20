@@ -44,8 +44,8 @@ const EXCEPTIONS = [
   },
   {
     from: 'src/core/memory.js',
-    to: 'src/learning/memoryVectorStore',
-    reason: '向量索引是记忆的可选加速层，缺失时应降级到本地检索'
+    to: 'src/learning/vectorStore.js',
+    reason: '向量索引（Qdrant/本地）是记忆的可选加速层，缺失时应降级到本地字面检索'
   }
 ];
 
