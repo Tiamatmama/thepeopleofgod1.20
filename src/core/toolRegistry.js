@@ -1073,7 +1073,7 @@ class ToolRegistry {
         case 'code_repo_map':
           return this.format(await this.codeRepoMap(args));
         case 'code_apply_patch':
-          return this.format(this.codeApplyPatch(args));
+          return this.format(await this.withAutoDiagnose(this.codeApplyPatch(args), args));
         case 'code_run_tests':
           return this.format(await this.codeRunTests(args));
         case 'code_diagnose':
@@ -1081,7 +1081,7 @@ class ToolRegistry {
         case 'code_git':
           return this.format(this.codeGit(args));
         case 'code_write_file':
-          return this.format(this.codeWriteFile(args));
+          return this.format(await this.withAutoDiagnose(this.codeWriteFile(args), args));
         case 'code_web_check':
           return this.format(await this.codeWebCheck(args));
         case 'code_health_check':
@@ -2031,6 +2031,30 @@ class ToolRegistry {
       beforeBytes: Buffer.byteLength(original, 'utf8'),
       afterBytes: Buffer.byteLength(content, 'utf8')
     };
+  }
+
+  // 编辑后自动诊断：补丁 / 整文件写入成功后，立刻对同一文件做一次语法诊断。
+  // 目的：不让模型「改完忘了验证」——行级报错直接跟写回结果一起返回，下一轮就能改。
+  // 只做语法级（node --check / py_compile），不跑测试；诊断自身失败不反噬写入结果。
+  async withAutoDiagnose(result, args = {}) {
+    if (!result || result.success === false) return result;
+    const rel = String(result.path || args.path || '');
+    const ext = path.extname(rel).toLowerCase();
+    if (!['.js', '.mjs', '.cjs', '.py'].includes(ext)) return result;
+    try {
+      const diag = await this.codeDiagnose({ taskId: result.taskId || args.taskId, path: rel });
+      if (!diag) return result;
+      if (diag.errorCount > 0) {
+        return {
+          ...result,
+          diagnose: { ok: false, errorCount: diag.errorCount, errors: diag.errors },
+          warning: `写入成功，但语法诊断未通过（${diag.errorCount} 处）：先按 errors 里的行号修，不要再整段重写`
+        };
+      }
+      return { ...result, diagnose: { ok: true } };
+    } catch (error) {
+      return result;
+    }
   }
 
   // 把本次测试的原始输出追加落盘到 data/coding/logs/<runId|taskId>.log，返回相对路径。

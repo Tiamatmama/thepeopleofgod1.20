@@ -102,7 +102,7 @@
 | `timeline.js` | 189 | 时间线事件总线（append-only，按天读回） | TimelineStore / getTimeline / dayKey / DEFAULT_DIR | timeline / timelineWiring |
 | `timelineView.js` | 115 | 「她的一天」读模型（纯函数投影） | buildDayView / SECTIONS / sectionOf / timeLabel | timelineView |
 | `toolDefinitions.js` | 1017 | 66 个工具的 OpenAI function calling schema（纯数据） | TOOL_DEFINITIONS（数组） | — |
-| `toolRegistry.js` | 2700 | 工具中枢：审批/信任档/60+ 工具分发与执行 | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | codingE2E / codingLoop / pinMemory / textGuard / toolRegistry |
+| `toolRegistry.js` | 2723 | 工具中枢：审批/信任档/60+ 工具分发与执行；写文件后自动语法诊断回灌 | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | autoDiagnose / codingE2E / codingLoop / pinMemory / textGuard / toolRegistry |
 | `trajectory.js` | 78 | 自主能力轨迹：把一轮 run 拍平成可回归比对的序列 | ROUND_TOLERANCE / buildTrajectory / compareTrajectories | codingE2E / trajectory |
 | `tts.js` | 498 | GLM-TTS 语音合成（音色 / 语速 / 克隆） | TTSModule | — |
 | `usageStats.js` | 105 | 上下文缓存命中与 token 统计口径 | summarizeUsage / summarizeUsageList / summarizeTokens / sumTokens | usageStats |
