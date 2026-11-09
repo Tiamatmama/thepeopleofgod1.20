@@ -35,7 +35,8 @@
 | `codeIndex.js` | 1172 | 按需符号索引：tree-sitter(WASM) 抽定义与引用 | CodeIndex / EXT_TO_LANG / DEFAULT_MAX_FILES | — |
 | `coding.js` | 1014 | 编程沙箱：任务板 / 工作台 / 运行日志 / 讨论记录 | CodingCenter | codingDiscussUI / codingGit / codingIdeation / codingP1 / codingProgress / codingProjectMemory / codingReviewUI |
 | `codingCompetition.js` | 695 | 编程竞赛：同初始工作区多候选 + 硬指标排名 | CodingCompetition / buildCompetitionGoal / normalizeCandidates / topicScore | codingCompetition |
-| `codingLoop.js` | 2576 | 编码闭环：目标 → 改代码 → 判据 → 检查点 / 自愈 | CodingLoop / normalizeStages / evaluateStage | codingAutonomy / codingE2E / codingIdeation / codingLoop / codingP1 / codingPlan / codingPolicy / codingProjectMemory / codingResume / codingStage / historyBudget / webCheck |
+| `codingLoop.js` | 2592 | 编码闭环：目标 → 改代码 → 判据 → 检查点 / 自愈；每轮注入编码工作记忆 | CodingLoop / normalizeStages / evaluateStage | codingAutonomy / codingE2E / codingIdeation / codingLoop / codingP1 / codingPlan / codingPolicy / codingProjectMemory / codingResume / codingStage / historyBudget / webCheck |
+| `codingMemory.js` | 207 | 编码闭环独立工作记忆：读/改文件、验证结果、备注，按上限收敛并落盘 data/coding/memory | CodingMemory / LIMITS / MEMORY_DIR | codingMemory |
 | `codingPhilosophy.js` | 91 | 编程哲学协议：开关归一 / 标注 prompt / 指纹抽取 | LIFECYCLE_DEFAULT / STANCES / FINGERPRINT_CAP / normalizeCodingPhilosophyLifecycle | codingPhilosophy |
 | `codingPhilosophyShadow.js` | 43 | 编程哲学 L0 观测落盘（只观测不注入） | appendPhilosophySample / stampFor / DEFAULT_DIR | codingPhilosophy |
 | `codingTeam.js` | 1119 | 编程团队：多人格方案讨论 + 抓点监控 | CodingTeam / PERSONAS / IDEATION_PERSONAS / applyVerdictTransition | codingDiscussUI / codingIdeation / codingProgress / codingReviewUI / personaEvolution |

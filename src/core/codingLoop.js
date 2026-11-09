@@ -10,6 +10,7 @@ const { normalizePlan, orderPlanNodes, planState, selectNextNode, describePlan, 
 const { compactHistory: boundHistory, DEFAULT_MAX_BYTES: HISTORY_MAX_BYTES_DEFAULT, DEFAULT_KEEP_ROUNDS } = require('./historyBudget');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 const { summarizeUsageList, summarizeTokens, billableTokens } = require('./usageStats');
+const { CodingMemory } = require('./codingMemory');
 
 // 编码闭环（L2 编排层）
 // 一句话目标 → 在 git 工作区里自主改代码 → 用诊断/测试判「这轮算不算过」→ 过了打检查点，没过把判据喂回去自愈。
@@ -1093,8 +1094,21 @@ ${block}
     // 事件统一带上归属信息（owner/taskId/runId），前端按当前用户与任务过滤后才落气泡
     // 顺带统计本轮真实工具调用次数：用来识别「空回复 + 零动作」的纯空转
     let roundToolCalls = 0;
+    // 工作记忆：只记结构化事实（读过/改过哪些文件、哪次验证失败），每轮注入 system prompt。
+    // history 按字节截断后，模型靠这段文本才不会「忘记自己刚才做过什么」。
+    const workMemory = new CodingMemory({ userId: ctx.userId, taskId: ctx.taskId }).load();
+    workMemory.setGoal(ctx.goal || run.goal).save();
+    const pendingToolArgs = new Map();
     const relay = (ev) => {
-      if (ev && ev.kind === 'tool_call') roundToolCalls++;
+      if (ev && ev.kind === 'tool_call') {
+        roundToolCalls++;
+        pendingToolArgs.set(ev.id, ev.args);
+      }
+      if (ev && ev.kind === 'tool_result') {
+        const args = pendingToolArgs.get(ev.id) || null;
+        pendingToolArgs.delete(ev.id);
+        workMemory.recordToolCall(ev.name, args, ev.ok, ev.output);
+      }
       this.emitEvent({ ...ev, runId: run.id, taskId: run.taskId, owner: run.userId });
     };
     relay({
@@ -1145,6 +1159,9 @@ ${block}
           relay(ev);
         };
         try {
+          // 每轮重建 system prompt 并拼上工作记忆：节点切换后判据跟着更新，
+          // 记忆本身约 300 token，换的是长任务被截断后仍知道自己读过/改过什么。
+          history[0] = { role: 'system', content: this.buildSystemPrompt(ctx) + workMemory.render() };
           const result = await this.outputModule.callWithTools(history, {
             // 编码闭环没有主聊天的 sessionId，这里派生一个稳定的非空值：
             // setActiveContext 要求 sessionId 与 userId 同时非空，否则会把 activeContext 清空，
