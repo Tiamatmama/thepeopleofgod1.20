@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const readline = require('readline');
 const { exec, spawn } = require('child_process');
 const axios = require('axios');
 const ProcessManager = require('../tools/processManager');
@@ -1065,7 +1066,7 @@ class ToolRegistry {
         case 'code_read_range':
           return this.format(this.codeReadRange(args));
         case 'code_search':
-          return this.format(this.codeSearch(args));
+          return this.format(await this.codeSearch(args));
         case 'code_find_symbol':
           return this.format(await this.codeFindSymbol(args));
         case 'code_find_refs':
@@ -1851,58 +1852,185 @@ class ToolRegistry {
     };
   }
 
-  codeSearch(args = {}) {
+  // 工作区检索：流式逐行，不把整文件读进内存；参数只保留大小写/glob/上下文三项
+  async codeSearch(args = {}) {
     const userId = this.codingUserId(args);
     const taskId = args.taskId;
     const base = this.coding.taskDir(userId, taskId);
     if (!base || !fs.existsSync(base)) return { success: false, error: `工作区不存在: ${taskId}` };
     const pattern = String(args.pattern || '');
     if (!pattern) return { success: false, error: '缺少 pattern 参数' };
+    if (pattern.length > 500) return { success: false, error: 'pattern 过长（上限 500 字符）' };
+    const flags = args.caseSensitive ? '' : 'i';
     let re;
     try {
-      re = new RegExp(pattern, 'i');
+      re = new RegExp(pattern, flags);
     } catch (error) {
-      re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
     }
     const origin = args.path
       ? this.coding.resolveInWorkspace(userId, taskId, args.path)
       : { success: true, path: base };
     if (!origin.success) return origin;
     const max = Math.max(1, Math.min(parseInt(args.maxResults, 10) || 50, 200));
-    const ignore = new Set(['node_modules', '.git']);
-    const results = [];
-    let truncated = false;
-    const searchFile = (full) => {
-      if (truncated) return;
-      let stat;
-      try { stat = fs.statSync(full); } catch (error) { return; }
-      if (stat.size > 1024 * 1024) return;
-      let content;
-      try { content = fs.readFileSync(full, 'utf8'); } catch (error) { return; }
-      if (content.indexOf('\u0000') !== -1) return;
-      const lines = content.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        if (re.test(lines[i])) {
-          results.push({ path: this.toWorkspaceRel(base, full), line: i + 1, text: lines[i].trim().slice(0, 300) });
-          if (results.length >= max) { truncated = true; return; }
-        }
-      }
-    };
+    const context = Math.max(0, Math.min(parseInt(args.context, 10) || 0, 3));
+    const globs = String(args.glob || '').split(',').map(s => s.trim()).filter(Boolean).map(g => this.globToRegExp(g));
+    const ignores = this.loadIgnoreMatchers(base);
+    const deadline = Date.now() + 5000;
+    const MAX_SIZE = 8 * 1024 * 1024;
+    const MAX_LINE = 4000;
+    const files = [];
+    // 先收集候选文件：忽略 node_modules/.git 与 .gitignore 命中的路径，符号链接一律不跟随
     const walk = (dir) => {
-      if (truncated) return;
       let entries;
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
       for (const entry of entries) {
-        if (truncated) return;
-        if (ignore.has(entry.name)) continue;
+        if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full); else searchFile(full);
+        const rel = this.toWorkspaceRel(base, full);
+        if (this.isIgnoredPath(rel, entry.isDirectory(), ignores)) continue;
+        if (entry.isDirectory()) { walk(full); continue; }
+        if (!entry.isFile()) continue;
+        if (globs.length && !globs.some(g => g.test(rel))) continue;
+        files.push(full);
       }
     };
     let stat;
     try { stat = fs.statSync(origin.path); } catch (error) { return { success: false, error: '搜索起点不存在' }; }
-    if (stat.isDirectory()) walk(origin.path); else searchFile(origin.path);
-    return { success: true, taskId: String(taskId), pattern, matchCount: results.length, truncated, results };
+    if (stat.isDirectory()) walk(origin.path); else files.push(origin.path);
+    const results = [];
+    let timedOut = false;
+    let scanned = 0;
+    const scanFile = async (full) => {
+      let info;
+      try { info = await fs.promises.stat(full); } catch (error) { return; }
+      if (!info.isFile() || info.size > MAX_SIZE) return;
+      // 二进制探测：首块含 NUL 就跳过，避免把图片/可执行文件当文本扫
+      let fd;
+      try {
+        fd = await fs.promises.open(full, 'r');
+        const buf = Buffer.alloc(8192);
+        const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
+        if (buf.subarray(0, bytesRead).includes(0)) return;
+      } catch (error) {
+        return;
+      } finally {
+        if (fd) await fd.close().catch(() => {});
+      }
+      scanned++;
+      const rel = this.toWorkspaceRel(base, full);
+      const prev = [];
+      const pending = [];
+      let lineNo = 0;
+      const rl = readline.createInterface({ input: fs.createReadStream(full), crlfDelay: Infinity });
+      for await (const line of rl) {
+        lineNo++;
+        if ((lineNo & 255) === 0 && Date.now() > deadline) { timedOut = true; rl.close(); break; }
+        // 已命中条目的后置上下文
+        for (let i = pending.length - 1; i >= 0; i--) {
+          const item = pending[i];
+          if (item.remaining > 0) {
+            item.result.contextAfter.push({ line: lineNo, text: line.trim().slice(0, 300) });
+            item.remaining--;
+          }
+          if (item.remaining <= 0) pending.splice(i, 1);
+        }
+        const probe = line.length > MAX_LINE ? line.slice(0, MAX_LINE) : line;
+        if (re.test(probe)) {
+          const item = { path: rel, line: lineNo, text: line.trim().slice(0, 300) };
+          if (context > 0) {
+            item.contextBefore = prev.map(x => ({ line: x.line, text: x.text }));
+            item.contextAfter = [];
+          }
+          results.push(item);
+          if (context > 0) pending.push({ result: item, remaining: context });
+          if (results.length >= max * 3) { rl.close(); break; }
+        }
+        if (context > 0) {
+          prev.push({ line: lineNo, text: line.trim().slice(0, 300) });
+          if (prev.length > context) prev.shift();
+        }
+      }
+    };
+    let cursor = 0;
+    const workerCount = Math.max(1, Math.min(8, files.length));
+    const worker = async () => {
+      while (cursor < files.length) {
+        if (Date.now() > deadline) { timedOut = true; return; }
+        const full = files[cursor++];
+        await scanFile(full);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, worker));
+    // 并发读取会打乱顺序，按文件+行号稳定排序后再截断
+    results.sort((a, b) => (a.path === b.path ? a.line - b.line : (a.path < b.path ? -1 : 1)));
+    const final = results.slice(0, max);
+    return {
+      success: true,
+      taskId: String(taskId),
+      pattern,
+      matchCount: final.length,
+      truncated: results.length > max,
+      timedOut,
+      filesScanned: scanned,
+      results: final
+    };
+  }
+
+  // glob → 正则：支持 **、*、?，只匹配工作区相对路径（正斜杠）
+  globToRegExp(glob) {
+    const src = String(glob || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\//, '');
+    let out = '';
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (c === '*') {
+        if (src[i + 1] === '*') {
+          i++;
+          if (src[i + 1] === '/') { i++; out += '(?:.*/)?'; } else { out += '.*'; }
+        } else {
+          out += '[^/]*';
+        }
+      } else if (c === '?') {
+        out += '[^/]';
+      } else if ('\\^$+?.()|{}[]'.includes(c)) {
+        out += '\\' + c;
+      } else {
+        out += c;
+      }
+    }
+    return new RegExp('^' + out + '$');
+  }
+
+  // 简易 .gitignore：只认根目录、不支持取反；默认目录名始终忽略
+  loadIgnoreMatchers(base) {
+    const matchers = [];
+    let text = '';
+    try { text = fs.readFileSync(path.join(base, '.gitignore'), 'utf8'); } catch (error) { return matchers; }
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+      const dirOnly = line.endsWith('/');
+      const body = line.replace(/^\/+/, '').replace(/\/+$/, '');
+      if (!body) continue;
+      matchers.push({ dirOnly, body, re: this.globToRegExp(body) });
+    }
+    return matchers;
+  }
+
+  isIgnoredPath(rel, isDir, matchers) {
+    const posix = String(rel || '').split(path.sep).join('/');
+    const parts = posix.split('/');
+    if (parts.includes('node_modules') || parts.includes('.git')) return true;
+    const base = parts[parts.length - 1];
+    for (const m of matchers) {
+      if (m.dirOnly) {
+        if (posix === m.body || posix.startsWith(m.body + '/')) return true;
+        if (isDir && parts.some((_, i) => m.re.test(parts.slice(0, i + 1).join('/')))) return true;
+      } else if (m.re.test(posix) || m.re.test(base)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // 符号索引的公共入口：解析工作区 + 限定查询起点，真正的扫描交给 CodeIndex

@@ -535,13 +535,16 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'code_search',
-      description: '在工作区内做正则/文本检索（ripgrep 语义），返回命中文件、行号与整行内容。只读，免授权。',
+      description: '在工作区内做正则/文本检索（ripgrep 语义），返回命中文件、行号与整行内容。默认不区分大小写；可用 glob 限定文件、context 带上下文。只读，免授权。',
       parameters: {
         type: 'object',
         properties: {
           taskId: { type: 'string', description: '工作区 id' },
           pattern: { type: 'string', description: '正则表达式或纯文本' },
           path: { type: 'string', description: '限定子目录/文件，默认全仓' },
+          glob: { type: 'string', description: '文件过滤，如 src/**/*.js 或 *.json，多个用逗号分隔' },
+          caseSensitive: { type: 'boolean', description: '是否区分大小写，默认 false' },
+          context: { type: 'integer', description: '命中行前后各带几行上下文，0–3，默认 0' },
           maxResults: { type: 'integer', description: '最多返回命中数，默认 50，最大 200' }
         },
         required: ['taskId', 'pattern']
