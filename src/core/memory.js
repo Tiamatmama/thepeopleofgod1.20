@@ -1851,6 +1851,67 @@ class MemoryModule {
     return score;
   }
 
+  // BM25 分词：中文按相邻两字、拉丁按词，避免引入分词依赖 😺
+  tokenizeForBm25(text) {
+    const s = String(text || '').toLowerCase();
+    const tokens = s.match(/[a-z0-9_]+/g) || [];
+    const cjk = s.replace(/[^\u4e00-\u9fff]/g, '');
+    if (cjk.length === 1) tokens.push(cjk);
+    for (let i = 0; i < cjk.length - 1; i++) tokens.push(cjk.slice(i, i + 2));
+    return tokens;
+  }
+
+  // 在候选池上现算 BM25，不建持久索引：千条量级足够，维度也不会随文档漂移
+  buildBm25Ranker(pool) {
+    const docs = (pool || []).map((memory) => {
+      const tokens = this.tokenizeForBm25(memory && memory.data);
+      const tf = new Map();
+      for (const token of tokens) tf.set(token, (tf.get(token) || 0) + 1);
+      return { memory, tf, dl: tokens.length };
+    });
+    const total = docs.length || 1;
+    const avgdl = docs.reduce((sum, doc) => sum + doc.dl, 0) / total || 1;
+    const df = new Map();
+    for (const doc of docs) {
+      for (const token of doc.tf.keys()) df.set(token, (df.get(token) || 0) + 1);
+    }
+    const k1 = 1.2;
+    const b = 0.75;
+    return (query) => {
+      const qTokens = [...new Set(this.tokenizeForBm25(query))];
+      if (!qTokens.length) return [];
+      const scored = docs.map((doc) => {
+        let score = 0;
+        for (const token of qTokens) {
+          const freq = doc.tf.get(token);
+          if (!freq) continue;
+          const n = df.get(token) || 0;
+          const idf = Math.log(1 + (total - n + 0.5) / (n + 0.5));
+          score += idf * (freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (doc.dl / avgdl)));
+        }
+        return { memory: doc.memory, score };
+      }).filter((item) => item.score > 0);
+      return scored.sort((a, b2) => b2.score - a.score || (b2.memory.timestamp || 0) - (a.memory.timestamp || 0));
+    };
+  }
+
+  // RRF：多路有序列表按 1/(k+rank) 融合；世代权重乘在每路贡献上，不让旧人设记忆借排名回升
+  fuseRrf(lists, weightOf = () => 1, k = 60) {
+    const merged = new Map();
+    for (const list of lists || []) {
+      (list || []).forEach((item, index) => {
+        if (!item || !item.memory) return;
+        const id = String(item.memory.id);
+        const weight = Number(weightOf(item.memory)) || 0;
+        const contribution = weight / (k + index + 1);
+        const prev = merged.get(id);
+        if (prev) prev.score += contribution;
+        else merged.set(id, { memory: item.memory, score: contribution });
+      });
+    }
+    return [...merged.values()].sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
+  }
+
   // 两个片段集合的重合度：交集大小 ÷ 较小集合大小（短文本被长文本「容纳」也算像）
   bigramSimilarity(gramsA, gramsB) {
     if (!gramsA || !gramsB || gramsA.size === 0 || gramsB.size === 0) return 0;
@@ -2087,8 +2148,7 @@ class MemoryModule {
         }
       };
 
-      // 1) 向量召回优先（已按相似度排序 + 已在向量层过滤自命中/近期/短条目），逐条回本地校验；
-      //    旧人设时期的记忆按世代权重折算后再排序，相似度再高也先退一位
+      // 1) 向量召回：只做排序，不再先入池；旧人设世代权重在 RRF 融合时统一折算
       const vectorHits = hits
         .map((hit) => {
           const local = byMid.get(hit.mid);
@@ -2097,24 +2157,19 @@ class MemoryModule {
         })
         .filter(Boolean)
         .sort((a, b) => b.score - a.score);
-      vectorHits.forEach((item) => pushOnce(item.memory, item.score));
 
-      // 2) 字面 bigram 补充：向量可能漏掉「用词不同但字眼重合」的强匹配。
-      //    准入过滤只跑这一次，后面「补最近」复用同一份 pool，不重复扫全量
-      const grams = this.toBigrams(keyword);
+      // 2) BM25 一路：补上「用词不同但字眼重合」的召回，和向量路按排名融合（RRF）
       const pool = userStore.memories.filter((m) => eligible(m));
-      const lexical = pool
-        .map((memory) => ({
-          memory,
-          score: this.scoreMemoryRelevance(memory, grams) * this.personaWeight(memory, cutoverAt, now)
-        }))
-        .filter((item) => item.score > 0)
-        .sort((a, b) => b.score - a.score || (b.memory.timestamp || 0) - (a.memory.timestamp || 0));
-      lexical.slice(0, limit).forEach((item) => pushOnce(item.memory, item.score));
+      const lexical = this.buildBm25Ranker(pool)(keyword).slice(0, Math.max(limit * 3, limit));
 
       // 2b) 零命中不凑数：语义通道通着、却连一条字面都不沾边，就当我确实想不起来这件事。
       //     相比「绝对相关度阈值」，这是个零参数布尔判定，不需要标定，也不会被长句天然拉高
       if (vectorHits.length === 0 && lexical.length === 0) return [];
+
+      // 2c) RRF 融合：两条路各自的名次折算成 1/(k+rank)，世代权重乘在贡献上
+      const weightOf = (memory) => this.personaWeight(memory, cutoverAt, now);
+      const fused = this.fuseRrf([vectorHits, lexical], weightOf);
+      fused.forEach((item) => pushOnce(item.memory, item.score));
 
       // 3) 还不够 limit 条就补最近的记忆（新世代优先），保证总有素材可用
       if (picked.length < limit) {
