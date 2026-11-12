@@ -1069,6 +1069,7 @@
         <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
         <button class="nav-tab" onclick="showTab('settings')" id="settings-tab-btn">设置</button>
         <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">研究平台</button>
+        <button class="nav-tab" onclick="window.open('/expressive.html', '_blank')" title="口语语料学习：她自己审核，只影响表达（仅限本机）">表达学习</button>
         <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">编程沙箱</button>
         <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">社交平台</button>
         <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">大神圆桌</button>
@@ -1883,7 +1884,7 @@
                           stroke-linecap="square" stroke-linejoin="miter"/>
                 </svg>
             </div>
-            <audio id="ambient-audio" src="/audio/ambient-rest-now.mp3" loop preload="none"></audio>
+            <audio id="ambient-audio" src="/audio/ambient-rest-now.mp3" preload="none"></audio>
             <div class="chat-log" id="user-chat-messages"></div>
             <div id="user-image-preview" class="chat-image-preview">
                 <img id="user-image-thumb" alt="待发送图片">
@@ -2155,18 +2156,91 @@
             });
         }
 
-        // ===== 背景音乐：Rest Now / Eugenio Mininni（Mixkit 免费授权，无需署名，可商用）=====
-        // 本地文件：public/audio/ambient-rest-now.mp3；来源 https://mixkit.co/free-stock-music/tag/relaxation/
+        // ===== 背景音乐：public/audio 下的音频按文件名顺序轮播 =====
+        // 曲目来源 Mixkit 免费授权（可商用，无需署名）：
+        //   Rest Now / Eugenio Mininni、Serene View / Arulo、Beautiful Dream / Diego Nava、
+        //   Valley Sunset、Spirit in the Woods
+        // 往 public/audio 里丢 mp3/ogg/m4a/wav 就会自动加入轮播，不用改代码
+        const AMBIENT_FALLBACK_TRACKS = ['/audio/ambient-rest-now.mp3'];
+        const AMBIENT_TARGET_VOLUME = 0.35;
         let ambientAudio = null;
         let ambientFadeTimer = null;
         let ambientOn = false;
+        let ambientTracks = AMBIENT_FALLBACK_TRACKS.slice();
+        let ambientIndex = 0;
+        let ambientTracksLoaded = false;
 
         function getAmbientAudio() {
             if (!ambientAudio) {
                 ambientAudio = document.getElementById('ambient-audio');
-                if (ambientAudio) ambientAudio.volume = 0;
+                if (ambientAudio) {
+                    ambientAudio.volume = 0;
+                    // 轮播靠 ended 事件推进，不能用 loop，否则 ended 永远不触发
+                    ambientAudio.loop = false;
+                    ambientAudio.addEventListener('ended', () => advanceAmbient(1));
+                }
             }
             return ambientAudio;
+        }
+
+        // 清单拿不到就退回兜底曲目，不影响播放
+        async function loadAmbientTracks() {
+            if (ambientTracksLoaded) return;
+            ambientTracksLoaded = true;
+            try {
+                const resp = await fetch('/api/ambient/tracks');
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const list = Array.isArray(data.tracks) ? data.tracks.filter(Boolean) : [];
+                if (list.length) ambientTracks = list;
+            } catch (error) {
+                // 忽略：继续用兜底列表
+            }
+        }
+
+        function ambientTrackName(url) {
+            const name = String(url).split('/').pop();
+            try {
+                return decodeURIComponent(name);
+            } catch (error) {
+                return name;
+            }
+        }
+
+        // 同一首不重置 src，这样暂停再开能从原位置继续
+        function setAmbientTrack(index) {
+            const audio = getAmbientAudio();
+            if (!audio || !ambientTracks.length) return;
+            ambientIndex = ((index % ambientTracks.length) + ambientTracks.length) % ambientTracks.length;
+            const url = ambientTracks[ambientIndex];
+            if (audio.getAttribute('src') !== url) audio.src = url;
+            audio.volume = 0;
+            const btn = document.getElementById('ambient-toggle');
+            if (btn) btn.title = `正在播放：${ambientTrackName(url)}`;
+        }
+
+        async function startAmbientTrack(index, fadeMs = 1800) {
+            const audio = getAmbientAudio();
+            if (!audio) return false;
+            setAmbientTrack(index);
+            try {
+                await audio.play();
+            } catch (error) {
+                return false;
+            }
+            fadeAmbientTo(AMBIENT_TARGET_VOLUME, fadeMs);
+            return true;
+        }
+
+        // 下一首播不了就继续试，整圈都失败才认输
+        async function advanceAmbient(step) {
+            if (!ambientOn || !ambientTracks.length) return;
+            const base = ambientIndex;
+            for (let i = 1; i <= ambientTracks.length; i++) {
+                if (await startAmbientTrack(base + step * i)) return;
+            }
+            const btn = document.getElementById('ambient-toggle');
+            if (btn) btn.textContent = '背景音乐 · 加载失败';
         }
 
         function fadeAmbientTo(target, duration) {
@@ -2187,22 +2261,22 @@
             const btn = document.getElementById('ambient-toggle');
             if (!audio) return;
             if (!ambientOn) {
-                try {
-                    audio.volume = 0;
-                    await audio.play();
-                } catch (error) {
+                await loadAmbientTracks();
+                ambientOn = true;
+                const started = await startAmbientTrack(ambientIndex);
+                if (!started) {
+                    ambientOn = false;
                     if (btn) btn.textContent = '背景音乐 · 加载失败';
                     return;
                 }
-                fadeAmbientTo(0.35, 2200);
-                ambientOn = true;
                 if (btn) {
                     btn.textContent = '背景音乐 · 开';
                     btn.classList.add('music-on');
                 }
             } else {
-                fadeAmbientTo(0, 900);
+                // 先落状态，避免淡出这一秒里 ended 又触发切歌
                 ambientOn = false;
+                fadeAmbientTo(0, 900);
                 if (btn) {
                     btn.textContent = '背景音乐 · 关';
                     btn.classList.remove('music-on');

@@ -15,6 +15,7 @@
 | `capture.js` | 49 | 摄像头 / 屏幕状态与配置 | registerCaptureRoutes | — |
 | `coding.js` | 1052 | 编程沙箱 / 团队 / 点子板 / 编码闭环；工作区文件读写（编辑器保存）与相对 HEAD 的逐块审阅基线 | registerCodingRoutes | — |
 | `evolution.js` | 127 | 沙箱进化闸管理端 API | registerEvolutionRoutes | — |
+| `expressive.js` | 88 | 表达学习平台：状态 / 语料投放 / 手动学一批 / 学习约定 | registerExpressiveRoutes | — |
 | `experts.js` | 115 | 大神蒸馏 + 圆桌讨论 | (函数) | — |
 | `feed.js` | 130 | 她的动态（朋友圈） | (函数) | — |
 | `games.js` | 225 | 陪她玩：开局 / 出手 / 认输 | (函数) | — |
@@ -28,7 +29,7 @@
 | `research.js` | 184 | 研究平台页面与 LLM 代理 | registerResearchRoutes | — |
 | `session.js` | 355 | 会话与角色（创建 / 列表 / 加入 / 历史） | registerSessionRoutes | — |
 | `social.js` | 54 | 群聊大厅（仅网页端） | (函数) | — |
-| `status.js` | 110 | 状态 / 记忆概览 / 记忆维护 | registerStatusRoutes | — |
+| `status.js` | 118 | 状态 / 记忆概览 / 记忆维护 / 背景音乐清单 | registerStatusRoutes | — |
 | `timeline.js` | 34 | 「她的一天」接口 | — | — |
 | `memory.js` | 72 | 记忆管理：列表 / 钉住 / 归档（需 confirm）/ 还原；scope 只取登录会话 | — | memoryManage |
 | `userApi.js` | 126 | 用户自定义 API 配置与测试 | registerUserApiRoutes | — |

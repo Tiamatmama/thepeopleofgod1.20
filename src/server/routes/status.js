@@ -3,6 +3,12 @@
 // 从 server/index.js 抽出：状态/记忆概览与记忆维护（回滚去重、称呼覆盖）路由。
 // 依赖经 ctx 注入，避免反向 require index.js 造成循环依赖。
 
+const fs = require('fs');
+const path = require('path');
+
+const AMBIENT_AUDIO_DIR = path.join(__dirname, '../../../public/audio');
+const AMBIENT_AUDIO_EXT = new Set(['.mp3', '.ogg', '.m4a', '.wav']);
+
 function registerStatusRoutes(app, ctx) {
     const {
         requireLogin,
@@ -88,6 +94,20 @@ function registerStatusRoutes(app, ctx) {
             res.json({ success: true, ...result });
         } catch (error) {
             serverError(res, error);
+        }
+    });
+
+    // 背景音乐轮播清单：扫 public/audio，丢新文件进去就参与轮播，不用改前端。
+    // 音频本身由 express.static 公开提供，清单也不含敏感信息，因此不挂 requireLogin。
+    app.get('/api/ambient/tracks', (req, res) => {
+        try {
+            const tracks = fs.readdirSync(AMBIENT_AUDIO_DIR)
+                .filter((name) => AMBIENT_AUDIO_EXT.has(path.extname(name).toLowerCase()))
+                .sort()
+                .map((name) => `/audio/${encodeURIComponent(name)}`);
+            res.json({ tracks });
+        } catch {
+            res.json({ tracks: [] });
         }
     });
 

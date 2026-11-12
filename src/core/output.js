@@ -20,6 +20,8 @@ const deviationModule = require('./deviation');
 const deviationShadowModule = require('./deviationShadow');
 // 📝 思考原文落盘：只给分析用，不进提示词、不进记忆、不进向量库
 const thinkingLog = require('./thinkingLog');
+// 🗣️ 表达学习：她自己审核通过的说法（只作参考，不照抄）
+const expressiveModule = require('./expressive');
 
 // 🔍 前缀诊断：DeepSeek 只认逐字节相同的前缀，系统提示词里任何一段变了，后面全部作废。
 // 命中率卡在固定值不动时，靠分段指纹判断到底是谁在动，不要再猜。
@@ -513,7 +515,14 @@ class OutputModule {
       slowMood,
       cutoverAt: memoryCutoverAt
     });
-    
+    // 🗣️ 表达学习：她自己认可过的说法，只作参考；无命中时不改变任何字节
+    try {
+      const expressiveSection = this.buildExpressiveSection(userInput);
+      if (expressiveSection) systemMessage += expressiveSection;
+    } catch (error) {
+      console.warn('[OutputModule] 表达示例注入失败:', error.message);
+    }
+
     // CIDE 循环推理回路：先做多轮内部思考，再把结论注入正式回复的系统提示词
     let cideMeta = null;
     if (this.cide.isEnabled()) {
@@ -2198,6 +2207,31 @@ ${lines.join('\n')}
       return `\n\n【忽然想起来】没人在问你什么，是你自己心里忽然浮起这件事：\n${lines}\n如果它此刻真的牵动了你，就顺着说一句；没什么感觉就让它过去，不要硬提，也不要照着原话复述。`;
     } catch (error) {
       console.error('[OutputModule] 自发回忆失败:', error.message);
+      return '';
+    }
+  }
+
+  // 🗣️ 表达学习：她自己在学习时段审核通过、认可过的说法。
+  // 只在语境命中时出现，放在提示词最末尾；没有命中就返回空串，保证前缀逐字节不变。
+  buildExpressiveSection(query) {
+    try {
+      const examples = expressiveModule.findExamples(query, 2);
+      if (!Array.isArray(examples) || examples.length === 0) return '';
+      const lines = examples.map((item) => {
+        const excerpt = String(item.excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        const insight = String(item.insight || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!excerpt && !insight) return '';
+        const scenes = Array.isArray(item.scenes)
+          ? item.scenes.map(scene => String(scene || '').trim()).filter(Boolean).join('/')
+          : '';
+        return `- “${excerpt}” —— 你的理解：${insight}${scenes ? `（适用：${scenes}）` : ''}`;
+      }).filter(Boolean);
+      if (lines.length === 0) return '';
+      let section = `\n\n【你自己认可过的说法（只作参考，不要照抄）】\n${lines.join('\n')}`;
+      if (section.length > 600) section = section.slice(0, 600);
+      return section;
+    } catch (error) {
+      console.warn('[OutputModule] 表达示例检索失败:', error.message);
       return '';
     }
   }

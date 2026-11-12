@@ -417,10 +417,10 @@ const oneBotClient = new OneBotClient();
 const ttsModule = new TTSModule();
 // speak 工具要合成自己的声音，把 TTS 模块交给工具注册表
 toolRegistry.setTTSModule(ttsModule);
-// 设备链路：ESP32-S3 走 USB 虚拟串口，插上线就是电脑上的一个 COM 口，不占端口、不需要 token
-// 串口原生依赖装在 device-link/ 自带的 node_modules 里，主进程只跟 device-link 子进程聊 IPC
+// 设备链路：串口和设备能力都在独立的感知与行动平台 pog-sense（兄弟目录）里，
+// 主项目只通过 127.0.0.1:7788 的 /v1 协议访问，不装 serialport、不 require 平台文件
 const { DeviceLinkClient } = require('../core/deviceLinkClient');
-const deviceLink = new DeviceLinkClient({ projectRoot: path.join(__dirname, '../..') });
+const deviceLink = new DeviceLinkClient();
 // robot_action 靠它把动作名翻译成抓包得到的原始指令
 toolRegistry.setDeviceLink(deviceLink);
 const securityModule = new SecurityModule();
@@ -1098,6 +1098,9 @@ require('./routes/aiConfig')(app, { requireHost, serverError, inputModule, outpu
 // 研究平台（她的免授权自留地）路由（已抽到 ./routes/research，依赖经 ctx 注入）
 require('./routes/research')(app, { requireHost, serverError, toolRegistry, researchAgent });
 
+// 表达学习平台（口语语料 / 学习笔记 / 学习约定；页面 public/expressive.html）
+require('./routes/expressive')(app, { requireHost, serverError, outputModule });
+
 // 开源方案准入通道：单通道评审页（页面 public/intake.html）
 require('./routes/intake')(app, { requireHost, serverError });
 
@@ -1230,7 +1233,7 @@ if (httpsServer) {
 }
 
 // 设备上行文本直接复用网页端同一条对话链路，角色、记忆、工具、审批全部一致
-// 一键开关：DEVICE_ENABLED=false 时不 fork 子进程，robot_action 也不会出现在工具列表里
+// 一键开关：DEVICE_ENABLED=false 时不连平台、不轮询，robot_action 也不会出现在工具列表里
 if (process.env.DEVICE_ENABLED !== 'false') {
     deviceLink.start({
         onInput: (text, meta) => processInput({

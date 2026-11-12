@@ -45,13 +45,14 @@
 | `deploy.js` | 280 | 部署执行：runner 声明命令，模型只能执行不能改 | normalizeDeploy / runDeploy / redactSecrets | codingE2E / deploy |
 | `deviation.js` | 200 | 稳定偏移判据（纯逻辑） | DEVIATION_DEFAULTS / DEVIATION_VERDICTS / axisKey / normalizeSample | deviation |
 | `deviationShadow.js` | 85 | 稳定偏移观测落盘 | appendDeviationShadow / readDeviationSamples / stampFor / DEFAULT_DIR | deviation |
-| `deviceLinkClient.js` | 295 | 设备联动子进程客户端（serialport 不进主进程） | DeviceLinkClient / DAEMON_PATH | — |
+| `deviceLinkClient.js` | 182 | 感知与行动平台（pog-sense）的 /v1 协议客户端（不装 serialport，共享 .token） | DeviceLinkClient | — |
 | `dispatchDesk.js` | 179 | 接线员：派发前唯一闸门（校验/冲突/租约） | DispatchDesk / manifestConflicts | agentFleet / codingFleetManifest |
 | `emotion.js` | 393 | 情绪状态层：心情跨轮、跨重启延续 | EmotionModule | emotionInternalSignal |
 | `emotionLedger.js` | 926 | 情感履历：记录「什么情绪下缺什么能力」 | EmotionLedger | autoToolStore / emotionLedgerTrim |
 | `evolutionGate.js` | 442 | 沙箱进化闸：白名单 + 基线不劣化才放行 | EvolutionGate / MODULES / extractMetrics | evolutionGate |
 | `evolutionParams.js` | 162 | 可进化参数的规格与落盘（PARAM_SPECS） | EvolutionParams / PARAM_SPECS / instance | evolutionGate / evolutionParams |
 | `expressionProjection.js` | 188 | 表情投影：情绪快照 → 表达方式 | EMOTIONS / VAD_WEIGHTS / PRESETS / project | expressionProjection |
+| `expressive.js` | 334 | 表达学习平台：语料投放 / 她的自学与自主审核 / accepted 示例按语境检索；落 data/expressive/ | loadNotes / saveNotes / loadConfig / saveConfig / appendCorpus / readBatch / applyLearnResult / findExamples / getState / learnBatch | 无 |
 | `fleetMonitor.js` | 104 | 集群监控：心跳 / TTL 回收 / 越界对账 | LOOP_ARTIFACTS / normalizeChangedPath / parseChangedPaths / findUndeclaredChanges | agentFleet |
 | `fleetScout.js` | 138 | 只读侦察员：12 个不落盘槽位，工具白名单只留读工具 | FleetScout / READ_TOOLS / usageTotal | — |
 | `galgame.js` | 621 | 好感度（galgame）计分与修复阻尼 | GalgameModule / applyRecoveryDamping / DEFAULT_RECOVERY_DAMPING / DELAYED_REPAIR_WINDOW_MS | galgameRecoveryDamping |
