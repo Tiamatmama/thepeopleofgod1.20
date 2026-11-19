@@ -187,7 +187,7 @@ test('buildMemoryPrompt：行序首强/尾次强，且带相对时间', () => {
         { id: 'c', text: '她养了只猫', tier: 'episodic', ts: now - 5 * 86400000 }
     ];
     const prompt = om.buildMemoryPrompt('u', '下雨', orderMemoriesForPrompt(records));
-    assert.match(prompt, /关于这位用户的长期记忆/);
+    assert.match(prompt, /强相关的记忆/);
     const lines = prompt.split('\n').filter(line => line.startsWith('- '));
     assert.deepEqual(lines, [
         '- [1 天前] 她喜欢下雨天',
@@ -204,4 +204,52 @@ test('buildMemoryPrompt：5 条召回全部注入（不写死上限）', () => {
     const prompt = om.buildMemoryPrompt('u', '测试', orderMemoriesForPrompt(records));
     const lines = prompt.split('\n').filter(line => line.startsWith('- '));
     assert.equal(lines.length, 5);
+});
+
+test('buildMemoryPrompt：最近 32 条与强相关 5 条分区注入，5 条不占 32', () => {
+    const recent = Array.from({ length: 32 }, (_, i) => ({
+        id: `r${i}`,
+        text: `最近的事 ${i}`,
+        speaker: i % 2 === 0 ? 'user' : 'self',
+        ts: Date.now() - i * 60000
+    }));
+    const strong = Array.from({ length: 5 }, (_, i) => ({
+        id: `s${i}`,
+        text: `强相关的事 ${i}`,
+        speaker: 'user',
+        ts: Date.now() - (i + 1) * 86400000
+    }));
+    const om = Object.create(OutputModule.prototype);
+    om.memoryModule = {
+        ...fakeMemoryModule,
+        getRecentMemoryRecords: () => recent,
+        getStrongMatchRecords: () => strong
+    };
+
+    const prompt = om.buildMemoryPrompt('u', '薄荷', strong);
+    assert.match(prompt, /最近记得的事（最多 32 条）/);
+    assert.match(prompt, /强相关的记忆（最多 5 条）/);
+    assert.match(prompt, /（你说）/);
+    const lines = prompt.split('\n').filter(line => line.startsWith('- '));
+    assert.equal(lines.length, 37);
+});
+
+test('buildMemoryPrompt：AI 态把两档当同一个她，保留说话人标签', () => {
+    const record = { id: 'a1', text: '她说过要一起去看海', speaker: 'self', ts: Date.now() };
+    const other = { id: 'a2', text: '他说过周末要加班', speaker: 'user', ts: Date.now() - 1000 };
+    const om = Object.create(OutputModule.prototype);
+    om.memoryModule = {
+        normalizeScopeKey: (id, scope) => `${id}__${scope}`,
+        getStrongMatchRecords: () => [record, other],
+        getRecentMemoryRecords: () => [record, other],
+        getSemanticMemories: () => [],
+        getSelfTraits: () => [],
+        getArchiveSummary: () => ''
+    };
+
+    const prompt = om.buildMemoryPrompt('u', '看海', null, 'ai');
+    assert.match(prompt, /角色态 \/ AI 态/);
+    assert.match(prompt, /（你说）/);
+    assert.match(prompt, /（他说）/);
+    assert.doesNotMatch(prompt, /角色态记忆/);
 });

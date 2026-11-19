@@ -30,6 +30,7 @@ const axios = require('axios');
 require('../src/core/config');
 
 const OutputModule = require('../src/core/output');
+const outputParsing = require('../src/core/outputParsing');
 const { buildIdentityLayer } = require('../src/core/toolRegistry');
 const EmotionModule = require('../src/core/emotion');
 const InputModule = require('../src/core/input');
@@ -273,7 +274,7 @@ async function analyzeUserMessage(text, history) {
 
 // 好感度工具解析（线上同款协议）
 function parseAffection(raw, toolCalls) {
-    const parsed = outputModule.parseAffectionChange(raw);
+    const parsed = outputParsing.parseAffectionChange(raw);
     let affection = null;
     let thinking = '';
     for (const call of Array.isArray(toolCalls) ? toolCalls : []) {

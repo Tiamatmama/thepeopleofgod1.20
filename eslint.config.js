@@ -61,9 +61,18 @@ module.exports = [
         languageOptions: { globals: { ...nodeGlobals } }
     },
     {
-        // 前端纯逻辑脚本（如 UMD 的 coding-board.js）：浏览器/Worker 下 self、window 是运行环境给的
+        // 前端脚本：UMD 的 coding-board.js 与直接操作 DOM 的 stage.js 都需要浏览器全局
         files: ['public/**/*.js'],
-        languageOptions: { globals: { ...nodeGlobals, self: 'readonly', window: 'readonly' } }
+        languageOptions: {
+            globals: {
+                ...nodeGlobals,
+                self: 'readonly',
+                window: 'readonly',
+                document: 'readonly',
+                localStorage: 'readonly',
+                MutationObserver: 'readonly'
+            }
+        }
     },
     {
         ignores: [

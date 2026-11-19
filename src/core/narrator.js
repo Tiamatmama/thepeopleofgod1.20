@@ -1084,6 +1084,34 @@ class SystemNarrator {
     const memoryPrompt = await this.buildMainMemoryPrompt(sessionId, historyUserId, memoryQuery);
     if (memoryPrompt) console.log(`[SystemNarrator] 已接入主对话记忆（${memoryPrompt.length} 字）`);
 
+    // 🧭 场景投影：自主开口也要知道「此刻在哪、在不在一起」。
+    // 与正式回复同一条只读派生（历史优先、记忆补位），取不到就明确不知道；
+    // 群聊由 bridge 另行关掉 sceneContext，这里只服务私聊与网页。
+    let sceneSection = '';
+    if (this.outputModule && typeof this.outputModule.buildSceneSection === 'function' && historyUserId) {
+      try {
+        const sceneUserId = (this.sessionManager && typeof this.sessionManager.getScopedUserId === 'function')
+          ? this.sessionManager.getScopedUserId(sessionId, historyUserId)
+          : historyUserId;
+        const persona = (this.sessionManager && typeof this.sessionManager.getPersona === 'function')
+          ? this.sessionManager.getPersona(sessionId)
+          : null;
+        const cutoverAt = persona && persona.founding === false ? (Number(persona.cutoverAt) || 0) : 0;
+        sceneSection = await this.outputModule.buildSceneSection({
+          sessionId,
+          memoryUserId: sceneUserId,
+          history: recentHistory,
+          sceneHint: this.scenePrompt,
+          scope: 'role',
+          cutoverAt,
+          toolOptions: {}
+        });
+      } catch (error) {
+        console.warn('[SystemNarrator] 场景投影失败（不影响发言）:', error.message);
+        sceneSection = '';
+      }
+    }
+
     // RAG 检索层：先取出真实素材（对话/归档/书摘），后面只让模型基于这些素材转述
     const evidenceCards = await this.retrieveEvidence(sessionId, state);
 
@@ -1096,7 +1124,7 @@ class SystemNarrator {
         deliberation = await this.cide.deliberate({
           sessionId,
           // 角色设定 + 主对话记忆：让她「自己想的」也建立在真实记得的事上
-          systemPrompt: `${characterPrompt}${this.scenePrompt}${memoryPrompt}`,
+          systemPrompt: `${characterPrompt}${this.scenePrompt}${sceneSection}${memoryPrompt}`,
           userInput: '',
           emotion: context.emotion || 'calm',
           relationStage: context.relationStage || 'STRANGER',
@@ -1277,7 +1305,7 @@ class SystemNarrator {
 
     // 稳定段在前、易变段在后：前缀缓存只认逐字节相同的前缀，
     // 记忆 / 最近说过的话 / 思考策略 / 素材 / 情境 / 作息时间 这些每轮都变的内容一律压到末尾
-    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${lifePrompt}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
+    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${sceneSection}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${lifePrompt}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
 ${situation}${daypartPrompt}
 ${buildTimeLayer()}
 在正文最后另起一行，附加一个 JSON：{"continue": true} 或 {"continue": false}

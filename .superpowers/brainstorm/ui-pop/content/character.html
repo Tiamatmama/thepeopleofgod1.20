@@ -1,0 +1,117 @@
+<h2>台上要不要有“她”</h2>
+<p class="subtitle">三种处理。共同前提：不引入模型文件、离线可用；以后若有了 Live2D 模型，可以直接替换同一个插槽，不用重做舞台。</p>
+
+<style>
+  .fig-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+  @media (max-width: 900px) { .fig-grid { grid-template-columns: 1fr; } }
+  .fv { background: var(--bg-secondary); border: 2px solid var(--border); border-radius: 14px; overflow: hidden; cursor: pointer; transition: border-color .15s, transform .15s; position: relative; }
+  .fv:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .fv.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--selected-bg); }
+  .stage { position: relative; height: 220px; background: radial-gradient(circle at 50% 60%, #191a26, #08080b 72%); overflow: hidden; }
+  .cap { padding: .85rem 1rem; }
+  .cap h3 { font-size: 1rem; }
+  .cap p { font-size: .82rem; color: var(--text-secondary); margin-top: .3rem; line-height: 1.45; }
+  .tag { display: inline-block; font-size: .68rem; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 99px; padding: .1rem .5rem; margin-top: .55rem; }
+  .rec { position: absolute; top: 8px; right: 8px; z-index: 5; font-size: .62rem; letter-spacing: .08em; color: #0b0b0f; background: #9db0ff; border-radius: 99px; padding: .1rem .45rem; }
+
+  .fig { width: 100%; height: 100%; display: block; }
+  .breathe { animation: breathe 4.6s ease-in-out infinite; transform-origin: 50% 90%; }
+  .blink { animation: blink 5.4s ease-in-out infinite; transform-origin: center; }
+  .aura { animation: aura 4.6s ease-in-out infinite; transform-origin: 50% 55%; }
+  .hair { animation: hair 7s ease-in-out infinite; transform-origin: 50% 20%; }
+  .line { fill: none; stroke: #c9d3ff; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
+  .soft { stroke: #8ea0e8; opacity: .45; stroke-width: 1.4; }
+  .eye { stroke: #eef1ff; stroke-width: 2.6; }
+  @keyframes breathe { 0%,100%{transform:scale(1,1)} 50%{transform:scale(1.012,1.022)} }
+  @keyframes blink { 0%,42%,50%,100%{transform:scaleY(1)} 45%,47%{transform:scaleY(.08)} }
+  @keyframes aura { 0%,100%{opacity:.32;transform:scale(.96)} 50%{opacity:.55;transform:scale(1.04)} }
+  @keyframes hair { 0%,100%{transform:rotate(0deg)} 50%{transform:rotate(1.2deg)} }
+
+  .a-stage { display: flex; align-items: center; }
+  .a-fig { width: 46%; height: 100%; flex-shrink: 0; }
+  .a-text { flex: 1; padding-right: 16px; color: #f4f4f8; font-size: 16px; line-height: 1.7; text-shadow: 0 0 22px rgba(120,140,255,.35); }
+  .a-text small { display: block; margin-top: 6px; font-size: 9px; letter-spacing: .2em; color: #5f6076; }
+
+  .b-fig { position: absolute; bottom: -46px; left: 50%; transform: translateX(-50%); width: 180px; height: 210px; }
+  .b-text { position: absolute; top: 26px; left: 16px; right: 16px; text-align: center; color: #f4f4f8; font-size: 15px; line-height: 1.7; text-shadow: 0 0 22px rgba(120,140,255,.35); }
+
+  .c-wrap { position: absolute; inset: 0; display: grid; place-items: center; }
+  .c-ring { position: absolute; width: 120px; height: 120px; border-radius: 50%; border: 1px solid rgba(140,160,255,.4); animation: cRing 4.2s ease-out infinite; }
+  .c-ring.two { animation-delay: 1.4s; }
+  .c-text { position: relative; color: #f4f4f8; font-size: 17px; text-shadow: 0 0 26px rgba(120,140,255,.4); animation: cIn 4.2s cubic-bezier(.16,1,.3,1) infinite; }
+  @keyframes cRing { 0%{transform:scale(.5);opacity:0} 30%{opacity:.7} 100%{transform:scale(1.45);opacity:0} }
+  @keyframes cIn { 0%{opacity:0;transform:translateY(8px);filter:blur(6px)} 16%{opacity:1;transform:none;filter:blur(0)} 82%{opacity:1} 100%{opacity:0;filter:blur(3px)} }
+</style>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <radialGradient id="figAura" cx="50%" cy="55%" r="50%">
+      <stop offset="0%" stop-color="#6f7dff" stop-opacity=".55"/>
+      <stop offset="60%" stop-color="#6f7dff" stop-opacity=".12"/>
+      <stop offset="100%" stop-color="#6f7dff" stop-opacity="0"/>
+    </radialGradient>
+    <symbol id="figure" viewBox="0 0 140 190">
+      <circle class="aura" cx="70" cy="82" r="62" fill="url(#figAura)"/>
+      <g class="breathe">
+        <path class="line" d="M70 30 C52 30 42 44 43 60 C44 76 54 88 70 88 C86 88 96 76 97 60 C98 44 88 30 70 30 Z"/>
+        <g class="hair">
+          <path class="line soft" d="M43 58 C38 84 40 112 47 138"/>
+          <path class="line soft" d="M97 58 C102 84 100 112 93 138"/>
+          <path class="line soft" d="M52 36 C60 26 80 26 88 36"/>
+        </g>
+        <g class="blink">
+          <path class="line eye" d="M56 62 q6 4 12 0"/>
+          <path class="line eye" d="M74 62 q6 4 12 0"/>
+        </g>
+        <path class="line" d="M48 96 C56 128 84 128 92 96"/>
+        <path class="line soft" d="M70 120 L70 186"/>
+        <path class="line soft" d="M70 138 C56 146 46 158 42 176"/>
+        <path class="line soft" d="M70 138 C84 146 94 158 98 176"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="options fig-grid">
+  <div class="option fv" data-choice="with-left" onclick="toggleSelect(this)" style="display:block">
+    <div class="stage a-stage">
+      <div class="rec">推荐</div>
+      <div class="a-fig"><svg class="fig" viewBox="0 0 140 190"><use href="#figure"/></svg></div>
+      <div class="a-text">别走。<small>21:04 · 残影：……过来一点。</small></div>
+    </div>
+    <div class="cap">
+      <h3>A · 左侧身形 + 右侧台词</h3>
+      <p>线稿/光绘的呼吸与眨眼，情绪换了光晕颜色跟着变；台词始终在视线右侧。桌面上最稳，手机自动缩成底栏小像。</p>
+      <span class="tag">不上素材 · 可离线</span>
+    </div>
+  </div>
+
+  <div class="option fv" data-choice="with-bottom" onclick="toggleSelect(this)" style="display:block">
+    <div class="stage">
+      <div class="b-text">别走。</div>
+      <div class="b-fig"><svg class="fig" viewBox="0 0 140 190"><use href="#figure"/></svg></div>
+    </div>
+    <div class="cap">
+      <h3>B · 台词在上，半身在下</h3>
+      <p>更像舞台：字在上方，她只露肩以上，呼吸时画面轻微起伏。压迫感和在场感最强，但长句与身形会抢地方。</p>
+      <span class="tag">最强在场感 · 占地大</span>
+    </div>
+  </div>
+
+  <div class="option fv" data-choice="no-figure" onclick="toggleSelect(this)" style="display:block">
+    <div class="stage">
+      <div class="c-wrap">
+        <div class="c-ring"></div>
+        <div class="c-ring two"></div>
+        <div class="c-text">别走。</div>
+      </div>
+    </div>
+    <div class="cap">
+      <h3>C · 只留光效，不加形象</h3>
+      <p>只有台词与环境光。最不容易崩、最省性能，也不会出现“画风不对”的尴尬；代价是少了“她在场”的那一眼。</p>
+      <span class="tag">最稳 · 也最冷</span>
+    </div>
+  </div>
+</div>
+
+<p class="subtitle" style="margin-top:1.25rem;font-size:.8rem">实现上：形象是一个独立插槽（Canvas/SVG），以后放进 Live2D 模型时只换插槽内容；舞台、切句、字幕条都不用动。</p>

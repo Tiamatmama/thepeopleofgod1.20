@@ -87,6 +87,11 @@ function quoteBatchArg(value) {
   return `"${String(value).replace(/"/g, '""')}"`;
 }
 
+// POSIX 单引号转义：把 ' 变成 '\''，其余原样
+function quoteShellArg(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
 // prompt 走 stdin 文件：多行中文塞进命令行会撞上引号与换行转义，走重定向最稳
 function buildStreamBatch(exePath, args, promptPath) {
   const redirect = promptPath ? ` < ${quoteBatchArg(promptPath)}` : '';
@@ -94,17 +99,53 @@ function buildStreamBatch(exePath, args, promptPath) {
   return ['@echo off', 'chcp 65001 >nul', line, 'exit /b %ERRORLEVEL%'].join('\r\n') + '\r\n';
 }
 
+// Linux/macOS 版：命令文件统一用 LF，避免 CRLF 被 /bin/sh 当成参数的一部分
+function buildShellScript(command) {
+  const lines = [
+    '#!/bin/sh',
+    'export PYTHONIOENCODING=utf-8',
+    'export PYTHONUTF8=1',
+    String(command),
+    'exit $?'
+  ];
+  return lines.join('\n') + '\n';
+}
+
+function buildStreamShell(exePath, args, promptPath) {
+  const redirect = promptPath ? ` < ${quoteShellArg(promptPath)}` : '';
+  const line = `exec ${quoteShellArg(exePath)} ${args.map(quoteShellArg).join(' ')}${redirect}`.trim();
+  return buildShellScript(line);
+}
+
+// Linux 沙箱子进程的环境：只给执行必需的最小集合，不把宿主密钥带进去。
+// extra 只来自 sanitizeAgentEnv（ANTHROPIC_* / CLAUDE_CODE_*）
+function posixSandboxEnv(extra = {}) {
+  const base = {
+    PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+    LANG: process.env.LANG || 'C.UTF-8',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1'
+  };
+  if (process.env.TMPDIR) base.TMPDIR = process.env.TMPDIR;
+  return Object.assign(base, extra);
+}
+
 class SandboxExec {
   constructor(options = {}) {
     this.projectRoot = options.projectRoot || path.join(__dirname, '..', '..');
+    this.platform = options.platform || process.platform;
     this.scriptPath = options.scriptPath || path.join(this.projectRoot, 'scripts', 'sandbox-run.ps1');
+    this.linuxScriptPath = options.linuxScriptPath || path.join(this.projectRoot, 'scripts', 'sandbox-run.sh');
     this.tmpDir = options.tmpDir || path.join(this.projectRoot, 'data', 'sandbox-tmp');
     // 环境变量与可用性支持构造时注入，便于在任意平台做确定性测试
     this.env = options.env || process.env;
     this.lockTails = new Map();
+    // 平台可注入：测试在 Windows 上也能跑 Linux 分支的纯逻辑
     this.available = typeof options.available === 'boolean'
       ? options.available
-      : (process.platform === 'win32' && fs.existsSync(this.scriptPath));
+      : (this.platform === 'win32'
+        ? fs.existsSync(this.scriptPath)
+        : (this.platform === 'linux' && fs.existsSync(this.linuxScriptPath)));
   }
 
   getConfig() {
@@ -116,10 +157,12 @@ class SandboxExec {
     const credentialFile = env.SANDBOX_CREDENTIAL_FILE
       ? path.resolve(this.projectRoot, env.SANDBOX_CREDENTIAL_FILE)
       : path.join(this.projectRoot, 'data', 'sandbox-credential.json');
-    // 账户模式需要先跑 scripts/sandbox-setup.ps1。凭据缺失不再静默转 local：
-    // 标记 degraded，由 run() 决定拒绝（默认）还是走显式放行的宿主通道
+    // 账户模式需要先跑 scripts/sandbox-setup.ps1（Windows）或 scripts/sandbox-setup.sh（Linux）。
+    // 凭据文件只在 Windows 上是强制的：Linux 用 sudo/setpriv 切用户，没有密码可存
     const mode = String(env.SANDBOX_MODE || 'account').toLowerCase();
-    const credentialMissing = mode === 'account' && !fs.existsSync(credentialFile);
+    const credentialMissing = this.platform === 'win32'
+      && mode === 'account'
+      && !fs.existsSync(credentialFile);
     return {
       enabled: env.SANDBOX_ENABLED !== 'false',
       mode,
@@ -270,9 +313,14 @@ class SandboxExec {
   }
 
   channelHint(reason) {
-    return reason === 'credential_missing'
-      ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sandbox-setup.ps1'
-      : '沙箱不可用（脚本缺失或被关闭）';
+    if (reason === 'credential_missing') {
+      return this.platform === 'win32'
+        ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sandbox-setup.ps1'
+        : '沙箱凭据缺失，请先运行 sudo bash scripts/sandbox-setup.sh';
+    }
+    return this.platform === 'win32'
+      ? '沙箱不可用（脚本缺失或被关闭）'
+      : '沙箱不可用（sandbox-run.sh 缺失或未完成配置），请先运行 sudo bash scripts/sandbox-setup.sh';
   }
 
   dangerousReason(command) {
@@ -341,25 +389,31 @@ class SandboxExec {
     } catch (error) {
       return Promise.resolve(this.failure(command, workDir, `无法创建沙箱临时目录: ${error.message}`));
     }
-    const batPath = path.join(this.tmpDir, `${token}.cmd`);
+    const posix = this.platform !== 'win32';
+    const scriptPath = path.join(this.tmpDir, `${token}${posix ? '.sh' : '.cmd'}`);
     const outPath = path.join(this.tmpDir, `${token}.out`);
     const errPath = path.join(this.tmpDir, `${token}.err`);
     const resultPath = path.join(this.tmpDir, `${token}.json`);
     try {
-      fs.writeFileSync(batPath, this.buildBatch(command), { encoding: 'utf8' });
+      fs.writeFileSync(scriptPath, posix ? buildShellScript(command) : this.buildBatch(command), { encoding: 'utf8' });
     } catch (error) {
-      return Promise.resolve(this.failure(command, workDir, `无法写入沙箱批处理: ${error.message}`));
+      return Promise.resolve(this.failure(command, workDir, `无法写入沙箱${posix ? '脚本' : '批处理'}: ${error.message}`));
     }
 
-    const args = this.supervisorArgs(config, { batPath, workDir, outPath, errPath, resultPath }, options);
+    const paths = { scriptPath, batPath: scriptPath, workDir, outPath, errPath, resultPath };
+    const args = posix ? this.linuxSupervisorArgs(config, paths, options) : this.supervisorArgs(config, paths, options);
+    const bin = posix ? 'bash' : 'powershell.exe';
+    const spawnOptions = posix
+      ? { stdio: 'ignore', env: posixSandboxEnv() }
+      : { windowsHide: true, stdio: 'ignore' };
 
     const startedAt = Date.now();
     return new Promise((resolve) => {
       let child;
       try {
-        child = spawn('powershell.exe', args, { windowsHide: true, stdio: 'ignore' });
+        child = spawn(bin, args, spawnOptions);
       } catch (error) {
-        this.cleanup([batPath, outPath, errPath, resultPath]);
+        this.cleanup([scriptPath, outPath, errPath, resultPath]);
         resolve(this.failure(command, workDir, `无法启动沙箱监督进程: ${error.message}`));
         return;
       }
@@ -392,7 +446,7 @@ class SandboxExec {
             reason: meta.reason || 'unknown'
           }
         });
-        this.cleanup([batPath, outPath, errPath, resultPath]);
+        this.cleanup([scriptPath, outPath, errPath, resultPath]);
       };
 
       child.on('error', (error) => finish({ exitCode: null, error: `沙箱监督进程启动失败: ${error.message}`, reason: 'spawn_failed' }));
@@ -442,6 +496,31 @@ class SandboxExec {
     return args;
   }
 
+  // Linux 监督脚本的参数：与 Windows 版一一对应，另加「用 sudo 还是 setpriv」
+  linuxSupervisorArgs(config, paths, options = {}) {
+    const privileged = typeof process.getuid === 'function' && process.getuid() === 0;
+    const args = [
+      this.linuxScriptPath,
+      '--script', paths.scriptPath,
+      '--cwd', paths.workDir,
+      '--out', paths.outPath,
+      '--err', paths.errPath,
+      '--result', paths.resultPath,
+      '--work-base', this.tmpDir,
+      '--idle-ms', String(config.idleMs),
+      '--max-runtime-ms', String(this.effectiveMaxRuntimeMs(config, options.timeoutMs)),
+      '--max-memory-mb', String(config.maxMemoryMB),
+      '--max-processes', String(config.maxProcesses),
+      '--cpu-limit-ms', String(config.cpuLimitMs),
+      '--user', String(config.user),
+      '--parent-pid', String(process.pid),
+      privileged ? '--privileged' : '--sudo'
+    ];
+    // sudo 默认清空环境；带 -E 保住 caller 传进来的最小环境（不含宿主密钥）
+    if (!privileged) args.push('--preserve-env');
+    return args;
+  }
+
   /**
    * 流式执行一个可执行文件（Claude Code 这类需要逐行解析输出的长驻进程）。
    * 与 run() 的区别：不阻塞到结束，立刻返回 { success, pid, promise, stop }；
@@ -480,29 +559,36 @@ class SandboxExec {
     } catch (error) {
       return { success: false, error: `无法创建沙箱临时目录: ${error.message}` };
     }
-    const batPath = path.join(this.tmpDir, `${token}.cmd`);
+    const posix = this.platform !== 'win32';
+    const scriptPath = path.join(this.tmpDir, `${token}${posix ? '.sh' : '.cmd'}`);
     const outPath = path.join(this.tmpDir, `${token}.out`);
     const errPath = path.join(this.tmpDir, `${token}.err`);
     const resultPath = path.join(this.tmpDir, `${token}.json`);
     const promptPath = options.promptText === undefined ? '' : path.join(this.tmpDir, `${token}.prompt`);
-    const files = [batPath, outPath, errPath, resultPath].concat(promptPath ? [promptPath] : []);
+    const files = [scriptPath, outPath, errPath, resultPath].concat(promptPath ? [promptPath] : []);
     try {
       if (promptPath) fs.writeFileSync(promptPath, String(options.promptText), { encoding: 'utf8' });
-      fs.writeFileSync(batPath, buildStreamBatch(bin, args, promptPath), { encoding: 'utf8' });
+      fs.writeFileSync(
+        scriptPath,
+        posix ? buildStreamShell(bin, args, promptPath) : buildStreamBatch(bin, args, promptPath),
+        { encoding: 'utf8' }
+      );
     } catch (error) {
       this.cleanup(files);
       return { success: false, error: `无法写入沙箱启动文件: ${error.message}` };
     }
 
-    const psArgs = this.supervisorArgs(
-      config,
-      { batPath, workDir: options.workDir, outPath, errPath, resultPath },
-      options,
-      sanitizeAgentEnv(options.env)
-    );
+    const paths = { scriptPath, batPath: scriptPath, workDir: options.workDir, outPath, errPath, resultPath };
+    const agentEnv = sanitizeAgentEnv(options.env);
+    const spawnArgs = posix
+      ? this.linuxSupervisorArgs(config, paths, options)
+      : this.supervisorArgs(config, paths, options, agentEnv);
+    const spawnOptions = posix
+      ? { stdio: 'ignore', env: posixSandboxEnv(agentEnv) }
+      : { windowsHide: true, stdio: 'ignore' };
     let child;
     try {
-      child = spawn('powershell.exe', psArgs, { windowsHide: true, stdio: 'ignore' });
+      child = spawn(posix ? 'bash' : 'powershell.exe', spawnArgs, spawnOptions);
     } catch (error) {
       this.cleanup(files);
       return { success: false, error: `无法启动沙箱监督进程: ${error.message}` };
@@ -597,11 +683,15 @@ class SandboxExec {
       });
     });
 
-    // 杀监督进程即可：退出时它会关掉带 KILL_ON_JOB_CLOSE 的 Job，整棵树一起结束
+    // 杀监督进程即可：Windows 退出时它会关掉带 KILL_ON_JOB_CLOSE 的 Job，
+    // Linux 的监督脚本收到 TERM 后会杀掉自己进程组里的整棵树
     handle.stop = () => {
       stopped = true;
       try {
-        if (child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        if (child.pid) {
+          if (posix) child.kill('SIGTERM');
+          else spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        }
       } catch (error) {
         // 停不下来时仍有 ParentPid 兜底
       }
@@ -763,3 +853,5 @@ module.exports.dangerousReason = dangerousReason;
 module.exports.redirectionFailure = redirectionFailure;
 module.exports.sanitizeAgentEnv = sanitizeAgentEnv;
 module.exports.buildStreamBatch = buildStreamBatch;
+module.exports.buildShellScript = buildShellScript;
+module.exports.buildStreamShell = buildStreamShell;

@@ -134,24 +134,31 @@ function waitForReady(options = {}) {
     });
 }
 
-// 打开浏览器：cmd 起一个独立进程，argv 数组 + shell:false，避免字符串注入。
+// 打开浏览器：各平台用各自的原生打开命令，argv 数组 + shell:false，避免字符串注入。
 function openBrowser(url) {
-    if (process.platform !== 'win32') {
-        return;
-    }
     try {
-        spawn('cmd.exe', ['/c', 'start', '', url], {
-            shell: false,
-            windowsHide: true,
-            stdio: 'ignore'
+        if (process.platform === 'win32') {
+            spawn('cmd.exe', ['/c', 'start', '', url], {
+                shell: false,
+                windowsHide: true,
+                stdio: 'ignore'
+            });
+            return;
+        }
+        const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+        const child = spawn(opener, [url], { shell: false, stdio: 'ignore', detached: true });
+        child.on('error', () => {
+            // 没装 xdg-open 的服务器环境很常见，提示但不影响服务
+            console.warn('[启动器] 打不开浏览器，请手动访问上面的地址');
         });
+        child.unref();
     } catch (err) {
         // 打开浏览器失败不影响服务本身运行
         console.warn('[启动器] 打开浏览器失败：', err.message);
     }
 }
 
-// 杀掉子进程整棵树（Windows 用 taskkill /T）。
+// 杀掉子进程整棵树（Windows 用 taskkill /T；POSIX 先 SIGTERM，留给进程自己收尾）。
 function killTree(child) {
     if (!child || !child.pid || child.exitCode !== null) {
         return;
@@ -161,6 +168,13 @@ function killTree(child) {
             spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false });
         } else {
             child.kill('SIGTERM');
+            setTimeout(() => {
+                try {
+                    if (child.exitCode === null) child.kill('SIGKILL');
+                } catch (err) {
+                    void err;
+                }
+            }, 5000).unref();
         }
     } catch (err) {
         // 进程可能已退出，忽略

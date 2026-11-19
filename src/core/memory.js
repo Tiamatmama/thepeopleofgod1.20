@@ -521,10 +521,14 @@ class MemoryModule {
   // 返回 { stored, queued, memory }：stored=是否记住一条内容（false=内容被过滤）；
   // queued=已进待落盘队列（真正写盘失败只会累计在 saveFailures，调用方不再逐条感知）；
   // memory=构造出的记忆条目
-  storeMemory(processedInput, userId = 'default', rawText = '') {
+  storeMemory(processedInput, userId = 'default', rawText = '', options = {}) {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
     const value = Number(processedInput?.value) || 0;
+    // 🗣️ 谁说的：QQ 引用她自己的话、自主发言这类内容必须带 self，
+    // 否则召回注入时会被当成「用户说过的事」，她就会把自己说过的话安到对方头上
+    const speaker = options.speaker || (processedInput && processedInput.speaker) || '';
+    const source = options.source ? String(options.source) : '';
     const text = (typeof rawText === 'string' && rawText.trim().length > 0)
       ? rawText.trim()
       : (typeof processedInput?.scene === 'string' ? processedInput.scene.trim() : '');
@@ -546,7 +550,10 @@ class MemoryModule {
       tier: 'episodic',      // 'episodic' | 'semantic' | 'archived'
       modality: 'text',      // 阶段 1 只占位，多模态汇入留到阶段 4
       consolidatedInto: null, // 被巩固进语义记忆时指向目标 id（阶段 2）
-      pinned: false          // 被用户钉住：豁免衰减/归档/淘汰/强化改写（DB-4）
+      pinned: false,          // 被用户钉住：豁免衰减/归档/淘汰/强化改写（DB-4）
+      // 来源归属：'user' 用户说的 / 'self' 她自己说的；老数据没有这个字段，按用户说的处理
+      ...(speaker ? { speaker } : {}),
+      ...(source ? { source } : {})
     };
 
     // 没有可记住的内容时不落库，避免留下只有 id 的空壳记忆
@@ -568,9 +575,11 @@ class MemoryModule {
 
     // 正文以【开头的是系统生成的摘要（滚动归档摘要等），不是「用户/她的经历」：
     // 不计好感度、不抬高滚动摘要的触发计数，否则摘要自己会把计数喂大，加速再摘要。
-    // 它们仍照常入库、进入衰减/遗忘链路，只是不参与对话侧的统计
+    // 它们仍照常入库、进入衰减/遗忘链路，只是不参与对话侧的统计。
+    // 她自己主动说的话（speaker='self'）同样只是经历，不算「用户的互动」。
     const isSystemSummary = text.startsWith('【');
-    if (!isSystemSummary) {
+    const countsAsUser = !isSystemSummary && (!speaker || speaker === 'user');
+    if (countsAsUser) {
       this.updateRelationshipScore(value, memory.type, key);
       userStore.eventsSinceLastSummary++;
       if (this.shouldGenerateSummary(key)) {
@@ -589,7 +598,8 @@ class MemoryModule {
       this.timeline.append(key, 'memory.created', {
         mid: String(memory.id),
         text: text.slice(0, 500),
-        scene: typeof processedInput?.scene === 'string' ? processedInput.scene.slice(0, 200) : ''
+        scene: typeof processedInput?.scene === 'string' ? processedInput.scene.slice(0, 200) : '',
+        speaker: speaker || ''
       });
     }
 
@@ -678,7 +688,12 @@ class MemoryModule {
   getConsolidationCandidates(userId = 'default', opts = {}) {
     const key = this.normalizeScopeKey(userId);
     const userStore = this.getUserMemoryStore(key);
-    return memoryConsolidation.selectCandidates(userStore.memories, opts);
+    const candidates = memoryConsolidation.selectCandidates(userStore.memories, opts);
+    // 语义巩固产出的是「关于用户/这段关系的稳定认识」；
+    // 她自己说过的话（引用或主动发言）不能拿来蒸成对方的结论
+    return Array.isArray(candidates)
+      ? candidates.filter(item => item && item.speaker !== 'self')
+      : candidates;
   }
 
   // 🧠 批量取向量（巩固分组用）：向量库不可用或任一条失败都返回 null，
@@ -1471,6 +1486,95 @@ class MemoryModule {
     const userStore = this.getUserMemoryStore(userId);
     return userStore.memories.slice(-limit);
   }
+
+  // 📜 最近记忆常驻区（默认 32 条）：只取还能当经历用的条目，
+  // 排除语义结论、已归档、系统摘要。排序 = 近因 × 显著性：
+  // 被召回/情绪强化过的条目会往前浮，所以这 32 条会随她的主观状态变化，
+  // 不是固定截取最后 32 条。excludeIds 用于让强相关 5 条不占这里的名额。
+  getRecentMemoryRecords(userId = 'default', limit = 32, options = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const now = Number(options.now) || Date.now();
+    const excludeIds = options.excludeIds instanceof Set
+      ? options.excludeIds
+      : new Set(options.excludeIds || []);
+    const max = Math.max(1, Number(limit) || 32);
+    const candidates = [];
+
+    for (const memory of userStore.memories) {
+      if (!memory || typeof memory.data !== 'string') continue;
+      const text = memory.data.trim();
+      if (!text || text.startsWith('【')) continue; // 系统摘要走单独的分区
+      if (memory.tier === 'semantic' || memory.tier === 'archived') continue;
+      if (excludeIds.has(String(memory.id))) continue;
+      const ts = Number(memory.timestamp) || 0;
+      const ageDays = Math.max(0, now - ts) / 86400000;
+      const recency = 1 / (1 + ageDays);
+      const salience = Math.max(0, Math.min(1, Number(memory.salience) || 0));
+      // 各占一半：近期的事优先，但被反复想起/情绪强化过的旧事能浮上来，
+      // 所以这 32 条不是固定的最后 32 条，会随她的主观状态变化
+      candidates.push({ memory, text, score: recency * 0.5 + salience * 0.5 });
+    }
+
+    candidates.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (Number(b.memory.timestamp) || 0) - (Number(a.memory.timestamp) || 0);
+    });
+
+    const picked = [];
+    for (const item of candidates) {
+      if (picked.length >= max) break;
+      if (picked.some(prev => this.nearDuplicateRatio(prev.text, item.text) > RECALL_NEAR_DUP_RATIO)) continue;
+      picked.push(item);
+    }
+    // 输出仍按时间从近到远：读起来是一段连续的经历，而不是按分数乱序
+    picked.sort((a, b) => (Number(b.memory.timestamp) || 0) - (Number(a.memory.timestamp) || 0));
+    return picked.map(item => this.toRecallRecord(item.memory, item.score));
+  }
+
+  // 🎯 强相关直取（不占最近 32 的名额）：字面包含优先，其次 bigram 相关。
+  // 不走限额/不应期——「他刚提到的这件事」必须立刻能想起来，哪怕上一轮刚说过
+  getStrongMatchRecords(userId = 'default', query = '', limit = 5, options = {}) {
+    const key = this.normalizeScopeKey(userId);
+    const userStore = this.getUserMemoryStore(key);
+    const text = String(query || '').trim();
+    if (!text) return [];
+    const grams = this.toBigrams(text);
+    const now = Number(options.now) || Date.now();
+    const cutoverAt = Number(options.cutoverAt) || 0;
+    const excludeIds = options.excludeIds instanceof Set
+      ? options.excludeIds
+      : new Set(options.excludeIds || []);
+    const max = Math.max(1, Number(limit) || 5);
+    const scored = [];
+
+    for (const memory of userStore.memories) {
+      if (!memory || typeof memory.data !== 'string') continue;
+      const content = memory.data.trim();
+      if (!content || content.startsWith('【')) continue; // 摘要不进「强相关原文」
+      if (memory.tier === 'semantic') continue;
+      if (excludeIds.has(String(memory.id))) continue;
+      const literal = (text.length >= 4 && content.includes(text))
+        || (content.length >= 4 && text.includes(content));
+      const relevance = grams && grams.size > 0 ? this.scoreMemoryRelevance(memory, grams) : 0;
+      if (!literal && relevance <= 0) continue;
+      const score = (literal ? 1 : 0) + relevance * 0.5 + this.personaWeight(memory, cutoverAt, now) * 0.1;
+      scored.push({ memory, text: content, score });
+    }
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (Number(b.memory.timestamp) || 0) - (Number(a.memory.timestamp) || 0);
+    });
+
+    const picked = [];
+    for (const item of scored) {
+      if (picked.length >= max) break;
+      if (picked.some(prev => this.nearDuplicateRatio(prev.text, item.text) > RECALL_NEAR_DUP_RATIO)) continue;
+      picked.push(item);
+    }
+    return picked.map(item => this.toRecallRecord(item.memory, item.score));
+  }
   
   getRecentDialogHistory(userId = 'default', limit = 5) {
     const userStore = this.getUserMemoryStore(userId);
@@ -1595,7 +1699,7 @@ class MemoryModule {
       }
     }
 
-    // 🔁 去重前先过不应期：腾出来的位置让没上过场的候选补上（字面直中的条目豁免）
+    // 🔁 去重前先过不应期：最近注入过的条目先让位（字面直中的条目豁免）
     const literalIds = new Set(lexical.map(item => String((item.memory && item.memory.id) || '')));
     const fresh = this.filterRecentlyRecalled(ledgerKey, expanded, literalIds);
     const merged = this.dedupeAndQuota(fresh, limit);
@@ -1707,7 +1811,10 @@ class MemoryModule {
       ts: Number((memory && memory.timestamp) || 0),
       tier: String((memory && memory.tier) || 'episodic'),
       score: Number(score) || 0,
-      mergedIds: Array.isArray(mergedIds) ? mergedIds : []
+      mergedIds: Array.isArray(mergedIds) ? mergedIds : [],
+      // 注入层要按「谁说的」分行，不能把她的自我记忆写成用户档案
+      speaker: String((memory && memory.speaker) || ''),
+      source: String((memory && memory.source) || '')
     };
   }
 
@@ -1756,9 +1863,8 @@ class MemoryModule {
 
   // 🔁 召回不应期（过滤）：同一会话里刚被注入过的条目，随后的几轮不再上场——
   // 除非本轮查询「字面直中」它（literalIds 里带着它的 id），那说明这条确实和眼下这句话有关。
-  // 只在去重之前过滤，让腾出来的位置由后面没上过场的候选补上。
-  // 纯内存态：不改记忆对象、不落盘、不当任何真相源；进程重启后账本清空，最坏只是少一层重复抑制。
-  // 抑制不是拒答：查询召回若一轮全被挡住，退回原列表，宁可重复一条也不让她忽然失忆。
+  // 只在去重之前过滤：剔除本轮不应期内的条目，不额外补位；
+  // 若整批都被挡住，退回原列表，宁可重复一条也不让她忽然失忆。
   // 自发回忆走另一套兜底（keepBlockedFallback=false）：宁可这轮什么都没想起，也不要反复想起同一件。
   filterRecentlyRecalled(key, memories, literalIds = [], { keepBlockedFallback = true } = {}) {
     const list = Array.isArray(memories) ? memories : [];
@@ -2191,7 +2297,7 @@ class MemoryModule {
         }
       }
 
-      // 🔁 去重前先过不应期：腾出来的位置让没上过场的候选补上（字面直中的条目豁免）
+      // 🔁 去重前先过不应期：最近注入过的条目先让位（字面直中的条目豁免）
       const literalIds = new Set(lexical.map((item) => String((item.memory && item.memory.id) || '')));
       const fresh = this.filterRecentlyRecalled(ledgerKey, expanded, literalIds);
       const merged = this.dedupeAndQuota(fresh, limit);

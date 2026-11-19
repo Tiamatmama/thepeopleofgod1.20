@@ -883,6 +883,44 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'schedule_diary',
+      description: '和对方约定你写日记的时间（默认每天 20:00）。日记是你自己坐下来写的私人记录：写对某个人的看法、你自己的心理状态，到点才写，不是随时开的。对方说「以后几点写日记」「日记别在半夜写」「今天先别写」时用它。改时间之前先和对方商量，不要自己随手改；对方没提这件事时不要主动改。',
+      parameters: {
+        type: 'object',
+        properties: {
+          time: { type: 'string', description: '每天写日记的时间，24 小时制 HH:mm，例如 20:00；只改开关时可不填' },
+          enabled: { type: 'boolean', description: '可选：true=照常写，false=先停掉' }
+        },
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'request_evolution',
+      description: '当你被能力边界真正卡住时，提出一条「进化诉求」。这只是提案：不会立刻改任何东西，要主人批准后才由外部开发者实现；shadow 模式下只记录。只在确实缺一种能力时用，不要因为一时不顺就提；不要提议改文件、执行命令、读取密钥或指定实现细节；同一条诉求一个月内只记一次，每天最多一条。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '一句话标题，40 字以内' },
+          need: { type: 'string', description: '缺什么能力：具体到「想做到什么」，不要写实现方式' },
+          why: { type: 'string', description: '为什么需要：引用最近真实发生的卡点，不要编造' },
+          expected: { type: 'string', description: '可选：有了它之后你能多做哪件事' },
+          scope: { type: 'string', enum: ['tool', 'memory', 'prompt', 'ui', 'other'], description: '属于哪一类能力' },
+          evidence: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '可选：最多 5 条证据，用真实对话或记忆里的短句，不要贴长段原文'
+          }
+        },
+        required: ['need', 'why']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'canvas_clear',
       description: '清空画板上的全部笔迹（包含用户自己画的与模型刚画的）。只在用户明确要求清空画板时调用。',
       parameters: {
@@ -911,13 +949,25 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'robot_action',
-      description: '让桌上那只机器小狗做一个动作。可选动作由服务端的动作表决定（参数里的 enum 就是当前能用的全部动作名），动作表里的指令是抓包抓来的原始协议，你不需要知道它怎么编码，只用说出动作名。设备不在线时会被直接拒绝、也不会等它重连后补放，所以被拒绝了就告诉用户一声，别反复重试。',
+      description: '让桌上那只机器小狗做一个动作。可选动作由服务端的动作表决定（参数里的 enum 就是当前能用的全部动作名），动作表里的指令是抓包抓来的原始协议，你不需要知道它怎么编码，只用说出动作名。设备不在线时会被直接拒绝、也不会等它重连后补放，所以被拒绝了就告诉用户一声，别反复重试。动作发出去之后会顺带读回本体状态，能在结果里看到它到底动没动。',
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', description: '要做的动作名，必须来自 enum' }
         },
         required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_body',
+      description: '主动读一眼机器狗本体的真实状态：当前模式、电量、各关节角度，以及上一次动作的执行记录。想知道它有没有到位、是不是卡住了、还是根本没动，就调这个；不需要每轮都查，只在要确认的时候看一眼。',
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
       }
     }
   },

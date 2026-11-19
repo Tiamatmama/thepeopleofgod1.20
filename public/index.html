@@ -1020,6 +1020,7 @@
         .btn-secondary:hover { background: rgba(255, 255, 255, 0.09); }
         .guide-box { background: rgba(244, 120, 95, 0.06); border-left-color: #f4785f; }
     </style>
+<link rel="stylesheet" href="/stage.css">
 </head>
 <body>
     <div class="login-required-overlay" id="login-overlay" style="display: none;">
@@ -2943,6 +2944,8 @@
                     updateUserChatRelationship(data.relationship);
                     if (data.emotion) {
                         updateUserChatEmotions(data.emotion);
+                        // 🎭 舞台的光晕跟着她的情绪走（没有舞台时是空操作）
+                        if (window.PogStage) PogStage.setEmotion(data.emotion);
                     }
                 } else if (data.type === 'tool-confirm-request') {
                     // 审批分流：主界面只弹主对话（chat）来源的审批。编码闭环（coding）与研究平台（research）
@@ -2976,6 +2979,8 @@
                         // 保存最后一条AI回复（非系统旁白）用于朗读
                         if (!data.isSystemNarration) {
                             setLastAIMessage(data.data);
+                            // 🎭 只有她的台词进满屏舞台；旁白只留在普通聊天流里
+                            if (window.PogStage) PogStage.herLine(data.data, prefix);
                         }
                     }
                 }
@@ -5600,6 +5605,9 @@
                 `;
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
             }
+
+            // 🎭 你说的话只进舞台右下角字幕条，不占满屏
+            if (window.PogStage) PogStage.meLine(message || '（图片）');
             
             const data = { type: 'text', data: message };
             if (image) data.image = image;
@@ -6887,5 +6895,32 @@
             setInterval(fetchStatus, 5000);
         });
     </script>
+<script src="/stage.js"></script>
+<script>
+    // 🛠 开发期自更新：舞台文件一改，页面自己重载，不用手动刷新
+    (function watchStageAssets() {
+        const urls = ['/stage.js', '/stage.css'];
+        const seen = {};
+        let checking = false;
+        async function tick() {
+            if (checking || document.hidden) return;
+            checking = true;
+            try {
+                for (const url of urls) {
+                    const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+                    const stamp = res.headers.get('last-modified') || res.headers.get('etag') || '';
+                    if (!stamp) continue;
+                    if (!seen[url]) { seen[url] = stamp; continue; }
+                    if (stamp !== seen[url]) { location.reload(); return; }
+                }
+            } catch (e) {
+                // 静态资源探测失败不影响聊天
+            } finally {
+                checking = false;
+            }
+        }
+        setInterval(tick, 4000);
+    })();
+</script>
 </body>
 </html>

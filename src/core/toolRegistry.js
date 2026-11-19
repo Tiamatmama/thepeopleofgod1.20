@@ -358,6 +358,10 @@ class ToolRegistry {
     this.deviceLink = null;
     // 长期记忆模块：由服务端注入，供 pin_memory 工具把某条记忆钉住（豁免生命周期改写）
     this.memory = null;
+    // 日记本：由服务端注入，供 schedule_diary 修改「几点写日记」的约定
+    this.diary = null;
+    // 🧬 进化诉求：只记录提案，不执行；外部 agent 在审批后领取
+    this.evolution = null;
     // 自建工具存储（§8.12/§8.13）：情感履历判定该自己造工具时落在这里，执行体只做编排、不生成代码。
     // steps[].tool 必须落在外置内置工具名单里，故把 TOOL_DEFINITIONS 的名字喂进去校验
     this.autoToolStore = new AutoToolStore({
@@ -407,6 +411,16 @@ class ToolRegistry {
   // 服务端注入：设备链路，供 robot_action 下发动作（动作表为空时该工具不会下发给模型）
   setDeviceLink(deviceLink) {
     this.deviceLink = deviceLink || null;
+  }
+
+  // 服务端注入：日记本，供 schedule_diary 与用户约定写日记的时间
+  setDiaryModule(diary) {
+    this.diary = diary || null;
+  }
+
+  // 由服务端注入：进化诉求只落提案，批准与实现都在外部完成
+  setEvolutionModule(evolution) {
+    this.evolution = evolution || null;
   }
 
   emitCanvas(payload) {
@@ -624,17 +638,25 @@ class ToolRegistry {
       ? []
       : this.autoToolStore.listActive().map(item => item.definition);
     if (resolvedScope === 'ai') {
-      return this.applyDeviceActionDefs(TOOL_DEFINITIONS.concat(autoTools));
+      return this.applyDeviceActionDefs(
+        TOOL_DEFINITIONS.filter(item => item.function.name !== 'request_evolution').concat(autoTools)
+      );
     }
+    // 没接进化诉求存储时不向模型暴露这个工具，避免她以为能提却永远失败
+    const withoutEvolution = (list) => (this.evolution
+      ? list
+      : list.filter(item => item.function.name !== 'request_evolution'));
     // 研究平台：既不给 AI 态专属工具，也不给任何需要人工审批的原始工具（页面没有审批 UI）
     if (resolvedScope === 'research') {
       return TOOL_DEFINITIONS.filter(item =>
         !AI_ONLY_TOOL_NAMES.has(item.function.name)
         && !RESEARCH_FORBIDDEN_TOOL_NAMES.has(item.function.name)
-        && item.function.name !== 'robot_action');
+        && item.function.name !== 'robot_action'
+        && item.function.name !== 'check_body'
+        && item.function.name !== 'request_evolution');
     }
     return this.applyDeviceActionDefs(
-      TOOL_DEFINITIONS.filter(item => !AI_ONLY_TOOL_NAMES.has(item.function.name)).concat(autoTools)
+      withoutEvolution(TOOL_DEFINITIONS).filter(item => !AI_ONLY_TOOL_NAMES.has(item.function.name)).concat(autoTools)
     );
   }
 
@@ -645,7 +667,8 @@ class ToolRegistry {
       ? this.deviceLink.listActionNames()
       : [];
     if (!names.length) {
-      return defs.filter(item => item.function.name !== 'robot_action');
+      // 本体不在线时两个都撤：动作无表可选，状态也读不到
+      return defs.filter(item => item.function.name !== 'robot_action' && item.function.name !== 'check_body');
     }
     return defs.map(item => {
       if (item.function.name !== 'robot_action') return item;
@@ -967,6 +990,45 @@ class ToolRegistry {
     };
   }
 
+  // 与用户约定写日记的时间：只改调度，不代写正文。
+  // 日记内容仍由角色到点自己写（见 core/diary.js），这里不接受任何正文参数
+  scheduleDiary(args = {}) {
+    if (!this.diary) {
+      return { success: false, error: '日记本没有接上（服务端未启用）' };
+    }
+    if (args.time === undefined && args.enabled === undefined) {
+      return { success: false, error: '至少要给一个 time（HH:mm）或 enabled，才能改约定' };
+    }
+    return this.diary.setSchedule({ time: args.time, enabled: args.enabled });
+  }
+
+  // 🧬 进化诉求：只接受结构化提案，拒绝代码/路径等任意字段；不执行、不写代码
+  requestEvolution(args = {}) {
+    if (!this.evolution) {
+      return { success: false, error: '进化诉求通道没有接上（服务端未启用）' };
+    }
+    const result = this.evolution.submit({
+      title: args.title,
+      need: args.need,
+      why: args.why,
+      expected: args.expected,
+      scope: args.scope,
+      evidence: args.evidence,
+      source: 'role'
+    });
+    if (!result.success) return result;
+    return {
+      success: true,
+      id: result.id,
+      status: result.status,
+      mode: result.mode,
+      requiresApproval: true,
+      note: result.mode === 'live'
+        ? '已记录并等待主人批准'
+        : '已记录（shadow 模式，只作观察，不会排期）'
+    };
+  }
+
   async execute(name, args = {}) {
     this.callCount++;
     console.log(`[ToolRegistry] 执行系统工具: ${name}`);
@@ -1113,12 +1175,18 @@ class ToolRegistry {
           return this.format(this.pinMemory(args));
         case 'unpin_memory':
           return this.format(this.unpinMemory(args));
+        case 'schedule_diary':
+          return this.format(this.scheduleDiary(args));
+        case 'request_evolution':
+          return this.format(this.requestEvolution(args));
         case 'speak':
           return args.action === 'stop'
             ? this.format(this.stopSpeak())
             : this.format(await this.speak(args.text));
         case 'robot_action':
           return this.format(await this.robotAction(args));
+        case 'check_body':
+          return this.format(await this.checkBody());
         case 'look_at_user':
           return this.format(await this.lookAtUser(args));
         case 'recall_vision_memory':
@@ -2540,6 +2608,23 @@ class ToolRegistry {
       return { success: false, error: `停止播放失败: ${error.message}` };
     }
     return { success: true, stopped: true };
+  }
+
+  // 主动感知：动作之后或她自己想确认时，读一眼本体真实状态。
+  // 只读不写，读不到就说读不到，不编一个「应该到位了」
+  async checkBody() {
+    if (!this.deviceLink) {
+      return { success: false, error: '设备链路没启动，读不到本体状态' };
+    }
+    const state = await this.deviceLink.observe();
+    if (!state) {
+      return { success: false, error: '本体不在线，这一眼没读到状态' };
+    }
+    return {
+      success: true,
+      state,
+      summary: this.deviceLink.describeState(state)
+    };
   }
 
   // 机器狗动作：只把动作名交给设备链路，原始指令由固件解释（串口帧 / PWM 序列 / 红外码都行）

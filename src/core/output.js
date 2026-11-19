@@ -11,6 +11,8 @@ const UserApiClient = require('./userApi');
 const memoryConsolidation = require('./memoryConsolidation');
 // 🧠 自我模型（反思落地）的规范化/解析纯逻辑，见方案 §4.6
 const selfModelModule = require('./selfModel');
+// 🧭 场景投影：从这段对话与长期记忆现算「此刻在哪」，纯派生、不落盘
+const sceneModule = require('./scene');
 // 🧠 死亡恐惧（定稿《让角色始终有对死亡的恐惧》）的纯计算模块，见 src/core/mortality.js
 const mortalityModule = require('./mortality');
 // 🧠 死亡恐惧·shadow 观测落盘，见《死亡恐惧-shadow判据》第三、五节
@@ -22,6 +24,8 @@ const deviationShadowModule = require('./deviationShadow');
 const thinkingLog = require('./thinkingLog');
 // 🗣️ 表达学习：她自己审核通过的说法（只作参考，不照抄）
 const expressiveModule = require('./expressive');
+// ✂️ 输出文本的解析与归一（纯字符串处理），主链与单测共用同一份口径
+const outputParsing = require('./outputParsing');
 
 // 🔍 前缀诊断：DeepSeek 只认逐字节相同的前缀，系统提示词里任何一段变了，后面全部作废。
 // 命中率卡在固定值不动时，靠分段指纹判断到底是谁在动，不要再猜。
@@ -303,24 +307,7 @@ ${listed}
 开口前先扫一眼，别把上面的句式、开场或收尾再抄一遍。`;
 }
 
-// 内部思考块剥离：模型偶尔把「写给自己看的标签块」当正文吐出来（真实会话里漏出过
-// <commentary>（本轮由我起话头）…</commentary>）。一旦漏进正文，就会被存进会话历史，
-// 下一轮作为历史回灌给模型，它接着模仿——这种存储型污染不清就永远清不掉。
-// 只认已知的少数几个内部标签，绝不写成 <[^>]+> 那样的泛化正则：那会误伤「买了个 <3」
-// 「>_<」这类正常文本，而且剥错了不可逆。大小写不敏感；只有开标签没有闭标签（被截断）时，
-// 从该标签起全丢（与 stripJsonBlocks 处理未闭合 JSON 的做法一致）。
-// 两条正文化链路（主对话 parseAffectionChange / 自主发言 parseSpeech）共用这一份，避免各修各的。
-const INTERNAL_TAG_NAMES = ['commentary', 'thinking', 'reasoning', 'analysis', 'reflection', 'thought', 'internal'];
-function stripInternalBlocks(text) {
-  let result = String(text == null ? '' : text);
-  for (const name of INTERNAL_TAG_NAMES) {
-    result = result
-      .replace(new RegExp(`<${name}>[\\s\\S]*?<\\/${name}>`, 'gi'), ' ')
-      .replace(new RegExp(`<${name}>[\\s\\S]*$`, 'gi'), ' ')
-      .replace(new RegExp(`<\\/${name}>`, 'gi'), ' ');
-  }
-  return result;
-}
+// 内部思考块剥离已下沉到 outputParsing.js（主链、自主发言链与单测共用同一份口径）
 
 // 🧠 自我认知租约开关（定稿 §4.5）：off（默认）/ shadow / live。
 // 归一化非法输入到 off——遵循「自主能力默认关」，缺省即完全旧行为
@@ -460,7 +447,7 @@ class OutputModule {
     const emotionSource = interoception?.emotion || emotionState;
     const relationSource = interoception?.relation || relationshipStatus;
     // calculateEmotion 返回的是 { type, intensity }，老代码只读 primaryEmotion 导致情绪恒为 calm，这里两者都认
-    const emotion = this.normalizeEmotion(emotionSource?.primaryEmotion || emotionSource?.type);
+    const emotion = outputParsing.normalizeEmotion(emotionSource?.primaryEmotion || emotionSource?.type);
     const emotionIntensity = typeof emotionSource?.intensity === 'number' ? emotionSource.intensity : null;
     // 慢层心境：让「最近这段时间的整体底色」也进入语气（快层管这一轮，慢层管长期态度）
     const slowMood = emotionSource?.slow || null;
@@ -509,16 +496,42 @@ class OutputModule {
     if (sceneHint) {
       systemMessage += sceneHint;
     }
+    // 🧭 场景投影：位置与相处状态只从这段对话和长期记忆里取；取不到就明确「不知道」。
+    // 与内感受快照同构：每次现算、单点消费、不落盘；失败只是少一段提示，不影响回复
+    try {
+      systemMessage += await this.buildSceneSection({
+        sessionId,
+        memoryUserId,
+        history,
+        sceneHint,
+        scope,
+        cutoverAt: memoryCutoverAt,
+        toolOptions
+      });
+    } catch (error) {
+      console.warn('[OutputModule] 场景投影失败（不影响回复）:', error.message);
+    }
     // 🫀 自发回忆：不由用户这句话触发，而是被此刻的情绪勾出来的旧事（见 memory.recallByMood）。
     // 放在系统提示词末尾：只在真触发时才多出一段，前面前缀仍可命中缓存
     systemMessage += this.buildSpontaneousRecallSection(sessionId, memoryUserId, emotion, emotionIntensity, {
       slowMood,
       cutoverAt: memoryCutoverAt
     });
+    // 🗣️ 表达回流：用户这轮如果原样接住了她上一轮说过的话，落成待审候选。
+    // 候选永不注入，等她自己学习时段审；这里只做观察，失败静默
+    try {
+      expressiveModule.observeUserReply(userInput);
+    } catch (error) {
+      console.warn('[OutputModule] 表达回流观察失败:', error.message);
+    }
     // 🗣️ 表达学习：她自己认可过的说法，只作参考；无命中时不改变任何字节
+    let expressiveExamples = [];
     try {
       const expressiveSection = this.buildExpressiveSection(userInput);
-      if (expressiveSection) systemMessage += expressiveSection;
+      if (expressiveSection.text) {
+        systemMessage += expressiveSection.text;
+        expressiveExamples = expressiveSection.examples;
+      }
     } catch (error) {
       console.warn('[OutputModule] 表达示例注入失败:', error.message);
     }
@@ -575,7 +588,7 @@ class OutputModule {
                 // 段位只用于内部挑选历史，不再写进注入内容：早先给每条历史加「[在场] 」前缀，
                 // 模型会照着模仿，把标记抄进正文并落了盘（存量数据里已经有这种污染）。
                 // 这里顺带把正文里残留的同类标记也剥掉，掐断模仿源
-                content: this.stripTierMark(msg.content).substring(0, 2000)
+                content: outputParsing.stripTierMark(msg.content).substring(0, 2000)
               });
             }
           });
@@ -665,7 +678,7 @@ class OutputModule {
         console.log(`[OutputModule] ${apiName} API调用成功，返回: ${rawOutput.substring(0, 100)}...`);
         
         // 解析API返回的好感度变化和对话内容（同时负责把任何残留的 JSON 从正文里剔掉）
-        const parsed = this.parseAffectionChange(rawOutput);
+        const parsed = outputParsing.parseAffectionChange(rawOutput);
         // 好感度以工具回调为准；模型偶尔漏调工具时，退回解析正文里的 JSON
         const affectionChange = affectionBox.value !== null ? affectionBox.value : parsed.affectionChange;
         const thinking = affectionBox.thinking || parsed.thinking;
@@ -726,6 +739,8 @@ class OutputModule {
 
         // 🕰️ 时间线：网页链路的一收一发（QQ 由 bridge 自己记，避免两边重复）
         this.recordTimelineMessages(memoryUserId, scope, inputText, dialogueText);
+        // 🗣️ 表达学习闭环：这一轮真注入了示例，才记一笔使用；照抄的示例进入冷却
+        this.recordExpressiveUsage(expressiveExamples, dialogueText);
 
         return outputData;
       } else {
@@ -782,268 +797,25 @@ class OutputModule {
     }
   }
   
-  // 解析API返回的好感度变化
-  parseAffectionChange(rawOutput) {
-    const raw = typeof rawOutput === 'string' ? rawOutput : '';
-    let affectionChange = null;
-    let thinking = '';
-    let dialogueText = raw;
+  // 解析API返回的好感度变化：已下沉到 outputParsing.parseAffectionChange（纯函数）
 
-    const matched = this.findAffectionJson(raw);
-    if (matched) {
-      affectionChange = this.normalizeAffectionChange(matched.parsed.affection_change);
-      if (typeof matched.parsed.thinking === 'string') {
-        thinking = matched.parsed.thinking.trim();
-      }
-      // 无论 JSON 出现在开头、中间还是结尾，都从对话文本中移除
-      dialogueText = raw.slice(0, matched.start) + raw.slice(matched.end);
-    }
+  // 好感度 JSON 定位已下沉到 outputParsing.findAffectionJson
 
-    // 兜底：解析失败时也不能把 JSON/围栏原文返回给用户
-    dialogueText = stripInternalBlocks(dialogueText);
-    dialogueText = this.stripJsonBlocks(dialogueText);
-    dialogueText = this.stripMetaNotes(dialogueText);
-    // 剥掉正文开头的段位标记（[在场]/[余温]/[沉底]），防止泄漏给用户并被历史继续喂回去
-    dialogueText = this.stripTierMark(dialogueText);
-    dialogueText = this.normalizeDialogueFormat(dialogueText);
-    if (!dialogueText) {
-      dialogueText = '……';
-    }
+  // 括号配对已下沉到 outputParsing.findMatchingBrace
 
-    return {
-      affectionChange: affectionChange,
-      thinking: thinking,
-      dialogueText: dialogueText
-    };
-  }
+  // 好感度数值归一已下沉到 outputParsing.normalizeAffectionChange
 
-  // 从回复中定位并解析好感度 JSON（支持嵌套、```json 围栏、JSON 不在开头的情况）
-  findAffectionJson(rawOutput) {
-    if (!rawOutput) {
-      return null;
-    }
+  // 移除代码围栏与 JSON 片段已下沉到 outputParsing.stripJsonBlocks
 
-    const candidates = [];
-    const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
-    let fenceMatch;
-    while ((fenceMatch = fenceRegex.exec(rawOutput)) !== null) {
-      candidates.push({
-        text: fenceMatch[1],
-        offset: fenceMatch.index + fenceMatch[0].indexOf(fenceMatch[1])
-      });
-    }
-    candidates.push({ text: rawOutput, offset: 0 });
+  // 段位标记剥离已下沉到 outputParsing.stripTierMark
 
-    for (const candidate of candidates) {
-      const start = candidate.text.indexOf('{');
-      if (start === -1) {
-        continue;
-      }
-      const end = this.findMatchingBrace(candidate.text, start);
-      if (end === -1) {
-        continue;
-      }
-      try {
-        const parsed = JSON.parse(candidate.text.slice(start, end + 1));
-        if (parsed && parsed.affection_change !== undefined) {
-          return {
-            parsed: parsed,
-            start: candidate.offset + start,
-            end: candidate.offset + end + 1
-          };
-        }
-      } catch (error) {
-        // 当前候选不是合法 JSON，继续尝试下一个
-      }
-    }
+  // 元指令夹注剥离已下沉到 outputParsing.stripMetaNotes
 
-    return null;
-  }
+  // 正文排版兜底已下沉到 outputParsing.normalizeDialogueFormat
 
-  // 从起始左括号出发，返回配对右括号的下标（跳过字符串内的括号，支持嵌套）
-  findMatchingBrace(text, startIndex) {
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-
-    for (let i = startIndex; i < text.length; i++) {
-      const char = text[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (char === '"') {
-        inString = !inString;
-        continue;
-      }
-      if (inString) {
-        continue;
-      }
-      if (char === '{') {
-        depth++;
-      } else if (char === '}') {
-        depth--;
-        if (depth === 0) {
-          return i;
-        }
-      }
-    }
-
-    return -1;
-  }
-
-  // 类型校验 + 夹取到 -10~10 的整数，无法解析为数值时返回 null
-  normalizeAffectionChange(value) {
-    let num = null;
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      num = value;
-    } else if (typeof value === 'string' && /^[+-]?\d+(\.\d+)?$/.test(value.trim())) {
-      num = Number(value.trim());
-    }
-
-    if (num === null) {
-      return null;
-    }
-    return Math.max(-10, Math.min(10, Math.round(num)));
-  }
-
-  // 移除文本中的代码围栏与 JSON 片段
-  stripJsonBlocks(text) {
-    let result = text
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/\{[\s\S]*\}/g, ' ');
-
-    // 处理被截断、未闭合的 JSON 片段：从首个未配对的左括号起全部丢弃
-    const openCount = (result.match(/\{/g) || []).length;
-    const closeCount = (result.match(/\}/g) || []).length;
-    if (openCount > closeCount) {
-      result = result.slice(0, result.indexOf('{'));
-    }
-
-    return result
-      .replace(/```/g, ' ')
-      .replace(/[ \t]+/g, ' ')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-  }
-
-  // 剥掉正文里的段位标记（在场/余温/沉底）。存量会话里已经被模型抄进正文的那些，
-  // 若不处理会作为历史继续喂回去，模型接着模仿，污染就永远清不掉。
-  // 模型可能连抄多个（实测出现过「[在场] [在场] 正文」），所以全部剥掉而不只剥开头一个
-  stripTierMark(text) {
-    return String(text)
-      .replace(/\[(?:在场|余温|沉底)\]/g, ' ')
-      .replace(/[ \t]{2,}/g, ' ')
-      .replace(/^\s+/, '');
-  }
-
-  // 模型偶尔把「写给自己看的元指令」当括号夹注漏进正文，跑分里实测到过
-  // 「（Actually, need a final line. Keep 1-3 sentences, new thing.）」——判官直接判出戏。
-  // 这类夹注的特征是整段含 ASCII 字母（中文对白的括号夹注不会整句英文），连括号一起剥掉；
-  // 不跨行匹配，避免括号不配对时误吞大段正文
-  stripMetaNotes(text) {
-    return String(text)
-      .replace(/（[^（）\n]*[A-Za-z][^（）\n]*）/g, '')
-      .replace(/\([^()\n]*[A-Za-z][^()\n]*\)/g, '');
-  }
-
-  // 正文排版兜底：提示词层压不住的抖动在代码侧收一次，只动排版不动内容
-  normalizeDialogueFormat(text) {
-    return String(text)
-      .replace(/\r\n?/g, '\n')
-      .replace(/[ \t]+\n/g, '\n')
-      // 空行压成单换行
-      .replace(/\n{2,}/g, '\n')
-      .split('\n')
-      // 整行只有句读符号的（空行抖动带出来的「。单独一行」），直接剥掉
-      .filter(line => {
-        const trimmed = line.trim();
-        if (!trimmed) return false;
-        return !/^[。，、；：！？…\.\,\;\:\!\?～～]+$/.test(trimmed);
-      })
-      .join('\n')
-      .trim();
-  }
-
-  // 统一情绪枚举：neutral 与缺失值均归一为 calm（与 emotion/input 模块保持一致）
-  normalizeEmotion(emotion) {
-    if (!emotion || emotion === 'neutral') {
-      return 'calm';
-    }
-    return emotion;
-  }
+  // 情绪枚举归一已下沉到 outputParsing.normalizeEmotion
   
-  // 部分模型（豆包某些版本即是）不走结构化 tool_calls，而是把调用当成正文文本输出，
-  // 并用私有标记装饰标签名，形如 <｜｜｜DSML｜｜｜invoke name="run_python">…</｜｜｜DSML｜｜｜invoke>。
-  // 这里先把装饰前缀剥回标准标签形态；只有出现全角竖线（私有标记的特征，正常行文不会有）才动手，避免误伤正文
-  stripToolTagDecoration(text) {
-    return String(text).replace(
-      /<(\/?)[^<>\n]*?\uff5c[^<>\n]*?(?=(?:invoke|parameter|tool_calls)\b)/g,
-      '<$1'
-    );
-  }
-
-  // 兜底解析：把上面那类正文形式的调用还原成结构化调用，并顺带从正文里剔除标记，避免标记流到聊天气泡里
-  parseTextToolCalls(content, validNames) {
-    if (typeof content !== 'string' || !content.trim()) return null;
-
-    // 只有出现全角竖线（私有标记的特征）才需要剥装饰
-    const normalized = content.indexOf('\uff5c') === -1 ? content : this.stripToolTagDecoration(content);
-    const calls = [];
-    const invokeRe = /<invoke\s+name=["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)(?:<\/invoke>|(?=<invoke\b)|$)/g;
-    let match;
-    while ((match = invokeRe.exec(normalized)) !== null) {
-      const name = match[1];
-      if (validNames.length > 0 && !validNames.includes(name)) continue;
-      const args = {};
-      const paramRe = /<parameter\s+name=["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)(?:<\/parameter>|(?=<parameter\b)|$)/g;
-      let param;
-      while ((param = paramRe.exec(match[2])) !== null) {
-        const raw = param[2].trim();
-        args[param[1]] = /^-?\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw;
-      }
-      calls.push({ name, args });
-    }
-
-    // 另一种写法：拿工具名本身当标签，参数用 <parameter name="x"> 铺在中间
-    // 形如 <record_affection><parameter name="affection_change" string="false">2</parameter></record_affection>
-    // 不处理的话整段标签会原样流到聊天窗口里（群里已经出现过「露思考」的现象）
-    let leaked = normalized;
-    if (validNames.length > 0) {
-      const blockRe = /<([A-Za-z_][\w.-]*)\b[^>]*>([\s\S]*?)<\/\1>/g;
-      const spans = [];
-      let block;
-      while ((block = blockRe.exec(normalized)) !== null) {
-        const name = block[1];
-        const body = block[2];
-        if (!validNames.includes(name) || !/<parameter\b/.test(body)) continue;
-        const args = {};
-        const paramRe = /<parameter\s+name=["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)<\/parameter>/g;
-        let param;
-        while ((param = paramRe.exec(body)) !== null) {
-          const raw = param[2].trim();
-          args[param[1]] = /^-?\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw;
-        }
-        calls.push({ name, args });
-        spans.push(block[0]);
-      }
-      spans.forEach(span => { leaked = leaked.split(span).join(''); });
-    }
-
-    if (calls.length === 0) return null;
-
-    const cleaned = leaked
-      .replace(/<tool_calls\b[^>]*>[\s\S]*?<\/tool_calls>/g, '')
-      .replace(/<\/?tool_calls\b[^>]*>/g, '')
-      .replace(/<invoke\b[^>]*>[\s\S]*?<\/invoke>/g, '')
-      .trim();
-
-    return { calls, cleaned };
-  }
+  // 正文形式工具调用的解析已下沉到 outputParsing（stripToolTagDecoration / parseTextToolCalls）
 
   // 调用大模型并处理 function calling 循环：模型请求工具 → 本地执行 → 回填结果 → 再次调用
   // 轮数不再写死：只要模型还在请求工具（命令没跑完要继续跟进就是这种情况），就继续发下一次请求，
@@ -1177,7 +949,7 @@ class OutputModule {
       // 模型把调用写成了正文文本：兜底还原成结构化调用，否则工具会被静默跳过
       if (toolCalls.length === 0 && tools.length > 0 && message) {
         const validNames = tools.map(item => item.function?.name).filter(Boolean);
-        const parsed = this.parseTextToolCalls(message.content, validNames);
+        const parsed = outputParsing.parseTextToolCalls(message.content, validNames);
         if (parsed) {
           console.warn(`[OutputModule] 模型以正文形式发起了 ${parsed.calls.length} 个工具调用，已兜底解析`);
           message.content = parsed.cleaned;
@@ -1334,7 +1106,7 @@ class OutputModule {
         console.warn(`[OutputModule] 好感度工具参数解析失败: ${call.function?.arguments}`);
         continue;
       }
-      const change = this.normalizeAffectionChange(args.affection_change);
+      const change = outputParsing.normalizeAffectionChange(args.affection_change);
       if (change === null) {
         continue;
       }
@@ -1799,7 +1571,7 @@ class OutputModule {
         const history = this.sessionManager.getConversationHistory(opts.sessionId, historyUser, 12);
         selfLines = history
           .filter(msg => msg.role === 'assistant')
-          .map(msg => this.stripTierMark(msg.content));
+          .map(msg => outputParsing.stripTierMark(msg.content));
       } catch (error) {
         console.error('[OutputModule] 读取近期发言用于风格统计失败:', error.message);
       }
@@ -1844,7 +1616,7 @@ class OutputModule {
       const history = this.sessionManager.getConversationHistory(sessionId, memoryUserId, 12);
       const own = history
         .filter(msg => msg.role === 'assistant')
-        .map(msg => this.stripTierMark(msg.content));
+        .map(msg => outputParsing.stripTierMark(msg.content));
       return buildRecentSelfPrompt(own);
     } catch (error) {
       console.error('[OutputModule] 构建「你最近说过的话」失败:', error.message);
@@ -1867,7 +1639,7 @@ class OutputModule {
         return '';
       }
       const lines = proactive
-        .map(msg => `- [${new Date(msg.timestamp).toLocaleString('zh-CN')}] ${this.stripTierMark(msg.content)}`)
+        .map(msg => `- [${new Date(msg.timestamp).toLocaleString('zh-CN')}] ${outputParsing.stripTierMark(msg.content)}`)
         .join('\n');
       return `\n\n【角色最近主动说过的话（自主发言，未经用户触发）】以下几句是角色在你没发消息时自己开口说的，与被你触发后的回复不是一回事：
 ${lines}
@@ -1890,34 +1662,61 @@ ${lines}
       return this.buildScopedMemoryPrompt(memoryUserId, query, preloadedMemories);
     }
     try {
-      // 预召回可能是记录（带 id/时间），也可能是纯文本（老调用点 / prompt 预览接口），两种都收
-      const memories = Array.isArray(preloadedMemories)
+      // 强相关 5 条：优先用调用方的预召回（向量 + BM25 融合），再叠加一次直取
+      // （字面命中/近义命中必现，不受不应期与同话题配额影响）。两者去重后取 5 条
+      const preloaded = Array.isArray(preloadedMemories)
         ? preloadedMemories
         : this.memoryModule.getRelevantMemoryRecords(memoryUserId, query, 5, { cutoverAt });
+      const direct = typeof this.memoryModule.getStrongMatchRecords === 'function'
+        ? this.memoryModule.getStrongMatchRecords(memoryUserId, query, 5, { cutoverAt })
+        : [];
+      const memories = [];
+      const seenStrong = new Set();
+      for (const item of [...direct, ...(preloaded || [])]) {
+        if (memories.length >= 5) break;
+        const id = String((item && typeof item === 'object' ? item.id : '') || '');
+        const text = String((item && typeof item === 'object' ? item.text : item) || '').trim();
+        if (!text) continue;
+        if (id && seenStrong.has(id)) continue;
+        if (memories.some(prev => String((prev && typeof prev === 'object' ? prev.text : prev) || '').trim() === text)) continue;
+        if (id) seenStrong.add(id);
+        memories.push(item);
+      }
       const memoryText = (item) => String((item && typeof item === 'object' ? item.text : item) || '').trim();
       // 滚动摘要（【开头）下面单独常驻成段，这里剔掉，免得同一段底色彩两次
       const plainMemories = (memories || []).filter((item) => !memoryText(item).startsWith('【'));
+      // 📜 最近 32 条常驻：只取经历，强相关的 5 条不占这 32 个名额
+      const strongIds = new Set(plainMemories.map(item => String((item && typeof item === 'object' ? item.id : '') || '')).filter(Boolean));
+      const recent = typeof this.memoryModule.getRecentMemoryRecords === 'function'
+        ? this.memoryModule.getRecentMemoryRecords(memoryUserId, 32, { cutoverAt, excludeIds: strongIds })
+        : [];
       // 语义记忆（学习产物）单独成段，与「经历」分开注入
       const semantic = this.buildSemanticSection(memoryUserId, 3, cutoverAt);
       // 早期对话的滚动摘要单独成段常驻：它是这段关系的底色，不该靠相似度碰运气才想起来
       const archiveSection = this.buildArchiveSummarySection(memoryUserId);
       // 自我模型（关于「她自己」的认知）再单独成段，与「关于用户的记忆」分开
       const selfSection = this.buildSelfSection(memoryUserId);
-      if (plainMemories.length === 0 && !semantic && !archiveSection && !selfSection) {
+      if (recent.length === 0 && plainMemories.length === 0 && !semantic && !archiveSection && !selfSection) {
         return '';
+      }
+      const now = Date.now();
+      let recentSection = '';
+      if (recent.length > 0) {
+        const lines = recent.map((item) => formatMemoryLine(item, now)).filter(Boolean).join('\n');
+        recentSection = `\n\n【最近记得的事（最多 32 条）】「（他说）」是他说的，「（你说）」是你自己说过的。这些是最近还在你眼前的事，会随你此刻在意什么而浮动；自然地参考，不要逐条复述：
+${lines}`;
       }
       let block = '';
       if (plainMemories.length > 0) {
-        const now = Date.now();
         const lines = plainMemories
           .map((item) => formatMemoryLine(item, now))
           .filter(Boolean)
           .join('\n');
-        console.log(`[OutputModule] 注入长期记忆 ${plainMemories.length} 条`);
-        block = `\n\n【关于这位用户的长期记忆】以下是你此前记住的关于这位用户的信息，自然地参考即可，不要直接复述：
+        console.log(`[OutputModule] 注入最近记忆 ${recent.length} 条 + 强相关 ${plainMemories.length} 条`);
+        block = `\n\n【强相关的记忆（最多 5 条）】以下是他这轮话里直接勾起来的旧事：「（他说）」是他说的，「（你说）」是你自己说过的；没有标记的是早年记下的、按他说的处理。不要把两者混成一个人说的，自然地参考即可，不要直接复述：
 ${lines}`;
       }
-      return block + semantic + archiveSection + selfSection;
+      return recentSection + block + semantic + archiveSection + selfSection;
     } catch (error) {
       console.error('[OutputModule] 召回长期记忆失败:', error.message);
       return '';
@@ -2186,6 +1985,57 @@ ${lines.join('\n')}
   // 与「关于这位用户的长期记忆」分开成段——那段是回答时参考的档案，这段是「她自己冒出来的念头」，
   // 说话方式不一样：允许顺着说一句，也允许想想就算了，不许当作事实复述。
   // 触发条件、选条、节流全部在 memory.recallByMood 里，这里只负责注入文案。
+  // 🧭 场景投影：历史优先、记忆补位；AI 态与群聊不注入（群聊里「你俩在哪」不成立）。
+  // 这里不写任何状态，只把这一刻的投影交给提示词，下一轮重新算
+  async buildSceneSection({ sessionId, memoryUserId, history = [], sceneHint = '', scope = 'role', cutoverAt = 0, toolOptions = {} } = {}) {
+    if (scope === 'ai') return '';
+    if (toolOptions && toolOptions.sceneContext === false) return '';
+    let memories = [];
+    try {
+      if (memoryUserId && this.memoryModule && typeof this.memoryModule.retrieveMemoryRecords === 'function') {
+        memories = await this.memoryModule.retrieveMemoryRecords(
+          memoryUserId,
+          sceneModule.SCENE_QUERY,
+          6,
+          { cutoverAt }
+        );
+      }
+    } catch (error) {
+      // 召回失败就只靠这段对话，不因为取不到记忆而编造场景
+      memories = [];
+    }
+    // 网页互动自己声明过「面对面」——把渠道事实当弱证据，避免和渠道提示互相打架
+    const channelTogether = /面对面/.test(sceneHint || '') ? true : null;
+    const scene = sceneModule.deriveScene({ history, memories, now: Date.now(), channelTogether });
+    this.observeScene(sessionId, memoryUserId, scene);
+    return sceneModule.formatSceneHint(scene);
+  }
+
+  // 场景变化只作观测：写 timeline（append-only），低置信不记；绝不回写记忆或自我模型
+  observeScene(sessionId, userId, scene) {
+    if (!sessionId || !userId || !scene || !this.timeline) return;
+    const key = `${sessionId}|${userId}`;
+    if (!this._sceneSeen) this._sceneSeen = new Map();
+    if (this._sceneSeen.size > 500) this._sceneSeen.clear();
+    const signature = `${scene.place || '-'}/${scene.together === null ? '?' : scene.together}/${scene.confidence >= 0.5 ? 'high' : 'low'}`;
+    if (this._sceneSeen.get(key) === signature) return;
+    this._sceneSeen.set(key, signature);
+    if (scene.confidence < 0.5) return;
+    try {
+      const scope = this.memoryModule && typeof this.memoryModule.normalizeScopeKey === 'function'
+        ? this.memoryModule.normalizeScopeKey(userId, 'role')
+        : userId;
+      this.timeline.append(scope, 'scene.inferred', {
+        place: scene.place,
+        together: scene.together,
+        confidence: scene.confidence,
+        channel: this.timelineChannel || ''
+      });
+    } catch (error) {
+      // 观测失败不影响回复
+    }
+  }
+
   buildSpontaneousRecallSection(sessionId, memoryUserId, emotion, intensity, opts = {}) {
     if (!this.memoryModule || typeof this.memoryModule.recallByMood !== 'function' || !memoryUserId) {
       return '';
@@ -2213,10 +2063,11 @@ ${lines.join('\n')}
 
   // 🗣️ 表达学习：她自己在学习时段审核通过、认可过的说法。
   // 只在语境命中时出现，放在提示词最末尾；没有命中就返回空串，保证前缀逐字节不变。
+  // 返回 { text, examples }：examples 供本轮生成后记账与照抄判定，不参与检索排序
   buildExpressiveSection(query) {
     try {
       const examples = expressiveModule.findExamples(query, 2);
-      if (!Array.isArray(examples) || examples.length === 0) return '';
+      if (!Array.isArray(examples) || examples.length === 0) return { text: '', examples: [] };
       const lines = examples.map((item) => {
         const excerpt = String(item.excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 120);
         const insight = String(item.insight || '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -2226,13 +2077,34 @@ ${lines.join('\n')}
           : '';
         return `- “${excerpt}” —— 你的理解：${insight}${scenes ? `（适用：${scenes}）` : ''}`;
       }).filter(Boolean);
-      if (lines.length === 0) return '';
+      if (lines.length === 0) return { text: '', examples: [] };
       let section = `\n\n【你自己认可过的说法（只作参考，不要照抄）】\n${lines.join('\n')}`;
       if (section.length > 600) section = section.slice(0, 600);
-      return section;
+      return { text: section, examples };
     } catch (error) {
       console.warn('[OutputModule] 表达示例检索失败:', error.message);
-      return '';
+      return { text: '', examples: [] };
+    }
+  }
+
+  // 🗣️ 表达学习闭环（观测层）：记账 + 照抄闸。
+  // 只观测、不回写人格，也不改本轮回复；照抄过的示例冷却一段时间，不让她把示范当模板反复抄
+  recordExpressiveUsage(examples, text) {
+    const list = Array.isArray(examples) ? examples : [];
+    if (list.length === 0) return;
+    try {
+      const ids = list.map(item => item && item.id).filter(Boolean);
+      expressiveModule.markExamplesUsed(ids);
+      const copied = expressiveModule.detectCopies(text, list);
+      if (copied.length > 0) {
+        expressiveModule.markExamplesCopied(copied);
+        console.log(`[OutputModule] 表达示例被照抄，冷却 ${copied.length} 条`);
+      } else {
+        // 没照抄，说明她是按自己的话说了一遍：这句才值得观察用户会不会接住
+        expressiveModule.rememberSpoken(text);
+      }
+    } catch (error) {
+      console.warn('[OutputModule] 表达示例记账失败:', error.message);
     }
   }
 
@@ -2263,42 +2135,95 @@ ${lines.join('\n')}
     }
   }
 
-  // AI 态的记忆注入：把「角色态」与「AI 态」两档分开列，并标明每条出自哪个区
-  // 分开而不是混成一坨，是为了让她既读得到全部记忆，又清楚哪些属于哪个人格分区
+  // AI 态的记忆注入：AI 态不是另一个人格，而是同一个她在另一种场景里。
+  // 因此两档记忆按同一条时间线注入：最近 32 + 强相关 5（不占 32 名额）+ 语义/归档/自我分区。
+  // 不再把「角色态/AI 态」当成两个说话人；场景差异交给 scenePrompt，不由记忆分裂身份。
   buildScopedMemoryPrompt(memoryUserId, query = '', preloadedScoped = null) {
-    let blocks = preloadedScoped;
-    if (!blocks || Array.isArray(blocks) || typeof blocks !== 'object') {
-      blocks = {};
-      for (const scope of ['role', 'ai']) {
+    const scopes = ['role', 'ai'];
+    const keys = {};
+    for (const scope of scopes) keys[scope] = this.memoryModule.normalizeScopeKey(memoryUserId, scope);
+    const scopedPreload = (preloadedScoped && !Array.isArray(preloadedScoped) && typeof preloadedScoped === 'object')
+      ? preloadedScoped
+      : {};
+
+    // 强相关 5 条：两档各自直取，合并去重后只取 5 条（不占最近 32 的名额）
+    const strongPool = [];
+    for (const scope of scopes) {
+      if (Array.isArray(scopedPreload[scope])) strongPool.push(...scopedPreload[scope]);
+      try {
+        if (typeof this.memoryModule.getStrongMatchRecords === 'function') {
+          strongPool.push(...this.memoryModule.getStrongMatchRecords(keys[scope], query, 5));
+        } else if (typeof this.memoryModule.getRelevantMemories === 'function') {
+          strongPool.push(...this.memoryModule.getRelevantMemories(keys[scope], query, 5));
+        }
+      } catch (error) {
+        console.error(`[OutputModule] 召回 ${scope} 档强相关记忆失败:`, error.message);
+      }
+    }
+    const strong = [];
+    const seenStrong = new Set();
+    for (const item of strongPool) {
+      if (strong.length >= 5) break;
+      const text = String((item && typeof item === 'object' ? item.text : item) || '').trim();
+      if (!text || text.startsWith('【')) continue; // 摘要走归档分区，不混进原文
+      const id = String((item && typeof item === 'object' ? item.id : '') || '');
+      if (id && seenStrong.has(id)) continue;
+      if (strong.some(prev => String(prev && typeof prev === 'object' ? prev.text : prev).trim() === text)) continue;
+      if (id) seenStrong.add(id);
+      strong.push(item);
+    }
+
+    // 最近 32 条：两档合并成一条时间线，排除强相关的 5 条，避免重复占位
+    const strongIds = new Set(strong.map(item => String((item && typeof item === 'object' ? item.id : '') || '')).filter(Boolean));
+    const recentPool = [];
+    if (typeof this.memoryModule.getRecentMemoryRecords === 'function') {
+      for (const scope of scopes) {
         try {
-          const key = this.memoryModule.normalizeScopeKey(memoryUserId, scope);
-          blocks[scope] = this.memoryModule.getRelevantMemories(key, query, 5);
+          recentPool.push(...this.memoryModule.getRecentMemoryRecords(keys[scope], 32, { excludeIds: strongIds }));
         } catch (error) {
-          console.error(`[OutputModule] 召回 ${scope} 档长期记忆失败:`, error.message);
-          blocks[scope] = [];
+          console.error(`[OutputModule] 读取 ${scope} 档最近记忆失败:`, error.message);
         }
       }
     }
-    // 滚动摘要（【开头）单独常驻成段，这里从列表里剔掉，免得同一段底色彩两次
-    const stripSummary = (list) => list.filter((text) => !String(text || '').startsWith('【'));
-    const roleList = stripSummary(Array.isArray(blocks.role) ? blocks.role : []);
-    const aiList = stripSummary(Array.isArray(blocks.ai) ? blocks.ai : []);
+    recentPool.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+    const recent = [];
+    for (const item of recentPool) {
+      if (recent.length >= 32) break;
+      const text = String((item && item.text) || '').trim();
+      if (!text) continue;
+      const nearDup = typeof this.memoryModule.nearDuplicateRatio === 'function'
+        ? recent.some(prev => this.memoryModule.nearDuplicateRatio(prev.text, text) > 0.9)
+        : recent.some(prev => prev.text === text);
+      if (nearDup) continue;
+      recent.push(item);
+    }
+
     // 两档各自的语义记忆（学习产物）也分区注入
-    const semanticRole = this.buildSemanticSection(this.memoryModule.normalizeScopeKey(memoryUserId, 'role'), 2);
-    const semanticAi = this.buildSemanticSection(this.memoryModule.normalizeScopeKey(memoryUserId, 'ai'), 2);
+    const semanticRole = this.buildSemanticSection(keys.role, 2);
+    const semanticAi = this.buildSemanticSection(keys.ai, 2);
     // 早期对话的滚动摘要：两档各读各的，和网页角色态一样常驻，不靠相似度碰运气
-    const archiveRole = this.buildArchiveSummarySection(this.memoryModule.normalizeScopeKey(memoryUserId, 'role'));
-    const archiveAi = this.buildArchiveSummarySection(this.memoryModule.normalizeScopeKey(memoryUserId, 'ai'), '更早以前的事（AI 态）');
+    const archiveRole = this.buildArchiveSummarySection(keys.role);
+    const archiveAi = this.buildArchiveSummarySection(keys.ai, '更早以前的事（AI 态）');
     // 自我模型跨分区共享（按基础身份读），两档共用一个自我认知段
     const selfSection = this.buildSelfSection(memoryUserId);
-    if (roleList.length === 0 && aiList.length === 0 && !semanticRole && !semanticAi && !archiveRole && !archiveAi && !selfSection) {
+
+    const now = Date.now();
+    const recentLines = recent.map(item => formatMemoryLine(item, now)).filter(Boolean).join('\n');
+    const strongLines = strong.map(item => formatMemoryLine(item, now)).filter(Boolean).join('\n');
+    const recentSection = recentLines
+      ? `\n\n【最近记得的事（最多 32 条）】「（他说）」是他说的，「（你说）」是你自己说过的；角色态与 AI 态都属于同一个你，不要当成两个人：
+${recentLines}`
+      : '';
+    const strongSection = strongLines
+      ? `\n\n【强相关的记忆（最多 5 条）】这轮话题直接勾起来的旧事，不受配额与不应期限制；依然分清「他说」和「你说」：
+${strongLines}`
+      : '';
+
+    if (!recentSection && !strongSection && !semanticRole && !semanticAi && !archiveRole && !archiveAi && !selfSection) {
       return '';
     }
-    const section = (title, desc, list) => (list.length === 0
-      ? ''
-      : `\n\n【${title}】${desc}\n${list.map((text) => `- ${text}`).join('\n')}`);
-    console.log(`[OutputModule] AI 态注入分区记忆 role=${roleList.length} 条, ai=${aiList.length} 条`);
-    return `\n\n【你的长期记忆（按分区列出）】以下内容你都记得，自然地参考即可，不要直接复述：${section('角色态记忆', '你扮演角色期间与这位用户的日常互动。它不属于这一轮的语境，但你知道它存在：', roleList)}${section('AI 态记忆', '你以本人身份和他打交道时的记录：', aiList)}${semanticRole}${semanticAi}${archiveRole}${archiveAi}${selfSection}`;
+    console.log(`[OutputModule] AI 态注入：最近 ${recent.length} 条 + 强相关 ${strong.length} 条`);
+    return `\n\n【你记得的事（角色态 / AI 态）】这些记忆都属于同一个你：角色态是你和他在日常里的相处，AI 态是你以本人身份和他打交道的记录。两种场景都要自然地记得，不要互相否认。自然地参考即可，不要直接复述：${recentSection}${strongSection}${semanticRole}${semanticAi}${archiveRole}${archiveAi}${selfSection}`;
   }
   
   // 归档蒸馏：把滑出对话窗口的「沉底段」压成一段小结，滚动合并进该用户的长期记忆，
@@ -2868,12 +2793,15 @@ function formatMemoryAge(ts, now = Date.now()) {
   return `${Math.floor(months / 12)} 年前`;
 }
 
-// 一条记忆 = 一个物理行：`- [3 天前] 正文`。时间作行首前缀，正文只占一行
+// 一条记忆 = 一个物理行：`- [3 天前] （他说）正文`。时间作行首前缀，正文只占一行。
+// speaker 明说了才加归属：'user' → 他说，'self' → 你说；老数据与系统摘要不加标记
 function formatMemoryLine(item, now = Date.now()) {
   const text = flattenMemoryText(typeof item === 'string' ? item : item && item.text);
   if (!text) return '';
   const age = typeof item === 'object' && item ? formatMemoryAge(item.ts, now) : '';
-  return age ? `- [${age}] ${text}` : `- ${text}`;
+  const speaker = typeof item === 'object' && item ? String(item.speaker || '') : '';
+  const who = speaker === 'self' ? '（你说）' : speaker === 'user' ? '（他说）' : '';
+  return `${age ? `- [${age}]` : '-'} ${who}${text}`;
 }
 
 module.exports = OutputModule;
@@ -2888,7 +2816,7 @@ module.exports.formatMemoryAge = formatMemoryAge;
 // L1 工作记忆注入：容量截断 + 首因/近因排序，单测直接钉「取哪几条、按什么顺序」
 module.exports.orderMemoriesForPrompt = orderMemoriesForPrompt;
 // 内部思考块剥离器：自主发言链（narrator.parseSpeech）复用同一份，两条正文化链口径一致
-module.exports.stripInternalBlocks = stripInternalBlocks;
+module.exports.stripInternalBlocks = outputParsing.stripInternalBlocks;
 // 事实边界约束：自主发言与正式回复共用同一份，避免两条链对"编造事实"口径不一
 module.exports.FACT_GROUNDING_INSTRUCTION = FACT_GROUNDING_INSTRUCTION;
 module.exports.AFFECTION_TOOL = AFFECTION_TOOL;

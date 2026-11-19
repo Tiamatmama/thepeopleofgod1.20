@@ -140,8 +140,9 @@ migrateRenamedRoleMemories();
 // createQQRuntime 建好（含归档摘要 → 语义巩固 → 去重 → 自我模型那条串行链）。
 // 这里原先的隐式装配已删除，避免「路由文件自己 new 内核」。QQ 侧私生活与网页端分开。
 // QQ 聊天照旧不下发 61 个框架工具（每次上万 token），但记忆这条要与网页端对齐：
-// 只放行 pin_memory / unpin_memory——「这条别忘」在 QQ 里一样会发生，钉住是长期记忆唯一的人工保险
-const QQ_ALLOWED_TOOLS = new Set(['pin_memory', 'unpin_memory']);
+// 只放行 pin_memory / unpin_memory——「这条别忘」在 QQ 里一样会发生，钉住是长期记忆唯一的人工保险；
+// 再加一个 schedule_diary，让 QQ 里也能和她约定几点写日记（只改时间，不代写正文）
+const QQ_ALLOWED_TOOLS = new Set(['pin_memory', 'unpin_memory', 'schedule_diary']);
 const qqToolFilter = (def) => QQ_ALLOWED_TOOLS.has(String((def && def.function && def.function.name) || ''));
 
 // QQ 侧自主发言：判定逻辑与网页端同一套 SystemNarrator（CIDE 驱动力闸门、
@@ -844,15 +845,17 @@ function readReplyIdFromEvent(event) {
     return match ? match[1].trim() : '';
 }
 
-// 取被引用的原文。返回 { text, peerNote }：
-//  - text：引用本身，属于「这条消息的内容」，可以进记忆档
+// 取被引用的原文。返回 { text, peerNote, selfQuoted, content }：
+//  - text：引用本身，属于「这条消息的内容」，可以进模型上下文
 //  - peerNote：跨会话借阅来的对方记忆，只给模型看，不进记忆档、不进情感履历
+//  - selfQuoted：被引用的是她自己说过的话，不能算成发送者的发言
+//  - content：被引用原文（不含包装），需要单独存档时用
 async function readQuotedText(event) {
     const replyId = readReplyIdFromEvent(event);
-    if (!replyId) return { text: '', peerNote: '' };
+    if (!replyId) return { text: '', peerNote: '', selfQuoted: false, content: '' };
     try {
         const quoted = await oneBotClient.getMsg(replyId);
-        if (!quoted) return { text: '（对方引用了一条消息，原文没取到）', peerNote: '' };
+        if (!quoted) return { text: '（对方引用了一条消息，原文没取到）', peerNote: '', selfQuoted: false, content: '' };
         const sender = quoted.sender || {};
         const name = sender.card || sender.nickname || idText(quoted.user_id) || '某人';
         const content = messagePlainText(quoted.message);
@@ -864,6 +867,9 @@ async function readQuotedText(event) {
         const authorId = idText(quoted.user_id || sender.user_id);
         const viewerId = idText(event.user_id);
         const selfId = idText(event.self_id);
+        // 「他引用了她自己说过的话」：这段原文属于她，不属于发送者。
+        // 之前把它拼进 saidText 一起落库，召回时就变成「用户说过」，她会把自己说的话安到对方头上
+        const selfQuoted = Boolean(content && authorId && selfId && authorId === selfId);
         if (content && authorId && authorId !== selfId && authorId !== viewerId && memoryModule
             && typeof memoryModule.retrievePeerMemories === 'function') {
             try {
@@ -879,16 +885,21 @@ async function readQuotedText(event) {
         // 正文用「」括起来：方括号形式（[引用 xx：...]）会被模型当成占位标记，
         // 明明拿到了原文也照样说「看不到」；引号的形式它才会当成真正的聊天内容
         if (content) {
-            return { text: `（对方引用了 ${name} 的消息：「${content}」）`, peerNote: peerLine };
+            return {
+                text: `（对方引用了 ${name} 的消息：「${content}」）`,
+                peerNote: peerLine,
+                selfQuoted,
+                content
+            };
         }
         const labels = (Array.isArray(quoted.message) ? quoted.message : [])
             .map(seg => seg && seg.type)
             .filter(type => type && type !== 'reply' && type !== 'text')
             .map(type => QQ_SEGMENT_LABELS[type] || type);
-        return { text: `（对方引用了 ${name} 的一条${labels.join('、') || '空'}消息）`, peerNote: '' };
+        return { text: `（对方引用了 ${name} 的一条${labels.join('、') || '空'}消息）`, peerNote: '', selfQuoted: false, content: '' };
     } catch (error) {
         console.warn(`[QQ桥接] 取被引用消息 ${replyId} 失败：${describeOneBotError(error)}`);
-        return { text: '（对方引用了一条消息，原文没取到）', peerNote: '' };
+        return { text: '（对方引用了一条消息，原文没取到）', peerNote: '', selfQuoted: false, content: '' };
     }
 }
 
@@ -1018,7 +1029,8 @@ async function generateGroupReply(senderId, inputText, scene = {}) {
             'role',
             sceneHint,
             // 61 个工具 schema 每次要吃掉上万 token，只留好感度旁路与记忆钉选
-            { toolFilter: qqToolFilter }
+            // 群聊里「你们俩此刻在哪」不成立，场景投影只走私聊/网页
+            { toolFilter: qqToolFilter, sceneContext: false }
         );
     } finally {
         qqNarrator.setGenerating(sessionId, false);
@@ -1166,9 +1178,10 @@ async function replyToGroupMention(event) {
     let inputText = '';  // 送进模型的完整输入（多出 peerNote）
     let proactive = false;
     if (mention.mentionsSelf) {
-        // 只 @ 了人、没带正文也算一次招呼，用「在吗」当作这次输入的语义
-        saidText = [quotedText, mention.text || '在吗'].filter(Boolean).join('\n');
-        inputText = [saidText, peerNote].filter(Boolean).join('\n');
+        // 只 @ 了人、没带正文也算一次招呼，用「在吗」当作这次输入的语义。
+        // 引用她自己的话只进语境，不进「发送者说了什么」
+        saidText = quoted.selfQuoted ? (mention.text || '在吗') : [quotedText, mention.text || '在吗'].filter(Boolean).join('\n');
+        inputText = [quotedText, mention.text || '在吗', peerNote].filter(Boolean).join('\n');
         // 白名单群：管理员 @ 一次 → 开一段持续接话窗口，之后她可以自己接话
         if (rules.enabled && isAdmin) {
             qqContinuousUntil.set(groupId, Date.now() + QQ_CONTINUOUS_WINDOW_MS);
@@ -1194,8 +1207,8 @@ async function replyToGroupMention(event) {
             return { skipped: '非文字消息' };
         }
 
-        saidText = [quotedText, mention.text].filter(Boolean).join('\n');
-        inputText = [saidText, peerNote].filter(Boolean).join('\n');
+        saidText = quoted.selfQuoted ? mention.text : [quotedText, mention.text].filter(Boolean).join('\n');
+        inputText = [quotedText, mention.text, peerNote].filter(Boolean).join('\n');
         const continuous = (qqContinuousUntil.get(groupId) || 0) > Date.now();
         const keywordHit = rules.keywords.some(keyword => saidText.toLowerCase().includes(keyword.toLowerCase()));
         const keywordMode = rules.mode === 'keyword' || rules.mode === 'both';
@@ -1229,6 +1242,15 @@ async function replyToGroupMention(event) {
 
     // 场景识别：带上这个群的群名/人数，让她分得清现在在哪个群、当众说话该收着
     const groupInfo = await getGroupInfo(groupId);
+    // 群里引用她自己的话：存成「你说过」的自我记忆，别混进「群友说了什么」
+    if (quoted.selfQuoted && quoted.content) {
+        const ownerId = qqSessionIdentity(senderId).userId;
+        const groupLabel = (groupInfo && groupInfo.name) || `群${groupId}`;
+        memoryModule.storeMemory({ value: 0, scene: '' }, ownerId, `（群聊「${groupLabel}」里你说）${quoted.content}`, {
+            speaker: 'self',
+            source: 'qq_group_quote'
+        });
+    }
     const speakerName = sender.nickname || sender.card || senderId;
     // 社交关系：当前说话人的私下关系 + 群里其他熟人的关系，只作语气背景，不明说
     const rosterText = formatRoster(buildGroupRoster(groupId, { exclude: senderId }), speakerName, qqRelationOf(senderId));
@@ -1312,9 +1334,10 @@ async function replyToPrivateMessage(event) {
     if (!text && !quotedText) {
         return { skipped: '私聊内容为空' };
     }
-    // 引用原文算「我这条消息的内容」，借来的对方记忆只给模型看、不落盘
-    const saidText = [quotedText, text].filter(Boolean).join('\n');
-    const inputText = [saidText, quoted.peerNote].filter(Boolean).join('\n');
+    // 引用原文进模型上下文；但引用的是她自己说过的话时，那段原文不能算「他说的」。
+    // 借来的对方记忆只给模型看、不落盘
+    const saidText = quoted.selfQuoted ? text : [quotedText, text].filter(Boolean).join('\n');
+    const inputText = [quotedText, text, quoted.peerNote].filter(Boolean).join('\n');
 
     const handled = await handleQQAdminText(text, senderId, { selfId });
     if (handled.handled) {
@@ -1338,14 +1361,26 @@ async function replyToPrivateMessage(event) {
     qqNarrator.noteUserMessage(sessionId, userId);
     const history = qqSessionManager.getConversationHistory(sessionId, userId, 5);
 
-    const processedInput = await inputModule.process({ data: saidText, sessionId, userId }, history, null);
-    memoryModule.storeMemory(processedInput, userId, saidText);
-    emotionModule.updateEmotion(processedInput.value, sessionId, userId, processedInput.signals);
-    setImmediate(() => {
-        emotionLedger.observe(processedInput, {
-            sessionId, userId, text: saidText, source: 'qq_private'
-        }).catch(error => console.error('[情感工具] 履历记账失败:', error.message));
-    });
+    const processedInput = saidText
+        ? await inputModule.process({ data: saidText, sessionId, userId }, history, null)
+        : { value: 0, scene: '', signals: {} };
+    // 只有「他真正说的新内容」进用户记忆与情绪账；引用她的原文不算他说的话
+    if (saidText) {
+        memoryModule.storeMemory(processedInput, userId, saidText, { speaker: 'user', source: 'qq_private' });
+        emotionModule.updateEmotion(processedInput.value, sessionId, userId, processedInput.signals);
+        setImmediate(() => {
+            emotionLedger.observe(processedInput, {
+                sessionId, userId, text: saidText, source: 'qq_private'
+            }).catch(error => console.error('[情感工具] 履历记账失败:', error.message));
+        });
+    }
+    // 引用她自己的话：存成「你说过」的自我记忆，将来召回时不会被安到他头上
+    if (quoted.selfQuoted && quoted.content) {
+        memoryModule.storeMemory({ value: 0, scene: '' }, userId, `（你在 QQ 私聊里说过）${quoted.content}`, {
+            speaker: 'self',
+            source: 'qq_private_quote'
+        });
+    }
     const emotionState = emotionModule.calculateEmotion(sessionId, userId);
 
     // 正式回复生成期间挡住自主发言，免得它插进来跟这条回复抢同一段历史
@@ -1469,9 +1504,12 @@ function seedQQProactiveSessions() {
         keep.add(sessionId);
         const state = qqNarrator.ensureState(sessionId);
         state.userId = userId;
-        const last = qqSessionManager.getConversationHistory(sessionId, userId, 1);
-        if (last.length > 0 && last[last.length - 1].timestamp) {
-            state.lastUserMessageAt = last[last.length - 1].timestamp;
+        const recent = qqSessionManager.getConversationHistory(sessionId, userId, 20);
+        // 只看用户消息：她自己的主动发言不算「人还在」，否则重启后会把她的独白
+        // 误当成刚聊过，自主发言的空闲判定和「接话还是自言自语」都会跟着错
+        const lastUser = [...recent].reverse().find(msg => msg && msg.role === 'user');
+        if (lastUser && lastUser.timestamp) {
+            state.lastUserMessageAt = lastUser.timestamp;
         }
     }
     // 切角色 / 改名单后旧 sessionId 会留下孤儿状态，不清掉会继续为不存在的会话烧 API
@@ -1501,6 +1539,12 @@ async function handleQQProactiveSpeech({ sessionId, userId, text }) {
 
     try {
         await oneBotClient.sendPrivateMsg(adminId, buildReplySegments(text));
+        // 她主动说出口的话也进长期记忆（speaker='self'）：短期历史滑走后，
+        // 还能记得「这件事是我自己提过的」，而不是被当成对方说的事实
+        memoryModule.storeMemory({ value: 0, scene: '' }, userId, `（你在 QQ 私聊里主动说）${text}`, {
+            speaker: 'self',
+            source: 'qq_proactive'
+        });
         console.log(`[QQ自主发言] 已私聊 ${maskQQ(adminId)}：${text.slice(0, 60)}`);
     } catch (error) {
         console.warn(`[QQ自主发言] 私聊 ${maskQQ(adminId)} 失败：${describeOneBotError(error)}`);

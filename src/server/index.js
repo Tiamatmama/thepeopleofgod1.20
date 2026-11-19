@@ -190,6 +190,8 @@ const DialogueRetriever = require('../learning/dialogueRetriever');
 const KnowledgeRetriever = require('../learning/knowledgeRetriever');
 const AppointmentBook = require('../core/appointmentBook');
 const PrivateLife = require('../core/privateLife');
+const DiaryModule = require('../core/diary');
+const { EvolutionRequestStore } = require('../core/evolutionRequest');
 // 🕰️ 时间线事件总线：全进程一份，各模块都写进同一条日志
 const { getTimeline, dayKey } = require('../core/timeline');
 // 🌱 事件驱动调度（影子期）：只记候选、不投递，与现有 tick 并行对照
@@ -221,6 +223,15 @@ const appointmentBook = new AppointmentBook({ timeline, timelineScope: (userId) 
 // 🏠 私生活档案：每天 22 点后替她补写「今天」——做了什么、心情、日记、没说出口的话。
 // 与正式回复和自主发言共用同一实例，保证两边读到的是同一天的生活
 const privateLife = new PrivateLife({ timeline, timelineScope: (userId) => timelineScopeOf(userId) });
+// 📓 日记本：到约定时间由她自己写一段。素材取自主记忆链路，写出的正文回流进去；
+// 每人一本 + 一本全局，落 data/diary/。时间由 schedule_diary 工具与用户约定（默认 20:00）
+const diary = new DiaryModule({ memory: memoryModule });
+toolRegistry.setDiaryModule(diary);
+
+// 🧬 进化诉求：默认 shadow，只记录她想补什么能力；批准与实现都在外部 agent
+const evolutionStore = new EvolutionRequestStore({ timeline });
+toolRegistry.setEvolutionModule(evolutionStore);
+console.log(`[进化诉求] 通道已接（EVOLUTION_MODE=${evolutionStore.mode()}）`);
 // 🎲 陪她玩：骰子 / 猜拳 / 猜数字，输赢在服务端按确定规则判，赢了加好感；只在内存里存一局
 const gameTable = new GameTable();
 // 运行时共用的器官依赖：只传引用，运行时内部不再 new 器官
@@ -445,6 +456,19 @@ biliBridge.on('message', (payload) => broadcastOutput(payload));
 // QQ 运行时：独立会话库 + 独立私生活 + 独立输出实例。
 // 装配留在本层，qq/bridge.js 只消费，不再在路由文件里 require 阶段自建一套。
 const qqRuntime = createQQRuntime(runtimeDeps);
+
+// 📓 日记调度：网页与 QQ 各有一套会话库，统一在这里按分钟看一次。
+// 到约定时间（默认 20:00）、当天有活动、当天没写过才会真的动笔；
+// 不挂在 narrator 上——QQ 侧的自主发言走自己的定时器，不经过 narrator.tick
+const diaryTimer = setInterval(() => {
+    diary.tick({ sessionManager: roleRuntime.sessionManager })
+        .catch((error) => console.warn('[日记] 网页调度失败（不影响服务）:', error.message))
+        .then(() => diary.tick({ sessionManager: qqRuntime.sessionManager }))
+        .catch((error) => console.warn('[日记] QQ 调度失败（不影响服务）:', error.message));
+}, 60 * 1000);
+// 不让这个定时器拖住进程退出
+if (typeof diaryTimer.unref === 'function') diaryTimer.unref();
+console.log(`[日记] 调度已启动：每分钟检查一次（${String(diary.getConfig().hour).padStart(2, '0')}:${String(diary.getConfig().minute).padStart(2, '0')}，已${diary.getConfig().enabled ? '开启' : '关闭'}）`);
 
 // 取客户端 IP。Express 在 IPv4 连接上可能给成 ::ffff:127.0.0.1 这种形式，先剥掉前缀
 function getClientIp(req) {
@@ -918,7 +942,10 @@ async function processInput(data) {
       ? userIdentifier
       : sessionManager.getScopedUserId(sessionId, userIdentifier);
     const memoryKey = memoryModule.normalizeScopeKey(memoryOwner, personaScope);
-    const storedMemory = memoryModule.storeMemory(processedInput, memoryKey, data?.data);
+    const storedMemory = memoryModule.storeMemory(processedInput, memoryKey, data?.data, {
+        speaker: 'user',
+        source: personaScope === 'ai' ? 'web_ai' : 'web_role'
+    });
     if (!storedMemory.stored) {
       console.log('memoryModule.storeMemory 内容被过滤');
     } else if (storedMemory.queued) {
@@ -1061,6 +1088,19 @@ function handleProactiveSpeech({ sessionId, userId, text, shouldContinue, idleMi
         } catch (error) {
             console.error('[自主发言] 写入会话历史失败:', error.message);
         }
+        // 与 QQ 链路对齐：她主动说出口的话也进长期记忆（speaker='self'）。
+        // 短期历史滑走后，她仍知道「这是我提过的」，不会把自己的话当成对方说的事实
+        try {
+            const scoped = sessionManager.getScopedUserId(sessionId, userId);
+            memoryModule.storeMemory(
+                { value: 0, scene: '' },
+                memoryModule.normalizeScopeKey(scoped, 'role'),
+                `（你在网页里主动说）${text}`,
+                { speaker: 'self', source: 'web_proactive' }
+            );
+        } catch (error) {
+            console.error('[自主发言] 写入自我记忆失败:', error.message);
+        }
     }
 
     const proactiveOutput = {
@@ -1103,6 +1143,9 @@ require('./routes/expressive')(app, { requireHost, serverError, outputModule });
 
 // 开源方案准入通道：单通道评审页（页面 public/intake.html）
 require('./routes/intake')(app, { requireHost, serverError });
+
+// 取景器：windows-mcp sidecar 采集参考界面 → 比例化 spec → 同尺子渲染（仅本机）
+require('./routes/design')(app, { requireHost, serverError });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
 require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, agentFleet, authModule, createReadTools });

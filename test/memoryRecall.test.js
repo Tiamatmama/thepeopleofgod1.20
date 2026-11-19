@@ -139,6 +139,24 @@ test('注入行：正文折平成一个物理行，行首带相对时间', () =>
     assert.equal(formatMemoryAge(0, NOW), '');
 });
 
+test('注入行：按 speaker 标明「他说 / 你说」，老数据与系统摘要不加标记', () => {
+    assert.equal(
+        formatMemoryLine({ id: 'u', text: '他今天去体检', ts: NOW - DAY, speaker: 'user' }, NOW),
+        '- [1 天前] （他说）他今天去体检'
+    );
+    assert.equal(
+        formatMemoryLine({ id: 's', text: '我昨天说过想去看海', ts: NOW - DAY, speaker: 'self' }, NOW),
+        '- [1 天前] （你说）我昨天说过想去看海'
+    );
+});
+
+test('召回记录带 speaker：她自己的话与用户的话能分开', () => {
+    const mem = makeMemory([m('s1', '我说过今天想去看海', { speaker: 'self', source: 'qq_proactive' })]);
+    const records = mem.getRelevantMemoryRecords('u', '看海', 5, { now: NOW });
+    assert.equal(records[0].speaker, 'self');
+    assert.equal(records[0].source, 'qq_proactive');
+});
+
 test('召回不应期：上一轮注入过的条目让位给没上过场的候选', async () => {
     const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
     const memories = ids.map(id => m(id, `${id} 这件事和眼下这句话没有字面关系`));
@@ -235,4 +253,60 @@ test('召回不应期：窗口滑过后重新可用，全被挡住时退回原�
         ['w1'],
         '窗口滑过之后 w1 重新可用'
     );
+});
+
+test('最近记忆：32 条上限、混排双方、排除语义/归档/摘要', () => {
+    const memories = [];
+    for (let i = 0; i < 24; i++) memories.push(m(`u${i}`, `他提过的事 ${i}`, { speaker: 'user' }));
+    for (let i = 0; i < 24; i++) memories.push(m(`s${i}`, `她自己说过的事 ${i}`, { speaker: 'self' }));
+    memories.push(m('sem', '【语义】稳定认识', { tier: 'semantic' }));
+    memories.push(m('arch', '归档的旧事', { tier: 'archived' }));
+    memories.push(m('sum', '【归档摘要】很早以前', {}));
+
+    const mem = makeMemory(memories);
+    mem.nearDuplicateRatio = () => 0; // 本条只验上限与过滤，不掺近重复
+    const recent = mem.getRecentMemoryRecords('u', 32, { now: NOW });
+
+    assert.equal(recent.length, 32);
+    assert.ok(recent.every(record => record.tier !== 'semantic' && record.tier !== 'archived'));
+    assert.ok(recent.every(record => !String(record.text).startsWith('【')));
+    assert.ok(recent.some(record => record.speaker === 'user'));
+    assert.ok(recent.some(record => record.speaker === 'self'));
+});
+
+test('最近记忆：excludeIds 让强相关 5 条不占 32 名额', () => {
+    const memories = Array.from({ length: 40 }, (_, i) => m(`m${i}`, `第 ${i} 件完全不同的事`, { speaker: 'user' }));
+    const mem = makeMemory(memories);
+    mem.nearDuplicateRatio = () => 0;
+
+    const excluded = new Set(['m39', 'm38']);
+    const recent = mem.getRecentMemoryRecords('u', 32, { now: NOW, excludeIds: excluded });
+    assert.equal(recent.length, 32);
+    assert.ok(recent.every(record => !excluded.has(String(record.id))));
+});
+
+test('最近记忆：显著性高的旧事能浮上来，不是死板的最后 32 条', () => {
+    const memories = Array.from({ length: 40 }, (_, i) => m(`m${i}`, `普通旧事 ${i}`, { salience: 0.1 }));
+    const important = m('imp', '她反复提起的旧事', { timestamp: NOW - 7 * DAY, salience: 1 });
+    const fresh = m('new', '刚发生但不重要的事', { timestamp: NOW - 1000, salience: 0 });
+    const mem = makeMemory([...memories, important, fresh]);
+    mem.nearDuplicateRatio = () => 0;
+
+    const top = mem.getRecentMemoryRecords('u', 1, { now: NOW });
+    assert.equal(top[0].id, 'imp');
+});
+
+test('强相关直取：字面命中必现，连续两轮都不受不应期影响', () => {
+    const mem = makeMemory([
+        m('x1', '她把阳台那盆薄荷搬进了屋里', { topicId: 'plant' }),
+        m('x2', '阳台那盆薄荷又长出新叶了', { topicId: 'plant' }),
+        m('x3', '今天吃了拉面', { topicId: 'food' })
+    ]);
+
+    const first = mem.getStrongMatchRecords('u', '阳台那盆薄荷', 5, { now: NOW });
+    assert.ok(first.some(record => record.text.includes('薄荷')));
+    mem.markRecalled('u', first.map(record => ({ memory: { id: record.id, data: record.text }, text: record.text, mergedIds: [] })));
+
+    const second = mem.getStrongMatchRecords('u', '阳台那盆薄荷', 5, { now: NOW });
+    assert.deepEqual(second.map(record => record.id), first.map(record => record.id));
 });

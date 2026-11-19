@@ -89,10 +89,12 @@
   }
   .note.accepted { border-left-color: var(--ok); }
   .note.rejected { border-left-color: var(--no); }
+  .note.pending { border-left-color: #e0b45c; }
   .note .head { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; }
   .badge.accepted { background: rgba(95,208,138,.15); color: var(--ok); }
   .badge.rejected { background: rgba(255,141,141,.15); color: var(--no); }
+  .badge.pending { background: rgba(224,180,92,.15); color: #e0b45c; }
   .excerpt { font-size: 14px; margin: 6px 0 4px; }
   .insight { font-size: 13px; color: #cbd2e0; }
   .reason { font-size: 12px; color: var(--no); margin-top: 4px; }
@@ -252,14 +254,16 @@
       return;
     }
     list.innerHTML = filtered.map(function (note) {
-      var verdict = note.verdict === 'accepted' ? 'accepted' : 'rejected';
+      var verdict = note.verdict === 'accepted' ? 'accepted'
+        : (note.verdict === 'pending' ? 'pending' : 'rejected');
+      var label = verdict === 'accepted' ? '已接受' : (verdict === 'pending' ? '待审' : '已拒绝');
       var scenes = Array.isArray(note.scenes) && note.scenes.length
         ? '<div class="scenes">适用：' + escapeHtml(note.scenes.join(' / ')) + '</div>' : '';
       var reason = verdict === 'rejected' && note.reason
         ? '<div class="reason">理由：' + escapeHtml(note.reason) + '</div>' : '';
       return '<div class="note ' + verdict + '">'
         + '<div class="head"><span class="badge ' + verdict + '">'
-        + (verdict === 'accepted' ? '已接受' : '已拒绝') + '</span>'
+        + label + '</span>'
         + '<span>' + escapeHtml(fmtCreated(note.createdAt)) + '</span></div>'
         + '<div class="excerpt">“' + escapeHtml(note.excerpt) + '”</div>'
         + '<div class="insight">她的理解：' + escapeHtml(note.insight || '（未写）') + '</div>'

@@ -448,6 +448,22 @@ npm run dev      # 开发模式（nodemon 自动重启）
 
 两个端口分别由独立脚本启动、互不牵连：想只跑一个就双击对应的那个。三个脚本都会先检查 `node`。
 
+**方式 2b：Linux 一键脚本**
+
+```bash
+bash scripts/start.sh            # HTTP + HTTPS（默认）
+bash scripts/start.sh --http     # 只开 41888
+bash scripts/start.sh --https    # 只开 41443（需要 certs/ 里的证书）
+```
+
+```bash
+sudo bash scripts/sandbox-setup.sh   # 一次性：建沙箱用户、授权数据目录、写 sudoers
+```
+
+- 沙箱脚本 `scripts/sandbox-run.sh` 由服务自动调用，不需要手动跑；它用 `setpriv`（服务本身是 root）或 `sudo -u pog_sandbox` 切到低权限用户，再用 `ulimit` 限制内存/进程数/CPU。
+- 没跑 `sandbox-setup.sh` 时，代码执行类工具会**拒绝执行**并提示这条命令；不会静默退回宿主直跑。
+- 服务以 root 运行时不需要 sudoers；以普通用户运行时，脚本会为该用户写入一条只允许切换到 `pog_sandbox` 的 NOPASSWD 规则。
+
 **方式 3：直接运行**
 
 ```bash

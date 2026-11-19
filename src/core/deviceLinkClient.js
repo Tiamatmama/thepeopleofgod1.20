@@ -14,6 +14,48 @@ const REQUEST_TIMEOUT_MS = 10000;
 // 平台未配置 token 时会自动生成到兄弟目录的 .token；这里只读配置，不引入代码依赖
 const DEFAULT_TOKEN_FILE = path.join(__dirname, '..', '..', '..', 'pog-sense', '.token');
 
+// 光读一个状态不需要等满 10 秒：动作后的回读是主链路上的，超时就当没读到
+const STATE_TIMEOUT_MS = 2000;
+
+// 本体状态只保留能读懂的字段：平台/本体两侧字段可能增减，这里做一次白名单收敛
+function normalizeBodyState(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const state = {};
+  if (typeof raw.mode === 'string') state.mode = raw.mode;
+  if (Number.isFinite(raw.battery)) state.battery = raw.battery;
+  if (raw.joints && typeof raw.joints === 'object') {
+    state.joints = {};
+    for (const [name, value] of Object.entries(raw.joints)) {
+      const num = Number(value);
+      if (Number.isFinite(num)) state.joints[name] = Math.round(num * 100) / 100;
+    }
+  }
+  if (typeof raw.source === 'string') state.source = raw.source;
+  if (raw.lastSkill && typeof raw.lastSkill === 'object') state.lastSkill = raw.lastSkill;
+  if (typeof raw.online === 'boolean') state.online = raw.online;
+  return Object.keys(state).length > 0 ? state : null;
+}
+
+// 动作之后判「到底动没动」：只看关节变化量，不猜动作语义（动作表里没有目标角度）。
+// 1.5° 是噪声与真实位移的分界；仍不确定时宁可说看不出，也不替她下结论
+const MOTION_EPSILON_DEG = 1.5;
+const MOTION_RECHECK_MS = 400;
+
+function diffJoints(before, after) {
+  if (!before || !after || !before.joints || !after.joints) return null;
+  const changed = {};
+  let maxAbs = 0;
+  let count = 0;
+  for (const [name, value] of Object.entries(after.joints)) {
+    if (!Object.prototype.hasOwnProperty.call(before.joints, name)) continue;
+    const delta = Math.round((value - before.joints[name]) * 100) / 100;
+    if (Math.abs(delta) >= 0.01) changed[name] = delta;
+    if (Math.abs(delta) > maxAbs) maxAbs = Math.abs(delta);
+    count += 1;
+  }
+  return { changed, maxAbs, count };
+}
+
 function readSharedToken() {
   try {
     return fs.readFileSync(DEFAULT_TOKEN_FILE, 'utf8').trim();
@@ -60,14 +102,17 @@ class DeviceLinkClient {
     return headers;
   }
 
-  async request(pathname, init = {}) {
+  async request(pathname, init = {}, timeoutMs = this.requestTimeoutMs) {
     const response = await fetch(`${this.baseUrl}${pathname}`, Object.assign({}, init, {
       headers: Object.assign(this.headers(), init.headers || {}),
-      signal: AbortSignal.timeout(this.requestTimeoutMs)
+      signal: AbortSignal.timeout(timeoutMs)
     }));
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error((data && data.error) || `HTTP ${response.status}`);
+      const error = new Error((data && data.error) || `HTTP ${response.status}`);
+      // 4xx 是平台对这条指令的拒绝，不是链路掉线；上层据此决定要不要摘工具
+      error.status = response.status;
+      throw error;
     }
     return data;
   }
@@ -107,7 +152,58 @@ class DeviceLinkClient {
     return this.names.slice();
   }
 
+  // 同步快照：工具表构建/提示词不能等网络，这里只给最近一次刷新到的状态
+  bodyState() {
+    const state = normalizeBodyState(this.serialStatus);
+    if (!state) return null;
+    return Object.assign({ online: !!this.ready }, state);
+  }
+
+  // 主动感知：随时读一眼本体真实状态（check_body 与动作回执共用）
+  async observe() {
+    try {
+      const data = await this.request('/v1/capabilities', {}, STATE_TIMEOUT_MS);
+      this.ready = true;
+      this.lastError = '';
+      if (Array.isArray(data && data.actions)) this.names = data.actions.slice();
+      this.serialStatus = (data && data.serial) || null;
+      return this.bodyState();
+    } catch (error) {
+      this.lastError = error.message;
+      return null;
+    }
+  }
+
+  // 给模型看的一句话状态：只要模式/电量/主要关节，不把原始结构塞进上下文
+  describeState(state) {
+    if (!state || typeof state !== 'object') return '';
+    const parts = [];
+    if (state.mode) parts.push(`模式 ${state.mode}`);
+    if (Number.isFinite(state.battery)) parts.push(`电量 ${Math.round(state.battery)}%`);
+    if (state.joints && typeof state.joints === 'object') {
+      const pairs = Object.entries(state.joints)
+        .slice(0, 8)
+        .map(([name, value]) => `${name} ${Math.round(Number(value))}°`);
+      if (pairs.length) parts.push(`关节 ${pairs.join('，')}`);
+    }
+    return parts.join('；');
+  }
+
+  // 动作前后对比：moved（确实动了）/ still（完全没动）/ unknown（没数据或还在执行中）
+  describeMotion(before, after) {
+    const diff = diffJoints(before, after);
+    if (!diff || diff.count === 0) return { verdict: 'unknown' };
+    if (diff.maxAbs < MOTION_EPSILON_DEG) {
+      // 还在 executing 说明可能只是没走完，不能判「没动」
+      if (after && after.mode === 'executing') return { verdict: 'unknown' };
+      return { verdict: 'still', maxDelta: diff.maxAbs, joints: diff.changed };
+    }
+    return { verdict: 'moved', maxDelta: diff.maxAbs, joints: diff.changed };
+  }
+
   async enqueue(action, meta = {}) {
+    // 动作前的快照用最近一次刷新：不为了判定再插一次前置请求
+    const before = this.bodyState();
     try {
       const data = await this.request('/v1/actions', {
         method: 'POST',
@@ -117,8 +213,35 @@ class DeviceLinkClient {
       if (!result || typeof result !== 'object') {
         return { success: false, error: '设备平台没有返回执行结果' };
       }
+      // 闭环：动作发出去之后再读一眼真实状态，让她能确认「到底动没动、到没到位」。
+      // 读不到状态只是少一条回执，不影响动作本身的结果
+      if (result.success !== false) {
+        let state = await this.observe();
+        if (state) {
+          let motion = this.describeMotion(before, state);
+          // 第一眼没动、又不在执行中，等 400ms 复核一次，避免抓在动作起步前误判
+          if (motion.verdict === 'still') {
+            await new Promise(resolve => setTimeout(resolve, MOTION_RECHECK_MS));
+            const again = await this.observe();
+            if (again) {
+              state = again;
+              motion = this.describeMotion(before, again);
+            }
+          }
+          result.state = state;
+          result.motion = motion;
+          result.summary = this.describeState(state);
+          if (motion.verdict === 'still') {
+            result.summary += '（关节没有变化，可能没动或被卡住）';
+          }
+        }
+      }
       return result;
     } catch (error) {
+      // 平台明确拒绝这条指令（未知动作/参数非法/队列满）时链路还在，不摘工具
+      if (error.status >= 400 && error.status < 500) {
+        return { success: false, error: `设备平台拒绝：${error.message}` };
+      }
       this.ready = false;
       return { success: false, error: `设备平台不可用：${error.message}` };
     }
@@ -198,4 +321,4 @@ class DeviceLinkClient {
   }
 }
 
-module.exports = { DeviceLinkClient };
+module.exports = { DeviceLinkClient, normalizeBodyState };

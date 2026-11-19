@@ -166,6 +166,22 @@ test('A5：系统生成的摘要（正文以【开头）仍入库，但不计计
     assert.equal(store.relationshipScore, before);       // 不动好感度
 });
 
+test('A5：她自己的话（speaker=self）入库，但不计摘要计数/好感度', () => {
+    const { mem, store } = makeStoreMemoryModule();
+    const before = store.relationshipScore;
+
+    mem.storeMemory({ value: 5, scene: '主动说' }, 'u1', '（你在 QQ 私聊里主动说）今天有点想你', {
+        speaker: 'self',
+        source: 'qq_proactive'
+    });
+
+    assert.equal(store.memories.length, 1);
+    assert.equal(store.memories[0].speaker, 'self');
+    assert.equal(store.memories[0].source, 'qq_proactive');
+    assert.equal(store.eventsSinceLastSummary, 0); // 不算他发起的一轮互动
+    assert.equal(store.relationshipScore, before);
+});
+
 test('A5：计数已过阈值时，系统摘要也不会触发再摘要', () => {
     const { mem, store } = makeStoreMemoryModule();
     store.eventsSinceLastSummary = 20; // 已达 SUMMARY_EVENT_THRESHOLD

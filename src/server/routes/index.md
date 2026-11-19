@@ -14,6 +14,7 @@
 | `canvas.js` | 100 | 画板笔迹存档（data/canvas/*.json） | registerCanvasRoutes | — |
 | `capture.js` | 49 | 摄像头 / 屏幕状态与配置 | registerCaptureRoutes | — |
 | `coding.js` | 1052 | 编程沙箱 / 团队 / 点子板 / 编码闭环；工作区文件读写（编辑器保存）与相对 HEAD 的逐块审阅基线 | registerCodingRoutes | — |
+| `design.js` | 255 | 取景器：sidecar 采集参考界面 / 比例化 spec / 同尺子渲染（仅本机，截图落 data/design） | registerDesignRoutes | designCapture |
 | `evolution.js` | 127 | 沙箱进化闸管理端 API | registerEvolutionRoutes | — |
 | `expressive.js` | 88 | 表达学习平台：状态 / 语料投放 / 手动学一批 / 学习约定 | registerExpressiveRoutes | — |
 | `experts.js` | 115 | 大神蒸馏 + 圆桌讨论 | (函数) | — |
