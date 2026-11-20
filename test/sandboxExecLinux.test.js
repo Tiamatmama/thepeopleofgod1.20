@@ -35,7 +35,7 @@ test('buildStreamShell 用单引号转义并重定向 prompt', () => {
 
 test('Linux 平台默认可用性取决于 sandbox-run.sh 是否存在', () => {
   const exists = linuxSandbox().available;
-  assert.strictEqual(exists, fs.existsSync(path.join(__dirname, '..', 'scripts', 'sandbox-run.sh')));
+  assert.strictEqual(exists, fs.existsSync(path.join(__dirname, '..', 'scripts', 'linux', 'sandbox-run.sh')));
 });
 
 test('Linux：凭据文件不是必需，通道直接可用', () => {
@@ -85,7 +85,7 @@ test('readResult 接受 Linux 监督脚本的 jobReady', () => {
 
 test('三个 Linux 脚本存在且全部是 LF（防止 CRLF 让 bash 报错）', () => {
   for (const name of ['start.sh', 'sandbox-setup.sh', 'sandbox-run.sh']) {
-    const file = path.join(__dirname, '..', 'scripts', name);
+    const file = path.join(__dirname, '..', 'scripts', 'linux', name);
     assert.ok(fs.existsSync(file), `${name} 应该存在`);
     const text = fs.readFileSync(file, 'utf8');
     assert.ok(text.startsWith('#!/usr/bin/env bash'), `${name} 需要 shebang`);

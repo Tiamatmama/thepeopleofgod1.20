@@ -94,7 +94,7 @@
 | `resourceGuard.js` | 279 | 资源闸：磁盘配额账本 + CPU 采样分级 | ResourceGuard / DEFAULT_BUCKETS / LIMITS / dirSize | learningTask / resourceGuard |
 | `roundtable.js` | 232 | 大神圆桌：2~5 份人格轮流发言 + 主持归纳 | Roundtable / buildExpertPrompt | personaDistill |
 | `sandboxAgents.js` | 538 | 沙箱内 Claude Code 执行器 | SandboxAgents | sandboxAgents |
-| `sandboxExec.js` | 766 | 沙箱执行：危险命令拦截 + 输出批处理；Windows 走 sandbox-run.ps1，Linux 走 sandbox-run.sh（sudo/setpriv + ulimit） | SandboxExec / DANGEROUS_PATTERNS / dangerousReason / redirectionFailure / buildShellScript / buildStreamShell | sandboxAgents / sandboxExec / sandboxExecLinux |
+| `sandboxExec.js` | 766 | 沙箱执行：危险命令拦截 + 输出批处理；Windows 走 scripts/windows/sandbox-run.ps1，Linux 走 scripts/linux/sandbox-run.sh（sudo/setpriv + ulimit） | SandboxExec / DANGEROUS_PATTERNS / dangerousReason / redirectionFailure / buildShellScript / buildStreamShell | sandboxAgents / sandboxExec / sandboxExecLinux |
 | `schedule.js` | 143 | 角色时间表：到点由她自己开口，落 data/schedule.json | ScheduleStore | — |
 | `screen.js` | 470 | 屏幕 / 看屏幕（屏幕记忆），仅 AI 态可用 | ScreenModule | — |
 | `security.js` | 254 | 登录失败锁定与限流 | SecurityModule | authSecurity |

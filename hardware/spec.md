@@ -65,6 +65,17 @@
 3. **结构用纸板/亚克力试装**：手机夹 + 云台支架先手装，验证重心和视角，不再等打印。
 4. **要打印时**：把 STL 交给打印服务，或等打印机到位后按第 4 节的实测值生成参数化模型。
 
+### 5.1 3D 建模流程（参数 → SCAD / STL / SVG）
+
+1. 写参数：`hardware/model/specs/*.json`（宽/深/高、底板、背板、前挡；单位 mm）。
+2. 出模型：`node hardware/model/build.js [spec]`。只用 Node 标准库：轮廓耳切三角化 → 沿厚度拉伸 → 水密性校验，输出到 `hardware/model/out/`：
+   - `<name>.scad`：参数化 OpenSCAD 源码，可继续手改；
+   - `<name>.stl`：Z 向上，可直接切片或送打印；
+   - `<name>.step`：AP214 `FACETED_BREP + POLY_LOOP`，Inventor 2027 实测按实体打开；
+   - `<name>.svg`：等轴测着色预览，不依赖 CAD。
+3. 自检：脚本拒绝过厚背板/过高前挡，并检查每条无向边恰好被两个三角面使用；`node --test test/hardwareModel.test.js` 复跑。
+4. 已生成示例：`phone-stand` 80×60×70 mm，28 个三角面，66 cm³；`gear-blank` 18 齿、74 个平面、284 个三角面；`stand-with-gear` 组合件，2 个独立实体（10 + 74 个面）；`hydrant-hollow` 隐式镂空消防栓，单一实体，内腔 + 6 个穿墙窗口 + 2 个接口内孔，1.8 mm 网格下 33,020 个三角面（`cell` 调大可减面）；`impeller-hollow` 隐式镂空离心叶轮，空心轮毂 + 8 片径向叶片 + 底盘窗口，单一实体。
+
 ## 6. 接线与固件仿真（Wokwi）
 
 ### 6.1 接线表
@@ -88,14 +99,36 @@
 - 串口命令：`pan <角度>`、`tilt <角度>`、`nod`、`left`、`right`、`center`、`demo`、`state`、`help`。
 - 本地逻辑自检（不需要 Wokwi）：`python hardware/sim/wokwi/selftest.py`。
 
-## 7. 安全
+## 7. 独立硬件建模通道（不接角色 / 沙箱）
+
+- **边界**：不注册到 `toolRegistry`；角色、QQ、B 站、编程沙箱都没有调用入口。独立进程只 `require` `hardware/model/`，不读 `src/`、不碰记忆与沙箱工作区。
+- **命令**：
+  ```powershell
+  npm run hw:list
+  npm run hw:build -- hardware/model/specs/hydrant-hollow.json
+  npm run hw:serve
+  ```
+- **界面入口**：主控台菜单「硬件建模」→ `http://localhost:41888/hardware.html`；可列模型、构建、下载 STEP/STL/SVG。
+- **启动脚本**：Windows `scripts\windows\start_hardware.bat`，`start_server.bat` 会自动拉起（41900 已监听则跳过）；Linux `bash scripts/linux/start.sh` 会后台启动。
+- **独立设计代理**：`npm run hw:design -- "设计一个镂空的消防栓" --rounds 4`；叶轮用 `--type impeller`。
+  - 只读 `.env` 的模型配置（`DESIGN_API_CHANNEL` 或 `CURRENT_API`），不加载角色、记忆、工具表或沙箱。
+  - 自己出参数 → 调 `41900 /v1/build` → 按回执迭代；通过后写入 `hardware/model/designs/`，不自动进 `specs/`。
+- **HTTP**（默认只监听 `127.0.0.1:41900`）：
+  - `GET /health`：存活检查，不需要鉴权
+  - `GET /v1/parts`：列出 `specs/*.json`
+  - `POST /v1/build`：body `{ "spec": { ... } }` 或 `{ "file": "xxx.json" }`，返回包围盒、体积、面数、文件名
+  - `GET /v1/files/<name>`：下载 `out/` 下的文件（仅限 step/stl/svg/scad，需鉴权）
+- **鉴权**：设置 `HARDWARE_MODEL_TOKEN` 后，`/v1/parts` 与 `/v1/build` 需要 `Authorization: Bearer <token>`；不设置则仅本机可访问。
+- **安全**：只接受内联 spec 或 `specs/` 下的文件名，不接受任意路径；请求体上限 64 KB；构建串行，忙时返回 429；所有错误走 400，不暴露堆栈。
+
+## 8. 安全
 
 - 舵机限位写进固件（软件限位 + 机械挡块），不依赖模型侧约束。
 - 上电回中；断线 3 秒无指令回中。
 - 堵转保护：单次动作超过 2 秒或电流异常即停。
 - HTTP 只监听可信网段，必须 token；不接受任意 URL 动作。
 
-## 8. 验收
+## 9. 验收
 
 - [ ] 模拟器与客户端闭环通过（motion verdict = `moved`）
 - [ ] ESP32 实机实现同一契约，`check_body` 能读到 pan/tilt

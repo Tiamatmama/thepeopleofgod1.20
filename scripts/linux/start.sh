@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # 一键启动（Linux）：检查 node / 依赖 → 交给 scripts/launch.js 起服务并打开浏览器
-# 用法：bash scripts/start.sh [--http|--https|--both]
+# 用法：bash scripts/linux/start.sh [--http|--https|--both]
 
 set -eu
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 MODE="both"
@@ -14,7 +14,7 @@ for arg in "$@"; do
     --https) MODE="https" ;;
     --both) MODE="both" ;;
     -h|--help)
-      echo "用法: bash scripts/start.sh [--http|--https|--both]"
+      echo "用法: bash scripts/linux/start.sh [--http|--https|--both]"
       exit 0
       ;;
     *) echo "未知参数: $arg" >&2; exit 2 ;;
@@ -58,9 +58,18 @@ fi
 
 if ! id -u "${SANDBOX_USER:-pog_sandbox}" >/dev/null 2>&1; then
   echo "[提示] 没检测到沙箱用户，代码执行会被拒绝。"
-  echo "       需要时执行一次：sudo bash scripts/sandbox-setup.sh"
+  echo "       需要时执行一次：sudo bash scripts/linux/sandbox-setup.sh"
 fi
 
 export SERVER_MODE="$MODE"
-echo "[3/3] 启动服务（SERVER_MODE=$MODE）..."
+echo "[3/4] 启动独立硬件建模通道..."
+if (exec 3<>/dev/tcp/127.0.0.1/41900) 2>/dev/null; then
+  exec 3>&-
+  echo "      已在运行：http://127.0.0.1:41900"
+else
+  mkdir -p "$ROOT/data/logs"
+  nohup "$NODE_BIN" "$ROOT/hardware/model/cli.js" serve >> "$ROOT/data/logs/hardware-model.log" 2>&1 &
+  echo "      已启动：http://127.0.0.1:41900 (pid $!)"
+fi
+echo "[4/4] 启动主服务（SERVER_MODE=$MODE）..."
 exec "$NODE_BIN" "$ROOT/scripts/launch.js"

@@ -29,7 +29,7 @@ function defaultClaudeBin() {
 function describeLaunchFailure(result, bin) {
   const raw = `${result.error || ''} ${result.stderr || ''}`;
   if (/access is denied|拒绝访问/i.test(raw)) {
-    return `沙箱账户读不到 Claude Code（${bin}）：请以管理员运行 scripts\\sandbox-setup.ps1 授予只读权限，或设置 SANDBOX_CLAUDE_BIN 指向沙箱可读的副本`;
+    return `沙箱账户读不到 Claude Code（${bin}）：请以管理员运行 scripts\\windows\\sandbox-setup.ps1 授予只读权限，或设置 SANDBOX_CLAUDE_BIN 指向沙箱可读的副本`;
   }
   return result.error || '沙箱执行失败';
 }

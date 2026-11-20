@@ -12,8 +12,8 @@ const CodeIntegrity = require('../src/tools/codeIntegrity');
 function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-exec-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'scripts', 'sandbox-run.ps1'), '# stub\n');
+  fs.mkdirSync(path.join(root, 'scripts', 'windows'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'windows', 'sandbox-run.ps1'), '# stub\n');
   return root;
 }
 

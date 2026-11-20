@@ -9,7 +9,7 @@ echo   thepeopleofgod1.20 - HTTPS only
 echo ====================================
 echo.
 
-cd /d "%~dp0.."
+cd /d "%~dp0..\.."
 
 rem 优先用系统 node；没装则回落包内 runtime\node.exe
 set "NODE_PATH="

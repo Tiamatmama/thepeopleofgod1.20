@@ -5,9 +5,9 @@
 #      签名文件、package.json 与认证数据显式拒绝写入/删除；.env 与凭据文件连读都拒绝
 #   3. 用 DPAPI（当前用户）加密密码，落盘 data/sandbox-credential.json
 # 用法：右键「以管理员身份运行 PowerShell」，执行
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sandbox-setup.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\sandbox-setup.ps1
 # 只想看当前 ACL 实际效果（不需要管理员）：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sandbox-setup.ps1 -SelfCheck
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\sandbox-setup.ps1 -SelfCheck
 param(
   [string]$UserName = 'pog_sandbox',
   [switch]$SelfCheck,
@@ -23,7 +23,7 @@ if (-not $SelfCheck -and -not $principal.IsInRole([Security.Principal.WindowsBui
   exit 1
 }
 
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $credentialPath = Join-Path $projectRoot 'data\sandbox-credential.json'
 $tmpDir = Join-Path $projectRoot 'data\sandbox-tmp'
 $computer = 'WinNT://' + $env:COMPUTERNAME + ',computer'
@@ -157,7 +157,7 @@ if ($existing) {
   $created = $host_.Create('User', $UserName)
   $created.SetPassword($password)
   $created.SetInfo()
-  $created.Put('Description', 'POG command sandbox account (managed by scripts/sandbox-setup.ps1)')
+  $created.Put('Description', 'POG command sandbox account (managed by scripts/windows/sandbox-setup.ps1)')
   $created.SetInfo()
 }
 
@@ -265,4 +265,4 @@ Write-Host "  凭据文件    $credentialPath"
 Write-Host "  临时目录    $tmpDir"
 Write-Host ''
 Write-Host '现在重启项目即可生效；SANDBOX_MODE 在 .env 里配置（account / local / off）。'
-Write-Host "验证隔离效果：powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sandbox-setup.ps1 -SelfCheck"
+Write-Host "验证隔离效果：powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\sandbox-setup.ps1 -SelfCheck"

@@ -24,6 +24,8 @@
 
 角色有两套人格态：**角色态（role）** 与 **AI 态（ai）**。系统工具、看图、图片记忆等能力只对 AI 态开放（详见第五节）。
 
+另有一条**独立硬件建模通道**：把参数化模型编译成 STL / STEP / SCAD / SVG，并带一个不接角色、不接沙箱的设计代理（详见第六节「方式 2c」）。
+
 > 想读懂这套系统**为什么这样设计**（阿德勒心理学、马克思主义、意识能动性、实践性、自我发展……），可直接跳到文末 **「十一、设计哲学（研读）」**。
 
 ---
@@ -290,16 +292,19 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
    openssl req -x509 -newkey rsa:2048 -days 3650 -nodes -keyout certs/server.key -out certs/server.crt -subj "//CN=EmotionCenter" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:电脑局域网IP"
    ```
    电脑 IP 变了（换 Wi-Fi / 开热点）需重新生成证书；首次访问浏览器会提示「不安全」，点「继续访问」即可。
-   不想两个端口一起开时，用 `SERVER_MODE` 分开跑：`scripts\start_http.bat` 只开 HTTP、`scripts\start_https.bat` 只开 HTTPS，互不影响。
+   不想两个端口一起开时，用 `SERVER_MODE` 分开跑：`scripts\windows\start_http.bat` 只开 HTTP、`scripts\windows\start_https.bat` 只开 HTTPS，互不影响。
 
 ---
 
 ## 四、对话机制（记忆 / 时间 / 好感度 / 人格态）
 
 - **短期记忆**：正式回复与自主发言都会把最近 8 条对话作为消息发给 API。
-- **长期记忆**：用户输入会写入 `data/user_memories/<userId>.json`（每个用户至多保留 1000 条，超出截断最早）；生成回复时按当前话题召回**最多 5 条**，拼进系统提示词。
-  控制台出现 `[OutputModule] 注入长期记忆 N 条` 表示召回生效。
-  向量副本另存 Qdrant `user_memories` 集合，用于语义召回；**本地 JSON 才是真相源**，向量库丢了不影响数据。
+- **长期记忆**：用户输入与她自己的发言都会写入 `data/user_memories/<userId>.json`（每人至多保留 1000 条），并带 `speaker` 归属（`user` / `self`）。生成回复时注入三块：
+  - **最近 32 条**：用户与她的记忆混排，按「近因 + 显著性」排序；被召回强化过或情绪重的旧事会浮上来，排序会随她当前的主观状态浮动。
+  - **强相关最多 5 条**：按当前话题做字面 / 二元组匹配直取，不受同话题配额和 3 轮不应期限制，**也不占 32 条名额**。
+  - **总结分区**：语义结论最多 3 条、归档摘要 1 段、自我认知最多 3 条，各自独立，不抢原文名额。
+  注入时用 `（他说）/（你说）` 标明归属；旧记忆没有 `speaker` 时按用户处理。AI 态与角色态共用同一条时间线（32 条与 5 条合并计算），不再拆成两个人格。控制台出现 `[OutputModule] 注入长期记忆 N 条` 表示召回生效。
+- **向量副本**：语义召回用的向量另存 Qdrant `user_memories` 集合；**本地 JSON 才是真相源**，向量库丢了不影响数据。
 - **对话归档（三层）**：会话消息常驻 300 条；超过 400 条时把最早 100 条归档，按「在场 → 余温 → 沉底」三层分区，每层 100 条。
 - **时间感知**：每次请求都会把真实时间（精确到秒，含时区与 Unix 时间戳）注入系统提示词，角色不会用训练数据里的旧日期作答。
 - **好感度**：角色在回复开头返回 `{ "affection_change": -10~10, "thinking": "判定理由" }`，幅度由模型结合角色设定与关系阶段自主判断（不再用固定档位）。好感度只在正式回复中判定，自主发言不产生变化。
@@ -442,27 +447,43 @@ npm run dev      # 开发模式（nodemon 自动重启）
 
 **方式 2：Windows 批处理**
 
-- `scripts\start_server.bat`：HTTP + HTTPS 两个端口一起开（相当于 `SERVER_MODE=both`）
-- `scripts\start_http.bat`：**只**开 HTTP（`41888`），不开 HTTPS
-- `scripts\start_https.bat`：**只**开 HTTPS（`41443`），不开 HTTP；缺证书会提示并退出
+- `scripts\windows\start_server.bat`：HTTP + HTTPS 两个端口一起开（相当于 `SERVER_MODE=both`），并自动拉起硬件建模通道
+- `scripts\windows\start_http.bat`：**只**开 HTTP（`41888`），不开 HTTPS
+- `scripts\windows\start_https.bat`：**只**开 HTTPS（`41443`），不开 HTTP；缺证书会提示并退出
+- `scripts\windows\start_hardware.bat`：只开硬件建模通道（`41900`）
 
-两个端口分别由独立脚本启动、互不牵连：想只跑一个就双击对应的那个。三个脚本都会先检查 `node`。
+两个端口分别由独立脚本启动、互不牵连：想只跑一个就双击对应的那个。脚本都会先检查 `node`。
 
 **方式 2b：Linux 一键脚本**
 
 ```bash
-bash scripts/start.sh            # HTTP + HTTPS（默认）
-bash scripts/start.sh --http     # 只开 41888
-bash scripts/start.sh --https    # 只开 41443（需要 certs/ 里的证书）
+bash scripts/linux/start.sh            # HTTP + HTTPS（默认），并在后台拉起硬件通道
+bash scripts/linux/start.sh --http     # 只开 41888
+bash scripts/linux/start.sh --https    # 只开 41443（需要 certs/ 里的证书）
 ```
 
 ```bash
-sudo bash scripts/sandbox-setup.sh   # 一次性：建沙箱用户、授权数据目录、写 sudoers
+sudo bash scripts/linux/sandbox-setup.sh   # 一次性：建沙箱用户、授权数据目录、写 sudoers
 ```
 
-- 沙箱脚本 `scripts/sandbox-run.sh` 由服务自动调用，不需要手动跑；它用 `setpriv`（服务本身是 root）或 `sudo -u pog_sandbox` 切到低权限用户，再用 `ulimit` 限制内存/进程数/CPU。
+- 沙箱脚本 `scripts/linux/sandbox-run.sh` 由服务自动调用，不需要手动跑；它用 `setpriv`（服务本身是 root）或 `sudo -u pog_sandbox` 切到低权限用户，再用 `ulimit` 限制内存/进程数/CPU。
 - 没跑 `sandbox-setup.sh` 时，代码执行类工具会**拒绝执行**并提示这条命令；不会静默退回宿主直跑。
 - 服务以 root 运行时不需要 sudoers；以普通用户运行时，脚本会为该用户写入一条只允许切换到 `pog_sandbox` 的 NOPASSWD 规则。
+
+**方式 2c：独立硬件建模通道**
+
+```bash
+npm run hw:serve                              # 只监听 127.0.0.1:41900
+npm run hw:list                               # 列出可构建的参数化模型
+npm run hw:build -- hardware/model/specs/gear-blank.json
+npm run hw:design -- "设计一个镂空的消防栓" --rounds 4
+```
+
+- 界面入口：主控台菜单「硬件建模」→ <http://localhost:41888/hardware.html>
+- 产物：`hardware/model/out/` 下的 `.scad / .stl / .step / .svg`
+- 边界：不注册到 `toolRegistry`，角色、QQ、B 站、编程沙箱都没有调用入口
+- 可选鉴权：设置 `HARDWARE_MODEL_TOKEN` 后，`/v1/parts` 与 `/v1/build` 需要 Bearer token
+- 完整契约与无打印机方案见 [hardware/spec.md](hardware/spec.md)
 
 **方式 3：直接运行**
 
@@ -474,6 +495,7 @@ node src/server/index.js
 
 - 主界面：<http://localhost:41888>（首次访问跳转登录页）
 - 控制台（伪开发者面板）：<http://localhost:41888/continue.html>
+- 硬件建模：<http://localhost:41888/hardware.html>（需要 41900 通道在线）
 
 **默认管理员账号（首次运行自动创建）**
 
@@ -550,8 +572,12 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 │   ├── security/              # 数据加解密
 │   ├── storage/               # 原子写（.tmp → rename）、跨进程写锁、坏档隔离、结构版本号
 │   └── tools/                 # 语料抓取、代码完整性、开发者工具、进程管理
-├── public/                    # 前端页面（index.html / continue.html / login.html / live2d.html）
-├── scripts/                   # 启动与维护脚本
+├── public/                    # 前端页面（index.html / hardware.html / continue.html / login.html / live2d.html）
+├── scripts/
+│   ├── windows/               # Windows 启动与沙箱脚本（.bat / .ps1）
+│   ├── linux/                 # Linux 启动与沙箱脚本（.sh）
+│   └── *.js                   # 跨平台维护脚本（去重、标定、检查、进化队列等）
+├── hardware/                  # 独立硬件建模通道（模型编译器 / 模拟器 / 设计代理 / 规格）
 ├── security/                  # 本机守护脚本 guard.py
 ├── docs/FUNCTIONALITY.md      # 功能说明
 ├── local_qq_bot/              # 早期本地 QQ 机器人（Python，遗留，已被 OneBot 取代）
@@ -608,6 +634,17 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 | --- | --- | --- |
 | GET | `/` | 返回主界面（`public/index.html`） |
 | GET | `/tts-audio/<文件名>` | 语音输出静态目录，映射到 `src/data/tts_output` |
+
+### 硬件建模通道（独立端口 41900）
+
+不经过主服务 41888，直接访问 `http://127.0.0.1:41900`：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/health` | 存活检查，不需要鉴权 |
+| GET | `/v1/parts` | 列出 `hardware/model/specs/*.json` |
+| POST | `/v1/build` | body 为 `{ "spec": { ... } }` 或 `{ "file": "gear-blank.json" }`，返回包围盒、体积、面数与输出文件名 |
+| GET | `/v1/files/<name>` | 下载 `hardware/model/out/` 下的 step/stl/svg/scad（需鉴权） |
 
 ### WebSocket
 

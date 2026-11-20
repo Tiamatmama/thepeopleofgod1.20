@@ -134,8 +134,8 @@ class SandboxExec {
   constructor(options = {}) {
     this.projectRoot = options.projectRoot || path.join(__dirname, '..', '..');
     this.platform = options.platform || process.platform;
-    this.scriptPath = options.scriptPath || path.join(this.projectRoot, 'scripts', 'sandbox-run.ps1');
-    this.linuxScriptPath = options.linuxScriptPath || path.join(this.projectRoot, 'scripts', 'sandbox-run.sh');
+    this.scriptPath = options.scriptPath || path.join(this.projectRoot, 'scripts', 'windows', 'sandbox-run.ps1');
+    this.linuxScriptPath = options.linuxScriptPath || path.join(this.projectRoot, 'scripts', 'linux', 'sandbox-run.sh');
     this.tmpDir = options.tmpDir || path.join(this.projectRoot, 'data', 'sandbox-tmp');
     // 环境变量与可用性支持构造时注入，便于在任意平台做确定性测试
     this.env = options.env || process.env;
@@ -157,7 +157,7 @@ class SandboxExec {
     const credentialFile = env.SANDBOX_CREDENTIAL_FILE
       ? path.resolve(this.projectRoot, env.SANDBOX_CREDENTIAL_FILE)
       : path.join(this.projectRoot, 'data', 'sandbox-credential.json');
-    // 账户模式需要先跑 scripts/sandbox-setup.ps1（Windows）或 scripts/sandbox-setup.sh（Linux）。
+    // 账户模式需要先跑 scripts/windows/sandbox-setup.ps1（Windows）或 scripts/linux/sandbox-setup.sh（Linux）。
     // 凭据文件只在 Windows 上是强制的：Linux 用 sudo/setpriv 切用户，没有密码可存
     const mode = String(env.SANDBOX_MODE || 'account').toLowerCase();
     const credentialMissing = this.platform === 'win32'
@@ -315,12 +315,12 @@ class SandboxExec {
   channelHint(reason) {
     if (reason === 'credential_missing') {
       return this.platform === 'win32'
-        ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sandbox-setup.ps1'
-        : '沙箱凭据缺失，请先运行 sudo bash scripts/sandbox-setup.sh';
+        ? '凭据文件缺失，请以管理员身份重新运行 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\windows\\sandbox-setup.ps1'
+        : '沙箱凭据缺失，请先运行 sudo bash scripts/linux/sandbox-setup.sh';
     }
     return this.platform === 'win32'
       ? '沙箱不可用（脚本缺失或被关闭）'
-      : '沙箱不可用（sandbox-run.sh 缺失或未完成配置），请先运行 sudo bash scripts/sandbox-setup.sh';
+      : '沙箱不可用（sandbox-run.sh 缺失或未完成配置），请先运行 sudo bash scripts/linux/sandbox-setup.sh';
   }
 
   dangerousReason(command) {

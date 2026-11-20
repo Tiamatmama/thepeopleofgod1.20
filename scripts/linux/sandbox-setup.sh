@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # 一键配置 Linux 沙箱：建低权限用户 + 授权数据目录 + 配 sudoers。
-# 用法：sudo bash scripts/sandbox-setup.sh
+# 用法：sudo bash scripts/linux/sandbox-setup.sh
 # 幂等：重复执行不会破坏已有配置。
 
 set -eu
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "[错误] 需要 root，请用：sudo bash scripts/sandbox-setup.sh" >&2
+  echo "[错误] 需要 root，请用：sudo bash scripts/linux/sandbox-setup.sh" >&2
   exit 1
 fi
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SANDBOX_USER="${SANDBOX_USER:-pog_sandbox}"
 SANDBOX_GROUP="${SANDBOX_GROUP:-$SANDBOX_USER}"
 SERVER_USER="${SUDO_USER:-root}"
@@ -80,7 +80,7 @@ fi
 cat <<EOF
 
 === 完成 ===
-启动服务: bash scripts/start.sh
+启动服务: bash scripts/linux/start.sh
 验证沙箱: 在页面的代码执行里跑一条命令，或直接看服务日志
 关闭沙箱: 环境变量 SANDBOX_ENABLED=false
 放行宿主执行（危险，不推荐）: SANDBOX_ALLOW_HOST=true

@@ -51,6 +51,9 @@ dist/
 build/
 output/
 
+# 硬件建模产物（可由 specs 重建，体积大，不进版本库）
+hardware/model/out/
+
 # 测试覆盖率
 coverage/
 .nyc_output/

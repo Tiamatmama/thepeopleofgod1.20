@@ -8,6 +8,10 @@
     "start:mock": "node -r ./scripts/timeshift.js src/server/index.js",
     "dev": "nodemon src/server/index.js",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "hw:build": "node hardware/model/cli.js build",
+    "hw:list": "node hardware/model/cli.js list",
+    "hw:serve": "node hardware/model/cli.js serve",
+    "hw:design": "node hardware/design-agent/agent.js",
     "lint": "eslint src test scripts public && node scripts/check-circular.js && node scripts/check-layering.js",
     "check:circular": "node scripts/check-circular.js",
     "check:layering": "node scripts/check-layering.js"

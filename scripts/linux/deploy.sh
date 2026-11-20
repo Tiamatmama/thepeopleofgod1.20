@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# 切换到项目根目录（脚本位于 scripts/ 下）
-cd "$(dirname "$0")/.." || exit 1
+# 切换到项目根目录（脚本位于 scripts/linux/ 下）
+cd "$(dirname "$0")/../.." || exit 1
 
 echo "=== thepeopleofgod1.20 部署脚本 ==="
 echo ""

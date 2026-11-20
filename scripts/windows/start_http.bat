@@ -1,21 +1,24 @@
 @echo off
-title thepeopleofgod1.20 - Server (HTTP+HTTPS)
+title thepeopleofgod1.20 - Server (HTTP only)
 chcp 65001 >nul
 cls
 
 echo.
 echo ====================================
-echo   thepeopleofgod1.20 - Server
+echo   thepeopleofgod1.20 - HTTP only
 echo ====================================
 echo.
 
-cd /d "%~dp0.."
+cd /d "%~dp0..\.."
 
 rem 优先用系统 node；没装则回落包内 runtime\node.exe
 set "NODE_PATH="
 where node >nul 2>nul
 if not errorlevel 1 set "NODE_PATH=node"
 if not defined NODE_PATH if exist "runtime\node.exe" set "NODE_PATH=runtime\node.exe"
+
+REM HTTP only: listen on 41888, do NOT start HTTPS 41443
+set SERVER_MODE=http
 
 echo [1/3] Check Node.js...
 if not defined NODE_PATH (
@@ -40,10 +43,10 @@ if not exist "src\server\index.js" (
 echo OK: Project files found
 
 echo.
-echo [3/3] Starting server...
+echo [3/3] Starting server (HTTP only)...
 echo.
 echo Address: http://localhost:41888
-echo Control: %~dp0..\public\continue.html
+echo Note: HTTPS port is NOT started by this script
 echo.
 echo Press Ctrl+C to stop
 echo.
