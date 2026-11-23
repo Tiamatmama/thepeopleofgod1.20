@@ -9,12 +9,15 @@ const path = require('path');
 const { ToolRegistry } = require('../src/core/toolRegistry');
 
 // 造一个最小工作区：不启动 CodingCenter，只把 codeSearch 依赖的三个方法顶掉
-function makeRegistry(dir) {
+function makeRegistry(dir, runId = '') {
   const registry = Object.create(ToolRegistry.prototype);
-  registry.activeContext = { userId: 'u' };
+  registry.activeContext = { userId: 'u', runId };
   registry.coding = {
     taskDir: () => dir,
-    resolveInWorkspace: (userId, taskId, p) => ({ success: true, taskId, base: dir, path: path.resolve(dir, p) })
+    recordFileChange: () => {},
+    resolveInWorkspace: (userId, taskId, p) => ({
+      success: true, taskId, base: dir, rel: String(p), path: path.resolve(dir, p)
+    })
   };
   return registry;
 }
@@ -110,5 +113,117 @@ test('code_search：超长行只返回前 300 字', async () => {
   const dir = makeWorkspace({ 'a.txt': 'needle' + 'x'.repeat(600) + '\n' });
   const res = await makeRegistry(dir).codeSearch({ taskId: 't', pattern: 'needle' });
   assert.equal(res.results[0].text.length, 300);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_search：返回覆盖度字段，扫描完整时 complete=true 且无 warning', async () => {
+  const dir = makeWorkspace({ 'a.txt': 'needle\n' });
+  const res = await makeRegistry(dir).codeSearch({ taskId: 't', pattern: 'needle' });
+  assert.equal(res.complete, true);
+  assert.equal(res.warning, undefined);
+  assert.equal(res.filesTotal, res.filesScanned);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function numberedLines(n) {
+  return Array.from({ length: n }, (_, i) => `l${i + 1}`).join('\n');
+}
+
+test('code_read_range：返回 nextStart，同 run 重复读同一区间被拒绝', () => {
+  const dir = makeWorkspace({ 'a.txt': numberedLines(40) });
+  const reg = makeRegistry(dir, 'run1');
+  const first = reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 10 });
+  assert.equal(first.success, true);
+  assert.equal(first.nextStart, 11);
+  const again = reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 10 });
+  assert.equal(again.success, false);
+  assert.equal(again.repeated, true);
+  assert.equal(again.nextStart, 11);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_read_range：部分重叠只提示，不整段拒绝', () => {
+  const dir = makeWorkspace({ 'a.txt': numberedLines(40) });
+  const reg = makeRegistry(dir, 'run1');
+  reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 20 });
+  const second = reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 11, endLine: 30 });
+  assert.equal(second.success, true);
+  assert.equal(second.alreadyReadLines, 10);
+  assert.match(second.note, /nextStart=31/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_search：output_mode=files 只回路径', async () => {
+  const dir = makeWorkspace({ 'a.js': 'needle\n', 'b.js': 'needle\nneedle\n', 'c.txt': 'x' });
+  const res = await makeRegistry(dir).codeSearch({ taskId: 't', pattern: 'needle', output_mode: 'files' });
+  assert.equal(res.outputMode, 'files');
+  assert.deepEqual(res.files, ['a.js', 'b.js']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_search：output_mode=count 回每文件命中数', async () => {
+  const dir = makeWorkspace({ 'a.js': 'needle\nneedle\n', 'b.js': 'needle\n' });
+  const res = await makeRegistry(dir).codeSearch({ taskId: 't', pattern: 'needle', output_mode: 'count' });
+  assert.deepEqual(res.counts, [{ path: 'a.js', count: 2 }, { path: 'b.js', count: 1 }]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_search：offset 分页', async () => {
+  const dir = makeWorkspace({ 'a.txt': 'needle\nneedle\nneedle\n' });
+  const res = await makeRegistry(dir).codeSearch({ taskId: 't', pattern: 'needle', maxResults: 1, offset: 2 });
+  assert.equal(res.matchCount, 1);
+  assert.equal(res.results[0].line, 3);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_apply_patch：读后被外部改过就拒绝，重读后可改', () => {
+  const dir = makeWorkspace({ 'a.txt': 'hello\n' });
+  const reg = makeRegistry(dir, 'run1');
+  reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 10 });
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'hello world\n', 'utf8');
+  const blocked = reg.codeApplyPatch({
+    taskId: 't', path: 'a.txt', edits: [{ oldText: 'hello', newText: 'hi' }]
+  });
+  assert.equal(blocked.success, false);
+  assert.equal(blocked.stale, true);
+  // 重读最新内容后即可正常改
+  reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 5 });
+  const ok = reg.codeApplyPatch({
+    taskId: 't', path: 'a.txt', edits: [{ oldText: 'hello world', newText: 'hi world' }]
+  });
+  assert.equal(ok.success, true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_outline：Markdown 返回标题层级与行号，忽略代码块里的 #', async () => {
+  const dir = makeWorkspace({
+    'doc.md': '# A\ntext\n## B\n```\n# not a heading\n```\n### C\n'
+  });
+  const res = await makeRegistry(dir, 'run1').codeOutline({ taskId: 't', path: 'doc.md' });
+  assert.equal(res.success, true);
+  assert.equal(res.kind, 'markdown');
+  assert.deepEqual(res.items.map(i => [i.line, i.level, i.title]), [
+    [1, 1, 'A'],
+    [3, 2, 'B'],
+    [7, 3, 'C']
+  ]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_outline：不支持的文件类型明确报错，不瞎猜', async () => {
+  const dir = makeWorkspace({ 'a.bin': 'hello\n' });
+  const res = await makeRegistry(dir, 'run1').codeOutline({ taskId: 't', path: 'a.bin' });
+  assert.equal(res.success, false);
+  assert.match(res.error, /不支持的文件类型/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('code_read_range：没有 runId 时不拦截（面板手动重读）', () => {
+  const dir = makeWorkspace({ 'a.txt': numberedLines(30) });
+  const reg = makeRegistry(dir, '');
+  assert.equal(reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 10 }).success, true);
+  const again = reg.codeReadRange({ taskId: 't', path: 'a.txt', startLine: 1, endLine: 10 });
+  assert.equal(again.success, true);
+  assert.equal(again.nextStart, 11);
   fs.rmSync(dir, { recursive: true, force: true });
 });

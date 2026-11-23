@@ -16,10 +16,10 @@ node --test --test-concurrency=1 "test/**/*.test.js"   # 与 npm test 等价
 
 | 领域 | 测试文件 |
 |---|---|
-| 编码闭环 / Agent 集群 | `codingAutonomy` `codingBoard` `codingCompetition` `codingDiscussTrace` `codingDiscussUI` `codingE2E` `codingFleetManifest` `codingGit` `codingIdeation` `codingLoop` `codingMemory` `codingP1` `codingPhilosophy` `codingPlan` `codingPolicy` `codingProgress` `codingProjectMemory` `codingResume` `codingReviewUI` `codingStage` `codingWorkers` `agentFleet` `checkpointLog` `deploy` `healthCheck` `trajectory` `webCheck` `progressTracker` |
+| 编码闭环 / Agent 集群 | `codingAutonomy` `codingBoard` `codingCompetition` `codingDiscussTrace` `codingDiscussUI` `codingE2E` `codingFleetManifest` `codingGit` `codingIdeation` `codingLoop` `codingMemory` `codingSpec` `codingP1` `codingPhilosophy` `codingPlan` `codingPolicy` `codingProgress` `codingProjectMemory` `codingResume` `codingReviewUI` `codingStage` `codingWorkers` `agentFleet` `checkpointLog` `deploy` `healthCheck` `trajectory` `webCheck` `progressTracker` |
 | 记忆 / 自我 / 情绪 | `workingMemory` `memoryConsolidation` `memoryDedup` `memoryDedupWiring` `memoryFlushDirty` `memoryLifecycle` `memoryManage` `memoryMoodRecall` `memoryRecall` `memoryRem` `memoryScopeKey` `selfModel` `selfModelLifecycle` `mortality` `mortalityPrompt` `deviation` `emotionInternalSignal` `emotionLedgerTrim` `expressionProjection` `cide` `delayedRepairPrompt` `dialogueInternalBlocks` `historyBudget` |
 | 时间线 / 生活 | `timeline` `timelineView` `timelineWiring` `appointmentBook` `artifactDelivery` |
-| 对话 / 工具 | `toolRegistry` `autoDiagnose` `pinMemory` `readTools` `textGuard` `imageInput` `qqMessage` `usageStats` `relayAuthToken` |
+| 对话 / 工具 | `toolRegistry` `codeSearch`（含 code_read_range 防重复读） `autoDiagnose` `pinMemory` `readTools` `textGuard` `imageInput` `qqMessage` `usageStats` `relayAuthToken` |
 | 社交 / 人格 | `personaDistill` `personaEvolution` `plazaImpression` `autoToolStore` `skills`（在 codingIdeation 内） |
 | 存储 / 安全 | `atomicWrite` `storeGuard` `storeSchema` `writeLock` `authSecurity` `sandboxExec` `sandboxAgents` |
 | 学习 / 准入 | `learningRetrieval` `learningStore` `learningTask` `localVectorStore` `resourceGuard` `intake` |

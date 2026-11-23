@@ -518,7 +518,7 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'code_read_range',
-      description: '按行区间读工作区里的文件（防止整文件撑爆上下文）。startLine/endLine 从 1 开始。只读，免授权。',
+      description: '按行区间读工作区里的文件（防止整文件撑爆上下文）。startLine/endLine 从 1 开始。返回 nextStart（接着读的行号）；同一运行内重复读已读区间会被拒绝（repeated），请用 nextStart 继续。只读，免授权。',
       parameters: {
         type: 'object',
         properties: {
@@ -535,7 +535,7 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'code_search',
-      description: '在工作区内做正则/文本检索（ripgrep 语义），返回命中文件、行号与整行内容。默认不区分大小写；可用 glob 限定文件、context 带上下文。只读，免授权。',
+      description: '在工作区内做正则/文本检索（ripgrep 语义），返回命中文件、行号与整行内容。默认不区分大小写；可用 glob 限定文件、context 带上下文、output_mode 选 content/files/count、offset 分页。返回 complete/warning：超时未覆盖全部文件时 warning 会明确说结果不完整，别据此判定「没有」。只读，免授权。',
       parameters: {
         type: 'object',
         properties: {
@@ -545,7 +545,9 @@ const TOOL_DEFINITIONS = [
           glob: { type: 'string', description: '文件过滤，如 src/**/*.js 或 *.json，多个用逗号分隔' },
           caseSensitive: { type: 'boolean', description: '是否区分大小写，默认 false' },
           context: { type: 'integer', description: '命中行前后各带几行上下文，0–3，默认 0' },
-          maxResults: { type: 'integer', description: '最多返回命中数，默认 50，最大 200' }
+          maxResults: { type: 'integer', description: '最多返回命中数，默认 50，最大 200' },
+          output_mode: { type: 'string', enum: ['content', 'files', 'count'], description: 'content=命中行（默认）；files=只回文件路径；count=每文件命中数' },
+          offset: { type: 'integer', description: '跳过前 N 条命中（分页用），默认 0' }
         },
         required: ['taskId', 'pattern']
       }
@@ -601,6 +603,22 @@ const TOOL_DEFINITIONS = [
           maxFiles: { type: 'integer', description: '单次扫描的文件数上限，默认 3000，最大 8000；调小更快，调大覆盖更全' }
         },
         required: ['taskId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_outline',
+      description: '列出一个文件的「骨架」：Markdown 返回各级标题与行号，代码返回定义（函数/类/方法/常量）与行号。适合先看结构再定点读，避免长文档整段翻。先 code_outline，再 code_read_range。只读，免授权。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '工作区 id' },
+          path: { type: 'string', description: '相对工作区的文件路径' },
+          maxResults: { type: 'integer', description: '最多返回条数，默认 200，最大 500' }
+        },
+        required: ['taskId', 'path']
       }
     }
   },

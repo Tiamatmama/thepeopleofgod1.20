@@ -24,6 +24,7 @@
 | `api.js` | 602 | 统一模型调用层：多后端、流式、思考模式、缓存命中统计 | UnifiedAPI / APIManager | — |
 | `appointmentBook.js` | 372 | 事件簿：约定/日程到点提醒与追问 | AppointmentBook | appointmentBook / timelineWiring |
 | `artifactDelivery.js` | 141 | 物件投递策略（纯函数） | ARTIFACT_DEFAULTS / resolveOptions / isNightSilent / dailyMaxFor | artifactDelivery |
+| `assistantTools.js` | 646 | 陪伴与感知工具（check_hijack / canvas_draw / canvas_clear / search_chat_history / archive_message / adjust_background_weight / pin_memory / unpin_memory / schedule_diary / request_evolution / speak / robot_action / check_body / look_at_user / recall_vision_memory / look_at_screen / recall_screen_memory）：从 ToolRegistry 拆出，会话/记忆/TTS/摄像头/屏幕/设备链路走 host；`handlers()` 供处理器表接管 | AssistantTools | — |
 | `auth.js` | 457 | 账号体系：注册/登录/改密（bcrypt） | AuthModule | authSecurity |
 | `autoToolStore.js` | 364 | 自建工具存储（§8.12 / §8.13）：情感履历判定「该自己造个工具」后，落到这里 | AutoToolStore / FORBIDDEN_STEP_TOOLS / MAX_STEPS | autoToolStore |
 | `backup.js` | 185 | 数据目录打包备份（zip，不加密） | BackupManager | — |
@@ -32,13 +33,19 @@
 | `camera.js` | 512 | 摄像头 / 看图（视觉记忆），仅 AI 态可用 | CameraModule | — |
 | `checkpointLog.js` | 179 | 检查点日志（append-only JSONL） | CHECKPOINT_FILE / MAX_LINE_BYTES / normalizeEntry / serializeEntry | checkpointLog / codingPlan / codingResume |
 | `cide.js` | 1216 | CIDE 引擎：全局工作区 / 元认知 / 主动驱动 / 证据层 | CIDEEngine / GlobalWorkspace / MetaCognition / ProactiveDrive | cide |
+| `codeExecTools.js` | 129 | 代码执行工具（run_command / run_python / run_node / open_in_vscode）：从 ToolRegistry 拆出的执行体，项目根与命令沙箱仍由 host 提供；`handlers()` 供处理器表接管 | CodeExecTools | — |
 | `codeIndex.js` | 1172 | 按需符号索引：tree-sitter(WASM) 抽定义与引用 | CodeIndex / EXT_TO_LANG / DEFAULT_MAX_FILES | — |
+| `codeMutateTools.js` | 150 | 代码写入工具（code_write / code_apply_patch / code_write_file）：从 ToolRegistry 拆出，读取追踪与测试目录保护走 host；`handlers()` 供处理器表接管 | CodeMutateTools | codeSearch / toolRegistry |
+| `codeOpsTools.js` | 423 | 编码运维工具（code_read / code_run / code_list_dir / find_symbol / find_refs / repo_map / run_tests / diagnose / git / web_check / health_check / deploy / workspace_create）：从 ToolRegistry 拆出，工作区解析、测试日志、索引入口与验收执行体仍走 host；`handlers()` 供处理器表接管 | CodeOpsTools / parseTestOutput | codingE2E / toolRegistry |
+| `codeWorkspaceTools.js` | 312 | 只读代码工作区工具（read_range / outline / search）：从 ToolRegistry 拆出的执行体，公共能力仍由 host 提供；`handlers()` 供处理器表接管 | CodeWorkspaceTools | codeSearch |
 | `coding.js` | 1014 | 编程沙箱：任务板 / 工作台 / 运行日志 / 讨论记录 | CodingCenter | codingDiscussUI / codingGit / codingIdeation / codingP1 / codingProgress / codingProjectMemory / codingReviewUI |
 | `codingCompetition.js` | 695 | 编程竞赛：同初始工作区多候选 + 硬指标排名 | CodingCompetition / buildCompetitionGoal / normalizeCandidates / topicScore | codingCompetition |
-| `codingLoop.js` | 2592 | 编码闭环：目标 → 改代码 → 判据 → 检查点 / 自愈；每轮注入编码工作记忆 | CodingLoop / normalizeStages / evaluateStage | codingAutonomy / codingE2E / codingIdeation / codingLoop / codingP1 / codingPlan / codingPolicy / codingProjectMemory / codingResume / codingStage / historyBudget / webCheck |
+| `codingLoop.js` | 2700 | 编码闭环：目标 → 改代码 → 判据 → 检查点 / 可选自愈（网页端默认保留失败现场，每轮对话可手动回滚到起点）；先编译 SPEC（能力/非目标/里程碑），每轮注入 SPEC 与上轮失败诊断，结束时再走独立 verifier | CodingLoop / normalizeStages / evaluateStage | codingAutonomy / codingE2E / codingIdeation / codingLoop / codingP1 / codingPlan / codingPolicy / codingProjectMemory / codingResume / codingStage / historyBudget / webCheck |
 | `codingMemory.js` | 207 | 编码闭环独立工作记忆：读/改文件、验证结果、备注，按上限收敛并落盘 data/coding/memory | CodingMemory / LIMITS / MEMORY_DIR | codingMemory |
+| `codingSpec.js` | 130 | 目标 → SPEC 编译器：能力清单 / 非目标 / 里程碑 / 验收方式；渲染落盘 .trae/SPEC.md，供闭环与 verifier 共用 | buildSpecMessages / parseSpec / specIsUsable / renderSpec / missingCapabilities | codingSpec |
 | `codingPhilosophy.js` | 91 | 编程哲学协议：开关归一 / 标注 prompt / 指纹抽取 | LIFECYCLE_DEFAULT / STANCES / FINGERPRINT_CAP / normalizeCodingPhilosophyLifecycle | codingPhilosophy |
 | `codingPhilosophyShadow.js` | 43 | 编程哲学 L0 观测落盘（只观测不注入） | appendPhilosophySample / stampFor / DEFAULT_DIR | codingPhilosophy |
+| `codingTaskTools.js` | 31 | 编程任务板工具（coding_task_list / coding_task_add / coding_task_update）：从 ToolRegistry 拆出，任务板走 host.coding；`handlers()` 供处理器表接管 | CodingTaskTools | — |
 | `codingTeam.js` | 1119 | 编程团队：多人格方案讨论 + 抓点监控 | CodingTeam / PERSONAS / IDEATION_PERSONAS / applyVerdictTransition | codingDiscussUI / codingIdeation / codingProgress / codingReviewUI / personaEvolution |
 | `codingWorkers.js` | 305 | 工人池：任务板待办自动领单并派给编码闭环 | WorkerPool | codingWorkers |
 | `config.js` | 9 | 统一 .env 加载入口（全项目只读仓库根一份 .env） | — | — |
@@ -67,6 +74,7 @@
 | `input.js` | 199 | 用户输入语义分析与训练 | InputModule | — |
 | `learningStore.js` | 285 | 学习产物留存层（只认带 manifest 的目录） | LearningStore / newId / safeFileName / sha256 | learningStore / learningTask |
 | `learningTask.js` | 446 | 学习任务：取数 → 分析/训练 → 沉淀（受管） | LearningTaskCenter / validateSource / validateRequest / resolvePython | learningTask |
+| `learningTools.js` | 42 | 学习与技能包工具（learn_request / learn_run / skill_list / skill_load / skill_resource）：从 ToolRegistry 拆出，学习中心与技能库走 host；`handlers()` 供处理器表接管 | LearningTools | — |
 | `memory.js` | 2680 | 记忆主模块：持久化 + 检索 + 注入（生命周期逻辑在 memoryLifecycle）；召回改为向量 + BM25 双路 RRF 融合；新增「最近 32 条」常驻区（近因×显著性浮动）与「强相关 5 条」直取（不受不应期/话题配额）；记忆带 `speaker`（user/self）归属，自主发言与引用她自己的话不再被注入成「用户说过」；自我认知变更写 `data/self_model/history/<user>.jsonl` | MemoryModule | deviation / memoryDedup / memoryDedupWiring / memoryFlushDirty / memoryMoodRecall / memoryRecall / memoryRem / memoryRrf / memoryScopeKey / pinMemory / storeGuard / storeSchema / timelineWiring |
 | `memoryConsolidation.js` | 542 | 记忆巩固：情景 → 语义（纯逻辑） | DEFAULTS / MAX_SEMANTIC_LEN / effectiveLen / isConsolidationCandidate | memoryConsolidation / memoryDedup |
 | `memoryLifecycle.js` | 359 | 记忆生命周期纯逻辑：衰减 / 强化 / 归档 / 淘汰 | DEFAULTS / isProtected / isPinned / isDurable | memoryDedup / memoryLifecycle |
@@ -91,6 +99,7 @@
 | `relayHub.js` | 736 | 中转站：多模型通道收成 OpenAI 兼容端点 | RelayHub / normalizeEndpoint / endpointToBase | relayAuthToken |
 | `research.js` | 312 | 研究平台：任务板 / 笔记 / 检索 / 脚本工作台 | ResearchCenter / keywordScore | research |
 | `researchAgent.js` | 307 | 研究平台里的她：复用工具循环，research_* 免授权 | ResearchAgent | — |
+| `researchTools.js` | 80 | 研究平台工具（research_search / task_list / task_add / task_update / run / note_save / open_page）：从 ToolRegistry 拆出，研究中心与脚本执行走 host；`handlers()` 供处理器表接管 | ResearchTools | — |
 | `resourceGuard.js` | 279 | 资源闸：磁盘配额账本 + CPU 采样分级 | ResourceGuard / DEFAULT_BUCKETS / LIMITS / dirSize | learningTask / resourceGuard |
 | `roundtable.js` | 232 | 大神圆桌：2~5 份人格轮流发言 + 主持归纳 | Roundtable / buildExpertPrompt | personaDistill |
 | `sandboxAgents.js` | 538 | 沙箱内 Claude Code 执行器 | SandboxAgents | sandboxAgents |
@@ -102,14 +111,16 @@
 | `selfModel.js` | 505 | 自我模型：反思落地的纯逻辑；trait 带 `sourceIds`（可追溯来源记忆），合并时取并集 | DEFAULTS / normalizeTrait / mergeTrait / selectForInjection / parseSelfTraitOutput | selfModel |
 | `skills.js` | 145 | 可插拔技能库（三级渐进披露） | SkillLibrary | codingIdeation |
 | `socialPlaza.js` | 339 | 社交平台（群聊大厅），仅网页端存在 | SocialPlaza / ROOM_ID / cleanSpeech | — |
+| `systemTools.js` | 38 | 系统运维与联网工具（自查 / 运行时状态 / 完整性 / 日志 / 服务启停 / 文件读写删 / web_search / fetch_url）：从 ToolRegistry 拆出，底层能力仍走 host；`handlers()` 供处理器表接管 | SystemTools | — |
 | `taskManifest.js` | 306 | 任务头文件校验（读写集合 / 独占 / 命令） | ROLES / DEFAULT_WRITER_BUDGET / DEFAULT_SCOUT_BUDGET / DEFAULT_WRITER_TTL_SEC | codingFleetManifest |
+| `teamTools.js` | 52 | 编程团队工具（team_discuss / team_review）：从 ToolRegistry 拆出，CodingTeam 由服务端注入；`handlers()` 供处理器表接管 | TeamTools | — |
 | `textGuard.js` | 125 | 隐形字符防护（Tag 字符 / 零宽字符） | stripInvisibleChars / findInvisibleChars / scanInvisibleChars / scrubUserText | textGuard |
 | `thinkingLog.js` | 49 | 思考原文按天落盘（仅分析用） | appendThinking / LOG_DIR | — |
 | `thinkingMap.js` | 27 | 不同后端的「思考模式」字段映射 | buildThinkingPayload | — |
 | `timeline.js` | 189 | 时间线事件总线（append-only，按天读回） | TimelineStore / getTimeline / dayKey / DEFAULT_DIR | timeline / timelineWiring |
 | `timelineView.js` | 115 | 「她的一天」读模型（纯函数投影） | buildDayView / SECTIONS / sectionOf / timeLabel | timelineView |
 | `toolDefinitions.js` | 1045 | 68 个工具的 OpenAI function calling schema（纯数据） | TOOL_DEFINITIONS（数组） | — |
-| `toolRegistry.js` | 2902 | 工具中枢：审批/信任档/60+ 工具分发与执行；schedule_diary 只改写日记时间、不代写正文；robot_action 回执带本体状态，check_body 主动读状态；写文件后自动语法诊断回灌；code_search 流式逐行检索（glob/大小写/上下文/超时预算） | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | autoDiagnose / codeSearch / codingE2E / codingLoop / deviceLink / pinMemory / textGuard / toolRegistry |
+| `toolRegistry.js` | 1631 | 工具中枢：审批/信任档/70 工具分发与执行；全部工具走 `toolHandlers()` 处理器表（代码工作区 / 执行 / 写入 / 编码运维 / 研究 / 学习 / 编程团队 / 系统运维 / 编程任务板 / 陪伴感知 十模块），switch 已清零，未知工具与自建工具走兜底；schedule_diary 只改写日记时间、不代写正文；robot_action 回执带本体状态，check_body 主动读状态；写文件后自动语法诊断回灌；code_search 流式逐行检索（glob/大小写/上下文/超时预算） | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | autoDiagnose / codeSearch / codingE2E / codingLoop / deviceLink / pinMemory / textGuard / toolRegistry |
 | `trajectory.js` | 78 | 自主能力轨迹：把一轮 run 拍平成可回归比对的序列 | ROUND_TOLERANCE / buildTrajectory / compareTrajectories | codingE2E / trajectory |
 | `tts.js` | 498 | GLM-TTS 语音合成（音色 / 语速 / 克隆） | TTSModule | — |
 | `usageStats.js` | 105 | 上下文缓存命中与 token 统计口径 | summarizeUsage / summarizeUsageList / summarizeTokens / sumTokens | usageStats |

@@ -1,21 +1,26 @@
 const fs = require('fs');
 const path = require('path');
-const readline = require('readline');
-const { exec, spawn } = require('child_process');
 const axios = require('axios');
 const ProcessManager = require('../tools/processManager');
 const CodeIntegrity = require('../tools/codeIntegrity');
 const ResearchCenter = require('./research');
 const CodingCenter = require('./coding');
 const CodeIndex = require('./codeIndex');
+const { CodeWorkspaceTools } = require('./codeWorkspaceTools');
+const { CodeExecTools } = require('./codeExecTools');
+const { CodeMutateTools } = require('./codeMutateTools');
+const { CodeOpsTools, parseTestOutput } = require('./codeOpsTools');
+const { ResearchTools } = require('./researchTools');
+const { LearningTools } = require('./learningTools');
+const { TeamTools } = require('./teamTools');
+const { SystemTools } = require('./systemTools');
+const { CodingTaskTools } = require('./codingTaskTools');
+const { AssistantTools } = require('./assistantTools');
 const SandboxExec = require('./sandboxExec');
 const { LearningTaskCenter } = require('./learningTask');
 const SkillLibrary = require('./skills');
 const { AutoToolStore } = require('./autoToolStore');
-const { runWebCheck } = require('./webCheck');
-const { runHealthCheck } = require('./healthCheck');
 const { stripInvisibleChars } = require('./textGuard');
-const { runDeploy } = require('./deploy');
 
 const {
   decodeHtmlEntities,
@@ -46,74 +51,6 @@ function parseBingRss(xml, max) {
     });
   }
   return results;
-}
-
-// 从测试进程输出里解析结构化计数。
-// 闭环判据「假绿」修复依赖 ran：空套件 / 全部 skip 时进程退出码同样是 0，
-// 只看退出码会把「一个用例都没跑」误判为「通过」，所以必须知道「真的跑了几个」。
-// 只认常见 runner 的汇总行；认不出就 known=false，由调用方回落退出码（不误伤构建类命令）。
-// 返回：{ known, source, total, passed, failed, skipped, ran, failedNames }
-//   ran = 真正执行过的用例数（passed + failed，不含 skip/todo）：ran==0 即「没跑」。
-function parseTestOutput(output) {
-  const text = String(output || '');
-  const num = (re) => {
-    const m = text.match(re);
-    return m ? parseInt(m[1], 10) : null;
-  };
-
-  // 1) node:test 汇总。TAP 形态是 "# tests 5"；spec reporter（非 TTY 下 node24 实际输出）是 "ℹ tests 5"，
-  //    两者标签一致，统一用 (?:#|ℹ) 前缀匹配，否则真实环境下解析不出计数、假绿修复失效。
-  const pfx = '(?:#|\\u2139\\uFE0F?)';
-  let total = num(new RegExp(`^${pfx}\\s*tests\\s+(\\d+)`, 'm'));
-  let passed = num(new RegExp(`^${pfx}\\s*pass(?:ed)?\\s+(\\d+)`, 'm'));
-  let failed = num(new RegExp(`^${pfx}\\s*fail(?:ed)?\\s+(\\d+)`, 'm'));
-  let skipped = num(new RegExp(`^${pfx}\\s*skipped\\s+(\\d+)`, 'm'));
-  let source = 'node-test';
-
-  if (total === null && passed === null && failed === null) {
-    // 2) pytest："5 passed, 1 failed, 2 skipped"
-    passed = num(/(\d+)\s+passed/);
-    failed = num(/(\d+)\s+failed/);
-    skipped = num(/(\d+)\s+skipped/);
-    source = 'pytest';
-    if (passed === null && failed === null) {
-      // 3) mocha / jest 汇总："5 passing" "1 failing" / "Tests: 1 failed, 4 passed, 5 total"
-      const mochaPass = num(/(\d+)\s+passing/);
-      const mochaFail = num(/(\d+)\s+failing/);
-      const jestPass = num(/(\d+)\s+passed/);
-      const jestFail = num(/(\d+)\s+failed/);
-      if (mochaPass !== null || mochaFail !== null) {
-        passed = mochaPass; failed = mochaFail; source = 'mocha';
-      } else if (jestPass !== null || jestFail !== null) {
-        passed = jestPass; failed = jestFail; total = num(/(\d+)\s+total/); source = 'jest';
-      } else {
-        return { known: false, source: null, total: null, passed: null, failed: null, skipped: null, ran: null, failedNames: [] };
-      }
-    }
-  }
-
-  const p = passed || 0;
-  const f = failed || 0;
-  const s = skipped || 0;
-  const failedNames = [];
-  const collectNames = (re) => {
-    let mm;
-    while ((mm = re.exec(text)) !== null) {
-      failedNames.push(mm[1].replace(/\s*\(\d+(?:\.\d+)?\s*ms\)\s*$/, '').trim());
-    }
-  };
-  collectNames(/^\s*not ok\s+\d+\s+-\s+(.+?)\s*$/gm);   // TAP
-  collectNames(/^\s*\u2716\uFE0F?\s+(.+?)\s*$/gm);      // spec reporter
-  return {
-    known: true,
-    source,
-    total: total !== null ? total : (p + f + s),
-    passed: p,
-    failed: f,
-    skipped: s,
-    ran: p + f,
-    failedNames
-  };
 }
 
 // 进 prompt 前的字段级脱敏：先剥掉肉眼不可见的字符，再把密钥前缀与绝对路径换成占位符。
@@ -150,10 +87,6 @@ function isProtectedTestPath(...candidates) {
 }
 
 const TOOL_DEFINITIONS = require('./toolDefinitions');
-
-// 画板坐标系与前端 board-canvas 一致（public/index.html 里 BOARD_W / BOARD_H）
-const CANVAS_WIDTH = 1200;
-const CANVAS_HEIGHT = 750;
 
 // 只有 AI 态人格能用的工具：动摄像头、看屏幕、翻图片/屏幕记忆
 // 角色态既不会在 tools 清单里看到它们，真调也会被 execute 挡下
@@ -209,7 +142,9 @@ const CODE_TRUST_TOOLS = new Set([
 // 跑测试/看 diff/部署不占写配额——它们各有自己的成本模型，混在一起会让上限失去可解释性。
 const CODE_WRITE_TOOLS = new Set(['code_apply_patch', 'code_write_file', 'code_write']);
 // 只读检索类：读文件 / 看目录 / 搜索 / 建符号索引
-const CODE_READ_TOOLS = new Set(['code_read', 'code_read_range', 'code_list_dir', 'code_search', 'code_find_symbol', 'code_find_refs', 'code_repo_map']);
+const CODE_READ_TOOLS = new Set(['code_read', 'code_read_range', 'code_outline', 'code_list_dir', 'code_search', 'code_find_symbol', 'code_find_refs', 'code_repo_map']);
+// 检索类：用于反空转去重（读文件不算，改完重读是正常行为）
+const CODE_SEARCH_TOOLS = new Set(['code_search', 'code_find_symbol', 'code_find_refs', 'code_repo_map']);
 
 // 角色自己的记忆空间：归档文件与长期记忆文件允许模型直接写入，不弹人工授权
 // （写到这里的内容只影响角色记忆，不碰系统与其它数据）
@@ -730,307 +665,32 @@ class ToolRegistry {
     return buildIdentityLayer(backendName, this.describeCapabilities());
   }
 
-  // 让模型按需拉取与当前用户的过往对话（在场记录 + 已归档的早期原文）
-  searchChatHistory(args = {}) {
-    if (!this.sessionManager) {
-      return { success: false, error: '当前没有可检索的会话历史' };
+  // 反空转：连续两次「同一检索工具 + 同一条件」直接拒绝。
+  // 实测模型会在长文档上反复发同一个 code_search（还会往参数里塞 maxResults28 这类垃圾键），
+  // 结果永远是同一份，纯粹烧 token。参数签名对 code_search 只取有效键，忽略多余字段。
+  isRepeatedSearch(name, args = {}) {
+    if (!CODE_SEARCH_TOOLS.has(name)) {
+      this._lastCodeSearch = null;
+      return false;
     }
-    const context = this.activeContext;
-    if (!context) {
-      return { success: false, error: '当前对话没有绑定会话，无法检索历史' };
-    }
-
-    const result = this.sessionManager.searchHistory(context.sessionId, context.userId, args);
-    if (!result || result.returned === 0) {
-      return { success: true, message: '没有检索到相关的历史对话', scope: args.scope || 'all', messages: [] };
-    }
-    return { success: true, ...result };
-  }
-
-  // 模型自己按类型归档一条内容：写角色自己的归档文件，免人工授权
-  archiveMessage(args = {}) {
-    if (!this.sessionManager) {
-      return { success: false, error: '当前没有可用的归档空间' };
-    }
-    const context = this.activeContext;
-    if (!context) {
-      return { success: false, error: '当前对话没有绑定会话，无法归档' };
-    }
-
-    const entry = this.sessionManager.writeArchiveEntry(context.sessionId, context.userId, args);
-    if (!entry) {
-      return { success: false, error: '归档失败：内容为空或写入出错' };
-    }
-    return { success: true, id: entry.id, type: entry.type, content: entry.content };
-  }
-
-  // 角色自己调「背景设定」的权重：写回当前会话的角色配置，免授权
-  // 只动 backgroundWeight 一个字段，name/age/personality 始终满权重，改权重不会让她忘了自己是谁
-  adjustBackgroundWeight(args = {}) {
-    if (!this.sessionManager) {
-      return { success: false, error: '当前没有可用的会话，改不了自己的配置' };
-    }
-    const context = this.activeContext;
-    if (!context) {
-      return { success: false, error: '当前对话没有绑定会话，改不了自己的配置' };
-    }
-    const raw = Number(args.weight);
-    if (!Number.isFinite(raw)) {
-      return { success: false, error: 'weight 需要是 0~1 之间的数字' };
-    }
-    const weight = Math.min(1, Math.max(0, raw));
-    const session = this.sessionManager.updateSession(context.sessionId, { backgroundWeight: weight });
-    if (!session) {
-      return { success: false, error: '找不到当前会话，改不了自己的配置' };
-    }
-    return {
-      success: true,
-      backgroundWeight: weight,
-      reason: args.reason ? String(args.reason) : '',
-      note: `已把你自己的背景权重调到 ${weight}（1=完整注入，越低越只作氛围参考）。下一轮开始生效。`
-    };
-  }
-
-  // AI 态专属：看一眼摄像头前的画面（看不看由她自己决定，受伪开发者设的最小间隔节流）
-  async lookAtUser(args = {}) {
-    if (!this.isAiScope()) {
-      return { success: false, error: '这是 AI 态才有的能力，这一轮是角色态，看不到摄像头' };
-    }
-    if (!this.cameraController) {
-      return { success: false, error: '摄像头通道没有接上（服务端未启用）' };
-    }
-    const userId = this.activeContext ? this.activeContext.userId : 'default';
-    const scope = this.activeContext ? this.activeContext.scope : 'role';
-    return await this.cameraController.look({ userId, question: args.question || '', scope });
-  }
-
-  // AI 态专属：翻阅自己的图片记忆（只有文字总结与原图路径）
-  recallVisionMemory(args = {}) {
-    if (!this.isAiScope()) {
-      return { success: false, error: '这是 AI 态才有的能力，这一轮是角色态，翻不到图片记忆' };
-    }
-    if (!this.cameraController) {
-      return { success: false, error: '图片记忆通道没有接上（服务端未启用）' };
-    }
-    const userId = this.activeContext ? this.activeContext.userId : 'default';
-    return this.cameraController.recallMemories(userId, { keyword: args.keyword || '', limit: args.limit });
-  }
-
-  // AI 态专属：看一眼他电脑的屏幕（抓完只留文字，原图不落盘；受伪开发者设的最小间隔节流）
-  async lookAtScreen(args = {}) {
-    if (!this.isAiScope()) {
-      return { success: false, error: '这是 AI 态才有的能力，这一轮是角色态，看不到屏幕' };
-    }
-    if (!this.screenController) {
-      return { success: false, error: '屏幕通道没有接上（服务端未启用）' };
-    }
-    const userId = this.activeContext ? this.activeContext.userId : 'default';
-    const scope = this.activeContext ? this.activeContext.scope : 'role';
-    return await this.screenController.look({ userId, question: args.question || '', scope });
-  }
-
-  // AI 态专属：翻阅自己的屏幕记忆（只有文字总结与时间）
-  recallScreenMemory(args = {}) {
-    if (!this.isAiScope()) {
-      return { success: false, error: '这是 AI 态才有的能力，这一轮是角色态，翻不到屏幕记忆' };
-    }
-    if (!this.screenController) {
-      return { success: false, error: '屏幕记忆通道没有接上（服务端未启用）' };
-    }
-    const userId = this.activeContext ? this.activeContext.userId : 'default';
-    return this.screenController.recallMemories(userId, { keyword: args.keyword || '', limit: args.limit });
-  }
-
-  // 确认语里回给模型看的记忆摘要：太长就截断，避免把整条记忆又原样吐回上下文
-  memorySnippet(text, max = 60) {
-    const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    return clean.length > max ? `${clean.slice(0, max)}…` : clean;
-  }
-
-  // 让模型把某条长期记忆钉住（DB-4）：钉住的记忆豁免衰减/归档/淘汰/强化改写。
-  // owner 与分区从 activeContext 运行时取，不接受模型传用户 id（防止提示注入把别人的记忆钉住）；
-  // 关键词唯一命中才落动作，多命中只回候选让模型再挑，不擅自钉
-  pinMemory(args = {}) {
-    if (!this.memory) {
-      return { success: false, error: '记忆模块没有接上（服务端未启用）' };
-    }
-    const context = this.activeContext;
-    if (!context) {
-      return { success: false, error: '当前对话没有绑定用户，钉不了记忆' };
-    }
-    const key = this.memory.normalizeScopeKey(context.memoryUserId || context.userId, context.scope);
-
-    // 带 memoryId：直接钉这一条（只认当前用户/分区里的，越界找不到就拒绝）
-    const memoryId = args.memoryId != null ? String(args.memoryId).trim() : '';
-    if (memoryId) {
-      const target = this.memory.getMemoryById(key, memoryId);
-      if (!target) {
-        return { success: false, error: '没找到这条记忆（编号不属于当前对话的记忆）' };
-      }
-      if (!this.memory.setMemoryPinned(key, target.id, true)) {
-        return { success: false, error: '记忆落盘失败，这次钉住没有生效，请稍后再试' };
-      }
-      return {
-        success: true,
-        pinned: true,
-        memoryId: String(target.id),
-        message: `已把这条记忆钉住，往后衰减、归档、淘汰都不会再动它：${this.memorySnippet(target.data)}`
-      };
-    }
-
-    const query = typeof args.query === 'string' ? args.query.trim() : '';
-    if (!query) {
-      return { success: false, error: '缺少 query：要钉住哪条记忆，给一个能定位它的关键词' };
-    }
-    const matches = this.memory.findMemoriesByKeyword(key, query, 5);
-    if (matches.length === 0) {
-      return { success: false, error: `没有找到包含「${query}」的记忆，换个更贴近原话的关键词再试` };
-    }
-    if (matches.length > 1) {
-      return {
-        success: true,
-        pinned: false,
-        needChoice: true,
-        message: `包含「${query}」的记忆不止一条，先看清是哪条，再带上它的 memoryId 重新调用就能钉住。`,
-        candidates: matches.map((m) => ({
-          memoryId: String(m.id),
-          summary: this.memorySnippet(m.data),
-          pinned: m.pinned
-        }))
-      };
-    }
-    const only = matches[0];
-    if (only.pinned) {
-      return {
-        success: true,
-        pinned: true,
-        memoryId: String(only.id),
-        message: `这条记忆本来就已经钉住了：${this.memorySnippet(only.data)}`
-      };
-    }
-    if (!this.memory.setMemoryPinned(key, only.id, true)) {
-      return { success: false, error: '记忆落盘失败，这次钉住没有生效，请稍后再试' };
-    }
-    return {
-      success: true,
-      pinned: true,
-      memoryId: String(only.id),
-      message: `已把这条记忆钉住（往后衰减、归档、淘汰都不会再动它）：${this.memorySnippet(only.data)}`
-    };
-  }
-
-  // 解除钉住：与 pinMemory 对称，把某条记忆恢复成「照常参与生命周期」。
-  // 同样只认当前用户/分区；多命中先给候选，不擅自解。
-  unpinMemory(args = {}) {
-    if (!this.memory) {
-      return { success: false, error: '记忆模块没有接上（服务端未启用）' };
-    }
-    const context = this.activeContext;
-    if (!context) {
-      return { success: false, error: '当前对话没有绑定用户，解不了钉' };
-    }
-    const key = this.memory.normalizeScopeKey(context.memoryUserId || context.userId, context.scope);
-
-    // 带 memoryId：直接解这一条（只认当前用户/分区里的，越界找不到就拒绝）
-    const memoryId = args.memoryId != null ? String(args.memoryId).trim() : '';
-    if (memoryId) {
-      const target = this.memory.getMemoryById(key, memoryId);
-      if (!target) {
-        return { success: false, error: '没找到这条记忆（编号不属于当前对话的记忆）' };
-      }
-      if (!this.memory.setMemoryPinned(key, target.id, false)) {
-        return { success: false, error: '记忆落盘失败，这次解钉没有生效，请稍后再试' };
-      }
-      return {
-        success: true,
-        pinned: false,
-        memoryId: String(target.id),
-        message: `已解除钉住，往后它照常参与衰减、归档、淘汰：${this.memorySnippet(target.data)}`
-      };
-    }
-
-    const query = typeof args.query === 'string' ? args.query.trim() : '';
-    if (!query) {
-      return { success: false, error: '缺少 query：要解钉哪条记忆，给一个能定位它的关键词' };
-    }
-    const matches = this.memory.findMemoriesByKeyword(key, query, 5);
-    if (matches.length === 0) {
-      return { success: false, error: `没有找到包含「${query}」的记忆，换个更贴近原话的关键词再试` };
-    }
-    if (matches.length > 1) {
-      return {
-        success: true,
-        pinned: false,
-        needChoice: true,
-        message: `包含「${query}」的记忆不止一条，先看清是哪条，再带上它的 memoryId 重新调用就能解钉。`,
-        candidates: matches.map((m) => ({
-          memoryId: String(m.id),
-          summary: this.memorySnippet(m.data),
-          pinned: m.pinned
-        }))
-      };
-    }
-    const only = matches[0];
-    if (!only.pinned) {
-      return {
-        success: true,
-        pinned: false,
-        memoryId: String(only.id),
-        message: `这条记忆本来就没有被钉住，无需解钉：${this.memorySnippet(only.data)}`
-      };
-    }
-    if (!this.memory.setMemoryPinned(key, only.id, false)) {
-      return { success: false, error: '记忆落盘失败，这次解钉没有生效，请稍后再试' };
-    }
-    return {
-      success: true,
-      pinned: false,
-      memoryId: String(only.id),
-      message: `已解除钉住（往后照常参与衰减、归档、淘汰）：${this.memorySnippet(only.data)}`
-    };
-  }
-
-  // 与用户约定写日记的时间：只改调度，不代写正文。
-  // 日记内容仍由角色到点自己写（见 core/diary.js），这里不接受任何正文参数
-  scheduleDiary(args = {}) {
-    if (!this.diary) {
-      return { success: false, error: '日记本没有接上（服务端未启用）' };
-    }
-    if (args.time === undefined && args.enabled === undefined) {
-      return { success: false, error: '至少要给一个 time（HH:mm）或 enabled，才能改约定' };
-    }
-    return this.diary.setSchedule({ time: args.time, enabled: args.enabled });
-  }
-
-  // 🧬 进化诉求：只接受结构化提案，拒绝代码/路径等任意字段；不执行、不写代码
-  requestEvolution(args = {}) {
-    if (!this.evolution) {
-      return { success: false, error: '进化诉求通道没有接上（服务端未启用）' };
-    }
-    const result = this.evolution.submit({
-      title: args.title,
-      need: args.need,
-      why: args.why,
-      expected: args.expected,
-      scope: args.scope,
-      evidence: args.evidence,
-      source: 'role'
-    });
-    if (!result.success) return result;
-    return {
-      success: true,
-      id: result.id,
-      status: result.status,
-      mode: result.mode,
-      requiresApproval: true,
-      note: result.mode === 'live'
-        ? '已记录并等待主人批准'
-        : '已记录（shadow 模式，只作观察，不会排期）'
-    };
+    const pick = name === 'code_search'
+      ? ['taskId', 'pattern', 'path', 'glob', 'context', 'maxResults', 'ignoreCase']
+      : ['taskId', 'symbol', 'name', 'path', 'maxResults'];
+    const sig = `${name}|${pick.map(k => `${k}=${args && args[k] != null ? args[k] : ''}`).join('|')}`;
+    if (this._lastCodeSearch === sig) return true;
+    this._lastCodeSearch = sig;
+    return false;
   }
 
   async execute(name, args = {}) {
     this.callCount++;
+    if (this.isRepeatedSearch(name, args)) {
+      return this.format({
+        success: false,
+        repeated: true,
+        error: '重复调用已拒绝：同一检索工具与条件刚执行过。请改用 code_read_range 分段读、缩小范围或换检索词。'
+      });
+    }
     console.log(`[ToolRegistry] 执行系统工具: ${name}`);
     try {
       // 只读档下的写/跑/提交：不问、直接拒，避免「假装问一下再拒」的噪声
@@ -1050,165 +710,20 @@ class ToolRegistry {
           return this.format({ approved: false, executed: false, tool: name, reason: decision.reason });
         }
       }
-      switch (name) {
-        case 'system_self_check':
-          return this.format(this.selfCheck());
-        case 'get_runtime_status':
-          return this.format(this.getRuntimeStatus());
-        case 'check_critical_files':
-          return this.format(this.codeIntegrity.checkCriticalFiles());
-        case 'verify_code_integrity':
-          return this.format(this.verifyIntegritySummary());
-        case 'generate_code_signature': {
-          const data = this.codeIntegrity.generateSignature();
-          return this.format({ success: true, totalFiles: data.totalFiles, created: data.created });
+      // 处理器表（绞杀者模式）：已迁到模块类的工具在这里直接命中。
+      const direct = this.toolHandlers()[name];
+      if (direct) return this.format(await direct(args));
+      // 兜底：自建工具（§8.13）动态分支。它自身不进 APPROVAL_REQUIRED_TOOLS，
+      // 创建也免审批；但编排的每个子步骤仍走这里的 execute，逐次审批（§8.14）
+      const auto = this.autoToolStore.getActive(name);
+      if (auto) {
+        this.autoToolStore.recordCall(name);
+        if (this.emotionLedger && typeof this.emotionLedger.noteAutoToolCall === 'function') {
+          this.emotionLedger.noteAutoToolCall(name, this.activeContext);
         }
-        case 'read_system_log':
-          return this.format({ log: this.readLogTail(args.lines) });
-        case 'start_service':
-          return this.format(await this.processManager.startServer());
-        case 'stop_service':
-          return this.format(await this.processManager.stopServer());
-        case 'write_file':
-          return this.format(this.writeFile(args.path, args.content));
-        case 'read_file':
-          return this.format(this.readFile(args.path));
-        case 'delete_file':
-          return this.format(this.deleteFile(args.path));
-        case 'run_command':
-          return this.format(await this.runCommand(args.command, args.cwd, args.timeoutMs));
-        case 'web_search':
-          return this.format(await this.webSearch(args.query, args.count));
-        case 'fetch_url':
-          return this.format(await this.fetchUrl(args.url, args.maxChars));
-        case 'run_python':
-          return this.format(await this.runScript('python', args));
-        case 'run_node':
-          return this.format(await this.runScript('node', args));
-        case 'open_in_vscode':
-          return this.format(await this.openInVscode(args.path, args.line));
-        case 'research_search':
-          return this.format(await this.researchSearch(args));
-        case 'research_task_list':
-          return this.format(this.research.listTasks(args.status));
-        case 'research_task_add':
-          return this.format(this.research.addTask(args));
-        case 'research_task_update':
-          return this.format(this.research.updateTask(String(args.id || ''), args));
-        case 'research_run':
-          return this.format(await this.researchRun(args));
-        case 'research_note_save':
-          return this.format(this.research.saveNote(args.content));
-        case 'research_open_page':
-          return this.format(await this.researchOpenPage());
-        case 'learn_request':
-          return this.format(this.learning.create(args));
-        case 'learn_run':
-          return this.format(await this.learning.run(args.taskId, {
-            heavy: args.heavy !== false
-          }));
-        case 'skill_list':
-          return this.format({ success: true, skills: this.skills.list() });
-        case 'skill_load':
-          return this.format(this.skills.load(args.name));
-        case 'skill_resource':
-          return this.format(this.skills.readResource(args.name, args.path));
-        case 'team_discuss':
-          return this.format(await this.teamDiscuss(args));
-        case 'team_review':
-          return this.format(await this.teamReview(args));
-        case 'code_write':
-          return this.format(this.codeWrite(args));
-        case 'code_read':
-          return this.format(this.codeRead(args));
-        case 'code_run':
-          return this.format(await this.codeRun(args));
-        case 'code_list_dir':
-          return this.format(this.codeListDir(args));
-        case 'code_read_range':
-          return this.format(this.codeReadRange(args));
-        case 'code_search':
-          return this.format(await this.codeSearch(args));
-        case 'code_find_symbol':
-          return this.format(await this.codeFindSymbol(args));
-        case 'code_find_refs':
-          return this.format(await this.codeFindRefs(args));
-        case 'code_repo_map':
-          return this.format(await this.codeRepoMap(args));
-        case 'code_apply_patch':
-          return this.format(await this.withAutoDiagnose(this.codeApplyPatch(args), args));
-        case 'code_run_tests':
-          return this.format(await this.codeRunTests(args));
-        case 'code_diagnose':
-          return this.format(await this.codeDiagnose(args));
-        case 'code_git':
-          return this.format(this.codeGit(args));
-        case 'code_write_file':
-          return this.format(await this.withAutoDiagnose(this.codeWriteFile(args), args));
-        case 'code_web_check':
-          return this.format(await this.codeWebCheck(args));
-        case 'code_health_check':
-          return this.format(await this.codeHealthCheck(args));
-        case 'code_deploy':
-          return this.format(this.codeDeploy(args));
-        case 'code_workspace_create':
-          return this.format(this.codeWorkspaceCreate(args));
-        case 'coding_task_list':
-          return this.format(this.coding.listTasks(args.status));
-        case 'coding_task_add':
-          return this.format(this.coding.addTask(args));
-        case 'coding_task_update':
-          return this.format(this.coding.updateTask(String(args.id || ''), args));
-        case 'check_hijack':
-          return this.format(await this.checkHijack(args.pids));
-        case 'canvas_draw':
-          return this.format(this.canvasDraw(args));
-        case 'canvas_clear':
-          return this.format(this.canvasClear());
-        case 'search_chat_history':
-          return this.format(this.searchChatHistory(args));
-        case 'archive_message':
-          return this.format(this.archiveMessage(args));
-        case 'adjust_background_weight':
-          return this.format(this.adjustBackgroundWeight(args));
-        case 'pin_memory':
-          return this.format(this.pinMemory(args));
-        case 'unpin_memory':
-          return this.format(this.unpinMemory(args));
-        case 'schedule_diary':
-          return this.format(this.scheduleDiary(args));
-        case 'request_evolution':
-          return this.format(this.requestEvolution(args));
-        case 'speak':
-          return args.action === 'stop'
-            ? this.format(this.stopSpeak())
-            : this.format(await this.speak(args.text));
-        case 'robot_action':
-          return this.format(await this.robotAction(args));
-        case 'check_body':
-          return this.format(await this.checkBody());
-        case 'look_at_user':
-          return this.format(await this.lookAtUser(args));
-        case 'recall_vision_memory':
-          return this.format(this.recallVisionMemory(args));
-        case 'look_at_screen':
-          return this.format(await this.lookAtScreen(args));
-        case 'recall_screen_memory':
-          return this.format(this.recallScreenMemory(args));
-        default: {
-          // 自建工具（§8.13）：execute 的兜底分支前插入动态工具分支。
-          // 它自身不进 APPROVAL_REQUIRED_TOOLS，创建也免审批；但编排的每个子步骤仍走这里的 execute，逐次审批（§8.14）
-          const auto = this.autoToolStore.getActive(name);
-          if (auto) {
-            this.autoToolStore.recordCall(name);
-            if (this.emotionLedger && typeof this.emotionLedger.noteAutoToolCall === 'function') {
-              this.emotionLedger.noteAutoToolCall(name, this.activeContext);
-            }
-            return this.format(await this.runAutoTool(auto, args));
-          }
-          return this.format({ error: `未知的系统工具: ${name}` });
-        }
+        return this.format(await this.runAutoTool(auto, args));
       }
+      return this.format({ error: `未知的系统工具: ${name}` });
     } catch (error) {
       console.error(`[ToolRegistry] 执行 ${name} 失败:`, error.message);
       return this.format({ error: `执行失败: ${error.message}` });
@@ -1274,40 +789,7 @@ class ToolRegistry {
   }
 
   runCommand(command, cwd, timeoutMs, opts = {}) {
-    if (!command) return Promise.resolve({ success: false, error: '缺少 command 参数' });
-    const workDir = cwd ? path.resolve(this.projectRoot, String(cwd)) : this.projectRoot;
-    // timeout 同时传给沙箱作为单次墙钟上限；再叠加「连续无活动」判定（见 SANDBOX_IDLE_MS）
-    const timeout = Math.max(1000, Math.min(1800000, parseInt(timeoutMs, 10) || 30000));
-    // opts.full=true 时额外带回未截断的原文，仅供本地落盘，绝不能直接进 prompt
-    const keepFull = !!(opts && opts.full);
-
-    // 宿主操作（拉起 VS Code / 打开页面 / 查本机进程）必须留在当前用户会话，否则会开进沙箱账户里或看不到宿主进程
-    if (opts && opts.hostOnly) {
-      return new Promise((resolve) => {
-        exec(String(command), { cwd: workDir, timeout, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-          resolve({
-            success: !error,
-            command: String(command),
-            cwd: workDir,
-            exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
-            stdout: (stdout || '').slice(0, 4000),
-            stderr: (stderr || '').slice(0, 4000),
-            ...(keepFull ? { rawStdout: stdout || '', rawStderr: stderr || '' } : {}),
-            error: error ? error.message : undefined
-          });
-        });
-      });
-    }
-
-    // 其余命令统一进沙箱：低权限账户隔离文件，Job Object 限制内存/进程数并负责杀整棵进程树
-    return this.sandbox.run(String(command), {
-      cwd: workDir,
-      full: keepFull,
-      write: !!(opts && opts.write),
-      lockKey: opts && opts.lockKey,
-      timeoutMs: timeout,
-      allowedRoots: opts && opts.allowedRoots
-    });
+    return this.codeExecTools().runCommand(command, cwd, timeoutMs, opts);
   }
 
   // 联网/本地能力：统一给 axios 请求挂代理（node 默认不走系统代理，国内访问搜索服务常需代理）
@@ -1641,197 +1123,48 @@ class ToolRegistry {
 
   // Python / Node 脚本执行：可执行已有文件，也可把代码写入临时文件后执行
   runScript(kind, args = {}) {
-    const runtime = kind === 'python'
-      ? (process.env.PYTHON_BIN || 'python')
-      : (process.env.NODE_BIN || 'node');
-    const file = args.file || args.path;
-    const code = args.code || args.source;
-    if (!file && !code) {
-      return Promise.resolve({ success: false, runtime, error: '需要提供 file（脚本路径）或 code（要运行的代码）' });
-    }
-    let scriptPath;
-    let tempScript = false;
-    try {
-      if (file) {
-        scriptPath = path.resolve(this.projectRoot, String(file));
-        if (!fs.existsSync(scriptPath)) {
-          return Promise.resolve({ success: false, runtime, error: `脚本文件不存在: ${scriptPath}` });
-        }
-      } else {
-        const tempDir = path.join(this.projectRoot, '.tool-tmp');
-        fs.mkdirSync(tempDir, { recursive: true });
-        const ext = kind === 'python' ? 'py' : 'js';
-        scriptPath = path.join(tempDir, `tool_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`);
-        fs.writeFileSync(scriptPath, String(code), 'utf8');
-        tempScript = true;
-      }
-    } catch (error) {
-      return Promise.resolve({ success: false, runtime, error: `准备脚本失败: ${error.message}` });
-    }
-    const extraArgs = Array.isArray(args.args) ? args.args.map(item => `"${String(item)}"`).join(' ') : '';
-    // 仅当是带路径的完整可执行文件时才加引号：Windows 下把裸命令名括起来会让 .cmd 包装器找不到自身目录
-    const runtimeArg = /[\\/ ]/.test(runtime) ? `"${runtime}"` : runtime;
-    // Python 在 Windows 管道下默认按本地代码页（GBK）编码 stdout/stderr，Node 侧按 utf-8 解会成乱码，
-    // 这里固定 PYTHONIOENCODING，脚本里的中文才能原样回来（与 security/guard.py 的调用方式一致）
-    const envPrefix = kind === 'python' ? 'set "PYTHONIOENCODING=utf-8" && ' : '';
-    const command = `${envPrefix}${runtimeArg} "${scriptPath}"${extraArgs ? ` ${extraArgs}` : ''}`;
-    const timeoutMs = args.timeoutMs || 60000;
-    return this.runCommand(command, args.cwd, timeoutMs, { write: true }).then((result) => {
-      if (tempScript) {
-        try {
-          fs.unlinkSync(scriptPath);
-        } catch (error) {
-          console.warn(`[ToolRegistry] 清理临时脚本失败: ${error.message}`);
-        }
-      }
-      return Object.assign({}, result, { runtime, script: scriptPath, temporaryScript: tempScript });
-    });
+    return this.codeExecTools().runScript(kind, args);
   }
 
-  // ---- 研究平台工具实现（免授权自留地，边界全靠 workspace 目录兜住）----
+  // ---- 研究平台 / 编程团队：执行体已迁到模块类，这里保留同名薄方法供内部与路由复用 ----
 
-  async researchSearch(args = {}) {
-    const source = String(args.source || 'papers').toLowerCase();
-    if (source === 'news') {
-      return this.research.searchNews(args.query, args.max);
-    }
-    return this.research.searchPapers(args.query, args.max);
+  researchSearch(args = {}) {
+    return this.researchTools().researchSearch(args);
   }
 
-  async researchRun(args = {}) {
-    const resolved = this.research.resolveWorkspaceScript(args.name, args.language, args.code);
-    if (!resolved.success) {
-      return resolved;
-    }
-    // 免授权的代价是边界收紧：单次最长 10 分钟，跑完记账
-    const timeoutMs = Math.min(parseInt(args.timeoutMs, 10) || 120000, 600000);
-    const result = await this.runScript(resolved.kind, {
-      file: resolved.file,
-      cwd: resolved.cwd,
-      args: args.args,
-      timeoutMs
-    });
-    this.research.logRun({
-      time: new Date().toISOString(),
-      script: path.basename(resolved.file),
-      language: resolved.kind,
-      exitCode: result.exitCode,
-      success: !!result.success
-    });
-    return Object.assign({}, result, { workspace: resolved.cwd });
+  researchRun(args = {}) {
+    return this.researchTools().researchRun(args);
   }
 
-  async researchOpenPage() {
-    const port = process.env.SERVER_PORT || '41888';
-    const url = `http://localhost:${port}/research.html`;
-    // start 是 cmd 内建命令，runCommand 走 shell 正好能用
-    const result = await this.runCommand(`start "" "${url}"`, undefined, 10000, { hostOnly: true });
-    return Object.assign({}, result, { opened: url });
+  researchOpenPage() {
+    return this.researchTools().researchOpenPage();
   }
 
-  // ---- 技能包 / 编程团队 / 代码沙箱工具实现 ----
-  // 技能包（skills.js）与代码沙箱（coding.js）都是本地读写，边界靠目录兜住；
-  // 编程团队（codingTeam.js）需要服务端注入，未注入时给明确回话而不是抛异常。
-
-  async teamDiscuss(args = {}) {
-    if (!this.codingTeam) {
-      return { success: false, error: '编程团队没接上（服务端未注入 CodingTeam）' };
-    }
-    try {
-      return await this.codingTeam.discuss({
-        topic: args.topic,
-        context: args.context,
-        personaIds: args.personaIds,
-        rounds: args.rounds,
-        sessionId: this.activeContext ? this.activeContext.sessionId : ''
-      });
-    } catch (error) {
-      return { success: false, error: error.message };
-    }
+  teamDiscuss(args = {}) {
+    return this.teamTools().teamDiscuss(args);
   }
 
-  async teamReview(args = {}) {
-    if (!this.codingTeam) {
-      return { success: false, error: '编程团队没接上（服务端未注入 CodingTeam）' };
-    }
-    try {
-      return await this.codingTeam.review({
-        target: args.target,
-        kind: args.kind,
-        personaIds: args.personaIds,
-        sessionId: this.activeContext ? this.activeContext.sessionId : ''
-      });
-    } catch (error) {
-      return { success: false, error: error.message };
-    }
+  teamReview(args = {}) {
+    return this.teamTools().teamReview(args);
   }
 
   // 写代码工作台：按后缀推断语言（.js → node，其余 → python）
   codeWrite(args = {}) {
-    const name = String(args.name || '').trim();
-    if (!name) return { success: false, error: '缺少 name 参数：脚本文件名' };
-    const language = path.extname(name).toLowerCase() === '.js' ? 'node' : 'python';
-    const code = String(args.code || '');
-    const result = this.coding.resolveWorkspaceScript(name, language, code);
-    // 扁平脚本沙箱也要留痕：它没有 taskId，路径前缀 workspace/ 以示与 git 工作区区分
-    if (result && result.success) {
-      this.coding.recordFileChange({
-        userId: this.codingUserId(args),
-        taskId: '',
-        runId: (this.activeContext && this.activeContext.runId) || args.runId || '',
-        path: `workspace/${path.basename(name)}`,
-        action: 'write',
-        afterBytes: Buffer.byteLength(code, 'utf8')
-      });
-    }
-    return result;
+    return this.codeMutateTools().codeWrite(args);
   }
 
   codeRead(args = {}) {
-    const base = path.basename(String(args.name || '').trim());
-    if (!base) return { success: false, error: '缺少 name 参数：脚本文件名' };
-    const target = path.join(this.coding.workspace, base);
-    if (!isPathInside(target, this.coding.workspace)) {
-      return { success: false, error: '脚本只能读代码工作台（data/coding/workspace/）里的文件' };
-    }
-    try {
-      return { success: true, name: base, content: fs.readFileSync(target, 'utf8') };
-    } catch (error) {
-      return { success: false, error: `读取失败: ${error.message}` };
-    }
+    return this.codeOpsTools().codeRead(args);
   }
 
-  async codeRun(args = {}) {
-    const resolved = this.coding.resolveWorkspaceScript(args.name, args.language, args.code);
-    if (!resolved.success) {
-      return resolved;
-    }
-    // 免授权的代价是边界收紧：单次最长 10 分钟，跑完记账
-    const timeoutMs = Math.min(parseInt(args.timeoutMs, 10) || 120000, 600000);
-    const result = await this.runScript(resolved.kind, {
-      file: resolved.file,
-      cwd: resolved.cwd,
-      args: args.args,
-      timeoutMs
-    });
-    this.coding.logRun({
-      time: new Date().toISOString(),
-      script: path.basename(resolved.file),
-      language: resolved.kind,
-      exitCode: result.exitCode,
-      success: !!result.success
-    });
-    return Object.assign({}, result, { workspace: resolved.cwd });
+  codeRun(args = {}) {
+    return this.codeOpsTools().codeRun(args);
   }
 
   // 建 git 工作区：mkdir + .gitignore + git init（+ 首次提交）。已存在则复用，不弹授权。
   // 研究平台与主界面 AI 态都靠它开出一块可写、可 diff、可回滚的编码沙箱。
   codeWorkspaceCreate(args = {}) {
-    const userId = this.codingUserId(args);
-    const taskId = String(args.taskId || '').trim();
-    if (!userId) return { success: false, error: '缺少用户身份，无法创建私有工作区' };
-    if (!taskId) return { success: false, error: '缺少 taskId：请给你的工作区起个名字（只含字母/数字/下划线/连字符）' };
-    return this.coding.createWorkspace(userId, taskId);
+    return this.codeOpsTools().codeWorkspaceCreate(args);
   }
 
   // ===== 编码工作区工具（L1 执行层）=====
@@ -1844,205 +1177,132 @@ class ToolRegistry {
   }
 
   codeListDir(args = {}) {
-    const userId = this.codingUserId(args);
-    const resolved = this.coding.resolveInWorkspace(userId, args.taskId, args.path || '.');
-    if (!resolved.success) return resolved;
-    let stat;
-    try {
-      stat = fs.statSync(resolved.path);
-    } catch (error) {
-      return { success: false, error: `路径不存在: ${resolved.rel}` };
-    }
-    if (!stat.isDirectory()) {
-      return { success: true, taskId: resolved.taskId, type: 'file', path: resolved.rel, size: stat.size };
-    }
-    const depth = Math.max(1, Math.min(parseInt(args.depth, 10) || 3, 8));
-    const ignore = new Set(['node_modules', '.git']);
-    const tree = [];
-    const walk = (dir, level) => {
-      if (level > depth) return;
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch (error) {
-        tree.push({ path: this.toWorkspaceRel(resolved.base, dir), error: error.message });
-        return;
-      }
-      for (const entry of entries) {
-        if (ignore.has(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        const rel = this.toWorkspaceRel(resolved.base, full);
-        if (entry.isDirectory()) {
-          tree.push({ path: rel, type: 'dir' });
-          walk(full, level + 1);
-        } else {
-          let size = 0;
-          try { size = fs.statSync(full).size; } catch (error) { size = 0; }
-          tree.push({ path: rel, type: 'file', size });
-        }
-      }
-    };
-    walk(resolved.path, 1);
-    return { success: true, taskId: resolved.taskId, root: resolved.rel, count: tree.length, entries: tree };
+    return this.codeOpsTools().codeListDir(args);
   }
 
-  codeReadRange(args = {}) {
-    const userId = this.codingUserId(args);
-    const resolved = this.coding.resolveInWorkspace(userId, args.taskId, args.path);
-    if (!resolved.success) return resolved;
-    let content;
-    try {
-      const stat = fs.statSync(resolved.path);
-      if (stat.isDirectory()) return { success: false, error: '这是目录；读内容请给具体文件路径' };
-      if (stat.size > 2 * 1024 * 1024) {
-        return { success: false, error: `文件过大(${stat.size}字节)，请用 code_search 定位后再分段读` };
-      }
-      content = fs.readFileSync(resolved.path, 'utf8');
-    } catch (error) {
-      return { success: false, error: `读取失败: ${error.message}` };
-    }
-    const lines = content.split(/\r?\n/);
-    const total = lines.length;
-    const start = Math.max(1, parseInt(args.startLine, 10) || 1);
-    const rawEnd = parseInt(args.endLine, 10) || (start + 200 - 1);
-    const end = Math.min(total, Math.max(start, rawEnd));
-    const slice = start > total ? [] : lines.slice(start - 1, end);
-    const numbered = slice.map((line, i) => `${String(start + i).padStart(5, ' ')}\t${line}`).join('\n');
-    return {
-      success: true,
-      taskId: resolved.taskId,
-      path: resolved.rel,
-      totalLines: total,
-      startLine: start,
-      endLine: start > total ? 0 : end,
-      truncated: end < total,
-      content: numbered
-    };
+  codeWorkspaceTools() {
+    if (!this._codeWorkspaceTools) this._codeWorkspaceTools = new CodeWorkspaceTools(this);
+    return this._codeWorkspaceTools;
   }
 
-  // 工作区检索：流式逐行，不把整文件读进内存；参数只保留大小写/glob/上下文三项
-  async codeSearch(args = {}) {
-    const userId = this.codingUserId(args);
-    const taskId = args.taskId;
-    const base = this.coding.taskDir(userId, taskId);
-    if (!base || !fs.existsSync(base)) return { success: false, error: `工作区不存在: ${taskId}` };
-    const pattern = String(args.pattern || '');
-    if (!pattern) return { success: false, error: '缺少 pattern 参数' };
-    if (pattern.length > 500) return { success: false, error: 'pattern 过长（上限 500 字符）' };
-    const flags = args.caseSensitive ? '' : 'i';
-    let re;
-    try {
-      re = new RegExp(pattern, flags);
-    } catch (error) {
-      re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+  codeExecTools() {
+    if (!this._codeExecTools) this._codeExecTools = new CodeExecTools(this);
+    return this._codeExecTools;
+  }
+
+  codeMutateTools() {
+    if (!this._codeMutateTools) this._codeMutateTools = new CodeMutateTools(this);
+    return this._codeMutateTools;
+  }
+
+  codeOpsTools() {
+    if (!this._codeOpsTools) this._codeOpsTools = new CodeOpsTools(this);
+    return this._codeOpsTools;
+  }
+
+  researchTools() {
+    if (!this._researchTools) this._researchTools = new ResearchTools(this);
+    return this._researchTools;
+  }
+
+  learningTools() {
+    if (!this._learningTools) this._learningTools = new LearningTools(this);
+    return this._learningTools;
+  }
+
+  teamTools() {
+    if (!this._teamTools) this._teamTools = new TeamTools(this);
+    return this._teamTools;
+  }
+
+  systemTools() {
+    if (!this._systemTools) this._systemTools = new SystemTools(this);
+    return this._systemTools;
+  }
+
+  codingTaskTools() {
+    if (!this._codingTaskTools) this._codingTaskTools = new CodingTaskTools(this);
+    return this._codingTaskTools;
+  }
+
+  assistantTools() {
+    if (!this._assistantTools) this._assistantTools = new AssistantTools(this);
+    return this._assistantTools;
+  }
+
+  // 工具处理器表：各工具模块自己声明「工具名 → 执行体」，execute 优先查这张表。
+  // 惰性合并一次后缓存，新增模块只往这里加一行即可（绞杀者模式）。
+  toolHandlers() {
+    if (!this._toolHandlers) {
+      this._toolHandlers = Object.assign({},
+        this.codeWorkspaceTools().handlers(),
+        this.codeExecTools().handlers(),
+        this.codeMutateTools().handlers(),
+        this.codeOpsTools().handlers(),
+        this.researchTools().handlers(),
+        this.learningTools().handlers(),
+        this.teamTools().handlers(),
+        this.systemTools().handlers(),
+        this.codingTaskTools().handlers(),
+        this.assistantTools().handlers());
     }
-    const origin = args.path
-      ? this.coding.resolveInWorkspace(userId, taskId, args.path)
-      : { success: true, path: base };
-    if (!origin.success) return origin;
-    const max = Math.max(1, Math.min(parseInt(args.maxResults, 10) || 50, 200));
-    const context = Math.max(0, Math.min(parseInt(args.context, 10) || 0, 3));
-    const globs = String(args.glob || '').split(',').map(s => s.trim()).filter(Boolean).map(g => this.globToRegExp(g));
-    const ignores = this.loadIgnoreMatchers(base);
-    const deadline = Date.now() + 5000;
-    const MAX_SIZE = 8 * 1024 * 1024;
-    const MAX_LINE = 4000;
-    const files = [];
-    // 先收集候选文件：忽略 node_modules/.git 与 .gitignore 命中的路径，符号链接一律不跟随
-    const walk = (dir) => {
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
-      for (const entry of entries) {
-        if (entry.isSymbolicLink()) continue;
-        const full = path.join(dir, entry.name);
-        const rel = this.toWorkspaceRel(base, full);
-        if (this.isIgnoredPath(rel, entry.isDirectory(), ignores)) continue;
-        if (entry.isDirectory()) { walk(full); continue; }
-        if (!entry.isFile()) continue;
-        if (globs.length && !globs.some(g => g.test(rel))) continue;
-        files.push(full);
-      }
-    };
-    let stat;
-    try { stat = fs.statSync(origin.path); } catch (error) { return { success: false, error: '搜索起点不存在' }; }
-    if (stat.isDirectory()) walk(origin.path); else files.push(origin.path);
-    const results = [];
-    let timedOut = false;
-    let scanned = 0;
-    const scanFile = async (full) => {
-      let info;
-      try { info = await fs.promises.stat(full); } catch (error) { return; }
-      if (!info.isFile() || info.size > MAX_SIZE) return;
-      // 二进制探测：首块含 NUL 就跳过，避免把图片/可执行文件当文本扫
-      let fd;
-      try {
-        fd = await fs.promises.open(full, 'r');
-        const buf = Buffer.alloc(8192);
-        const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
-        if (buf.subarray(0, bytesRead).includes(0)) return;
-      } catch (error) {
-        return;
-      } finally {
-        if (fd) await fd.close().catch(() => {});
-      }
-      scanned++;
-      const rel = this.toWorkspaceRel(base, full);
-      const prev = [];
-      const pending = [];
-      let lineNo = 0;
-      const rl = readline.createInterface({ input: fs.createReadStream(full), crlfDelay: Infinity });
-      for await (const line of rl) {
-        lineNo++;
-        if ((lineNo & 255) === 0 && Date.now() > deadline) { timedOut = true; rl.close(); break; }
-        // 已命中条目的后置上下文
-        for (let i = pending.length - 1; i >= 0; i--) {
-          const item = pending[i];
-          if (item.remaining > 0) {
-            item.result.contextAfter.push({ line: lineNo, text: line.trim().slice(0, 300) });
-            item.remaining--;
-          }
-          if (item.remaining <= 0) pending.splice(i, 1);
-        }
-        const probe = line.length > MAX_LINE ? line.slice(0, MAX_LINE) : line;
-        if (re.test(probe)) {
-          const item = { path: rel, line: lineNo, text: line.trim().slice(0, 300) };
-          if (context > 0) {
-            item.contextBefore = prev.map(x => ({ line: x.line, text: x.text }));
-            item.contextAfter = [];
-          }
-          results.push(item);
-          if (context > 0) pending.push({ result: item, remaining: context });
-          if (results.length >= max * 3) { rl.close(); break; }
-        }
-        if (context > 0) {
-          prev.push({ line: lineNo, text: line.trim().slice(0, 300) });
-          if (prev.length > context) prev.shift();
-        }
-      }
-    };
-    let cursor = 0;
-    const workerCount = Math.max(1, Math.min(8, files.length));
-    const worker = async () => {
-      while (cursor < files.length) {
-        if (Date.now() > deadline) { timedOut = true; return; }
-        const full = files[cursor++];
-        await scanFile(full);
-      }
-    };
-    await Promise.all(Array.from({ length: workerCount }, worker));
-    // 并发读取会打乱顺序，按文件+行号稳定排序后再截断
-    results.sort((a, b) => (a.path === b.path ? a.line - b.line : (a.path < b.path ? -1 : 1)));
-    const final = results.slice(0, max);
-    return {
-      success: true,
-      taskId: String(taskId),
-      pattern,
-      matchCount: final.length,
-      truncated: results.length > max,
-      timedOut,
-      filesScanned: scanned,
-      results: final
-    };
+    return this._toolHandlers;
+  }
+
+  codeReadRange(args = {}) { return this.codeWorkspaceTools().codeReadRange(args); }
+  codeOutline(args = {}) { return this.codeWorkspaceTools().codeOutline(args); }
+  codeSearch(args = {}) { return this.codeWorkspaceTools().codeSearch(args); }
+
+  // 内部/测试仍按 ToolRegistry 方法调用，保留薄委托（实现已迁到 AssistantTools）。
+  pinMemory(args = {}) { return this.assistantTools().pinMemory(args); }
+  unpinMemory(args = {}) { return this.assistantTools().unpinMemory(args); }
+  scheduleDiary(args = {}) { return this.assistantTools().scheduleDiary(args); }
+  requestEvolution(args = {}) { return new AssistantTools(this).requestEvolution(args); }
+
+  // 测试目录保护判定：代码工具模块通过 host 复用同一份逻辑（避免模块反向 require 造成环）。
+  isProtectedTestPath(...candidates) {
+    return isProtectedTestPath(...candidates);
+  }
+
+  // 路径包含判定：代码工具模块通过 host 复用同一份逻辑（避免模块反向 require 造成环）。
+  isPathInside(child, root) {
+    return isPathInside(child, root);
+  }
+
+  // 本次运行已读区间：跨 run 自动清空（不同 run 是两次独立工作，上一轮读过的位置本轮可能要对照）。
+  readTrackerFor(runId) {
+    const key = String(runId || '');
+    if (!this._readTracker || this._readTrackerKey !== key) {
+      this._readTracker = new Map();
+      this._readTrackerKey = key;
+    }
+    return this._readTracker;
+  }
+
+  // 「读过之后文件有没有被改过」：抄 Claude Code 的 Read-before-Edit 新鲜度约束。
+  // 只在「本进程记录过读取」时生效（没读过不拦，保持旧行为），防止拿旧内容打 patch 导致 oldText 永远对不上。
+  noteFileRead(taskId, rel, full) {
+    try {
+      const st = fs.statSync(full);
+      if (!this._fileReadState) this._fileReadState = new Map();
+      this._fileReadState.set(`${taskId}|${rel}`, { mtimeMs: st.mtimeMs, size: st.size });
+    } catch (error) {
+      // 文件不存在/无权限：不记，交回给具体工具报错
+    }
+  }
+
+  fileStale(taskId, rel, full) {
+    const known = this._fileReadState && this._fileReadState.get(`${taskId}|${rel}`);
+    if (!known) return null;
+    let st;
+    try { st = fs.statSync(full); } catch (error) { return null; }
+    if (st.mtimeMs !== known.mtimeMs || st.size !== known.size) {
+      return {
+        stale: true,
+        error: `${rel} 在你读过之后被改过；请重新 code_read_range 读取最新内容再改，避免拿旧内容打 patch。`
+      };
+    }
+    return null;
   }
 
   // glob → 正则：支持 **、*、?，只匹配工作区相对路径（正斜杠）
@@ -2128,105 +1388,19 @@ class ToolRegistry {
   }
 
   async codeFindSymbol(args = {}) {
-    const ctx = this.codeIndexRoot(args, 'name');
-    if (ctx.error) return ctx.error;
-    const limit = Math.max(1, Math.min(parseInt(args.maxResults, 10) || 30, 100));
-    try {
-      const result = await this.codeIndex.findSymbols({
-        root: ctx.root, base: ctx.base, query: ctx.want, limit,
-        maxFiles: this.clampMaxFiles(args.maxFiles)
-      });
-      return Object.assign({ success: true, taskId: ctx.taskId }, result);
-    } catch (error) {
-      return { success: false, error: `符号索引失败: ${error.message}` };
-    }
+    return this.codeOpsTools().codeFindSymbol(args);
   }
 
   async codeFindRefs(args = {}) {
-    const ctx = this.codeIndexRoot(args, 'name');
-    if (ctx.error) return ctx.error;
-    const limit = Math.max(1, Math.min(parseInt(args.maxResults, 10) || 50, 200));
-    try {
-      const result = await this.codeIndex.findRefs({
-        root: ctx.root, base: ctx.base, name: ctx.want, limit,
-        maxFiles: this.clampMaxFiles(args.maxFiles)
-      });
-      return Object.assign({ success: true, taskId: ctx.taskId }, result);
-    } catch (error) {
-      return { success: false, error: `引用索引失败: ${error.message}` };
-    }
+    return this.codeOpsTools().codeFindRefs(args);
   }
 
   async codeRepoMap(args = {}) {
-    // 没有查询词，仍然走同一个入口拿工作区根；label 用 taskId 只是复用已有校验
-    const ctx = this.codeIndexRoot(args, 'taskId');
-    if (ctx.error) return ctx.error;
-    const maxTokens = Math.max(200, Math.min(parseInt(args.maxTokens, 10) || 700, 900));
-    try {
-      const result = await this.codeIndex.repoMap({
-        root: ctx.root, base: ctx.base, maxTokens,
-        maxFiles: this.clampMaxFiles(args.maxFiles)
-      });
-      return Object.assign({ success: true, taskId: ctx.taskId }, result);
-    } catch (error) {
-      return { success: false, error: `仓库地图失败: ${error.message}` };
-    }
+    return this.codeOpsTools().codeRepoMap(args);
   }
 
   codeApplyPatch(args = {}) {
-    const userId = this.codingUserId(args);
-    const resolved = this.coding.resolveInWorkspace(userId, args.taskId, args.path);
-    if (!resolved.success) return resolved;
-    if (isProtectedTestPath(args.path, resolved.rel)) {
-      return { success: false, error: `禁止改动测试目录（${resolved.rel}）：验收标准由人来定，不能靠改测试“跑通”` };
-    }
-    const edits = Array.isArray(args.edits) ? args.edits : [];
-    if (!edits.length) return { success: false, error: '缺少 edits：至少要有一块 { oldText, newText }' };
-    let original;
-    try {
-      if (!fs.existsSync(resolved.path)) return { success: false, error: `文件不存在: ${resolved.rel}` };
-      original = fs.readFileSync(resolved.path, 'utf8');
-    } catch (error) {
-      return { success: false, error: `读取失败: ${error.message}` };
-    }
-    let content = original;
-    const applied = [];
-    for (let i = 0; i < edits.length; i++) {
-      const edit = edits[i] || {};
-      const oldText = String(edit.oldText == null ? '' : edit.oldText);
-      const newText = String(edit.newText == null ? '' : edit.newText);
-      if (!oldText) return { success: false, error: `第 ${i + 1} 块缺少 oldText（已中止，未改动文件）` };
-      const count = content.split(oldText).length - 1;
-      if (count === 0) return { success: false, error: `第 ${i + 1} 块 oldText 在文件中未命中（已中止，未改动文件）` };
-      if (count > 1 && !edit.replaceAll) {
-        return { success: false, error: `第 ${i + 1} 块 oldText 命中 ${count} 次，不唯一：请补足上下文或设 replaceAll:true` };
-      }
-      content = edit.replaceAll ? content.split(oldText).join(newText) : content.replace(oldText, newText);
-      applied.push({ index: i + 1, replacements: edit.replaceAll ? count : 1 });
-    }
-    try {
-      fs.writeFileSync(resolved.path, content, 'utf8');
-    } catch (error) {
-      return { success: false, error: `写回失败: ${error.message}` };
-    }
-    // 文件历史：自己记账（路径/时间/动作/字节），不依赖 git
-    this.coding.recordFileChange({
-      userId,
-      taskId: resolved.taskId,
-      runId: (this.activeContext && this.activeContext.runId) || args.runId || '',
-      path: resolved.rel,
-      action: 'patch',
-      beforeBytes: Buffer.byteLength(original, 'utf8'),
-      afterBytes: Buffer.byteLength(content, 'utf8')
-    });
-    return {
-      success: true,
-      taskId: resolved.taskId,
-      path: resolved.rel,
-      applied,
-      beforeBytes: Buffer.byteLength(original, 'utf8'),
-      afterBytes: Buffer.byteLength(content, 'utf8')
-    };
+    return this.codeMutateTools().codeApplyPatch(args);
   }
 
   // 编辑后自动诊断：补丁 / 整文件写入成功后，立刻对同一文件做一次语法诊断。
@@ -2299,387 +1473,39 @@ class ToolRegistry {
   }
 
   async codeRunTests(args = {}) {
-    const userId = this.codingUserId(args);
-    const base = this.coding.taskDir(userId, args.taskId);
-    if (!base || !fs.existsSync(base)) return { success: false, error: `工作区不存在: ${args.taskId}` };
-    const command = String(args.command || '').trim();
-    if (!command) return { success: false, error: '缺少 command 参数' };
-    const timeoutMs = Math.max(1000, Math.min(parseInt(args.timeoutMs, 10) || 300000, 1800000));
-    // allowedRoots 把这个工作区的真实目录一起放行：导入的工作区是 junction，
-    // 真实路径落在项目外，只按 projectRoot 判定会被沙箱直接拒成「工作目录不可用」
-    this.coding.ensureSandboxAccess(base);
-    const result = await this.runCommand(command, base, timeoutMs, { full: true, write: true, allowedRoots: [base] });
-    // 原始输出（未截断）落本地日志；计数按原文解析——汇总行在输出末尾，截断后会丢
-    const rawText = `${result.rawStdout || ''}\n${result.rawStderr || ''}`;
-    const logPath = this.writeTestLog(args, command, result, rawText);
-    const counts = parseTestOutput(rawText);
-    const failures = this.buildFailureDetails(rawText, counts, logPath);
-    try {
-      this.coding.logRun({
-        time: new Date().toISOString(),
-        workspace: String(args.taskId),
-        command,
-        language: 'test',
-        exitCode: result.exitCode,
-        success: !!result.success
-      });
-    } catch (error) {
-      console.warn(`[ToolRegistry] 测试运行记账失败: ${error.message}`);
-    }
-    return {
-      success: !!result.success,
-      taskId: String(args.taskId),
-      command,
-      exitCode: result.exitCode,
-      passed: !!result.success,
-      counts,
-      failures,
-      logPath,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      error: result.error
-    };
+    return this.codeOpsTools().codeRunTests(args);
   }
 
   async codeDiagnose(args = {}) {
-    const userId = this.codingUserId(args);
-    const taskId = args.taskId;
-    const base = this.coding.taskDir(userId, taskId);
-    if (!base || !fs.existsSync(base)) return { success: false, error: `工作区不存在: ${taskId}` };
-    let targets = [];
-    if (args.path) {
-      const resolved = this.coding.resolveInWorkspace(userId, taskId, args.path);
-      if (!resolved.success) return resolved;
-      targets = [resolved.path];
-    } else {
-      const ignore = new Set(['node_modules', '.git']);
-      const walk = (dir) => {
-        let entries;
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
-        for (const entry of entries) {
-          if (ignore.has(entry.name)) continue;
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) walk(full);
-          else if (/\.(js|mjs|cjs|py)$/i.test(entry.name)) targets.push(full);
-        }
-      };
-      walk(base);
-      targets = targets.slice(0, 200);
-    }
-    if (!targets.length) {
-      return { success: true, taskId: String(taskId), checked: 0, errors: [], hint: '没有可诊断的 .js/.py 源码文件' };
-    }
-    const errors = [];
-    let checked = 0;
-    for (const file of targets) {
-      const ext = path.extname(file).toLowerCase();
-      const command = ext === '.py' ? `python -m py_compile "${file}"` : `node --check "${file}"`;
-      const result = await this.runCommand(command, base, 30000, { hostOnly: true });
-      checked += 1;
-      if (!result.success) {
-        errors.push({
-          path: this.toWorkspaceRel(base, file),
-          message: String(result.stderr || result.error || '语法错误').trim().slice(0, 500)
-        });
-      }
-    }
-    return { success: errors.length === 0, taskId: String(taskId), checked, errorCount: errors.length, errors };
+    return this.codeOpsTools().codeDiagnose(args);
   }
 
   codeGit(args = {}) {
-    const userId = this.codingUserId(args);
-    const taskId = args.taskId;
-    const action = String(args.action || '').toLowerCase();
-    const base = this.coding.taskDir(userId, taskId);
-    if (!base || !fs.existsSync(base)) return { success: false, error: `工作区不存在: ${taskId}` };
-    switch (action) {
-      case 'status':
-        return this.coding.workspaceStatus(userId, taskId);
-      case 'diff': {
-        const argv = ['diff'];
-        if (args.ref) argv.push(String(args.ref));
-        return this.coding.git(userId, taskId, argv);
-      }
-      case 'log':
-        return this.coding.git(userId, taskId, ['log', '--oneline', '-n', '20']);
-      case 'show':
-        return this.coding.git(userId, taskId, ['show', String(args.ref || 'HEAD'), '--stat']);
-      case 'commit': {
-        this.coding.git(userId, taskId, ['add', '-A']);
-        const result = this.coding.gitCommit(userId, taskId, String(args.message || 'checkpoint'));
-        return { success: result.success, output: result.output, error: result.error };
-      }
-      case 'checkout':
-        return args.ref
-          ? this.coding.git(userId, taskId, ['checkout', String(args.ref)])
-          : this.coding.git(userId, taskId, ['checkout', '--', '.']);
-      case 'revert':
-        return this.coding.git(userId, taskId, ['reset', '--hard', String(args.ref || 'HEAD~1')]);
-      default:
-        return { success: false, error: `未知 action: ${action}（可选 status/diff/log/show/commit/checkout/revert）` };
-    }
+    return this.codeOpsTools().codeGit(args);
   }
 
   // 从零建文件：code_apply_patch 只能改已存在的文件，这里补上「新建 + 建目录」
   codeWriteFile(args = {}) {
-    const userId = this.codingUserId(args);
-    const taskId = String(args.taskId || '').trim();
-    if (!taskId) return { success: false, error: '缺少 taskId 参数' };
-    const resolved = this.coding.resolveInWorkspace(userId, taskId, args.path);
-    if (!resolved.success) return resolved;
-    if (isProtectedTestPath(args.path, resolved.rel)) {
-      return { success: false, error: `禁止改动测试目录（${resolved.rel}）：验收标准由人来定，不能靠改测试“跑通”` };
-    }
-    const content = String(args.content == null ? '' : args.content);
-    const bytes = Buffer.byteLength(content, 'utf8');
-    if (bytes > 1024 * 1024) {
-      return { success: false, error: `内容 ${bytes} 字节，超过单文件 1MB 上限` };
-    }
-    const existed = fs.existsSync(resolved.path);
-    if (existed) {
-      if (fs.statSync(resolved.path).isDirectory()) {
-        return { success: false, error: `目标是目录: ${resolved.rel}` };
-      }
-      if (!args.overwrite) {
-        return { success: false, error: `文件已存在: ${resolved.rel}；如需覆盖请设 overwrite:true，或改用 code_apply_patch` };
-      }
-    } else {
-      fs.mkdirSync(path.dirname(resolved.path), { recursive: true });
-    }
-    const beforeBytes = existed ? fs.statSync(resolved.path).size : null;
-    fs.writeFileSync(resolved.path, content, 'utf8');
-    this.coding.recordFileChange({
-      userId,
-      taskId,
-      runId: (this.activeContext && this.activeContext.runId) || args.runId || '',
-      path: resolved.rel,
-      action: existed ? 'overwrite' : 'create',
-      beforeBytes,
-      afterBytes: bytes
-    });
-    return { success: true, taskId, path: resolved.rel, bytes, created: !existed };
+    return this.codeMutateTools().codeWriteFile(args);
   }
 
   // 页面级验收：判据来自 activeContext.webCheck（runner 声明），模型无法修改
   async codeWebCheck(args = {}) {
-    const ctx = this.activeContext || {};
-    const taskId = String(args.taskId || ctx.taskId || '').trim();
-    if (!taskId) {
-      return { success: false, verdict: 'unverified', error: '缺少 taskId，且当前上下文没有绑定编码任务' };
-    }
-    if (!ctx.webCheck) {
-      return { success: false, verdict: 'unverified', taskId, error: '本任务没有声明 webCheck 判据，无法做页面级验收' };
-    }
-    return runWebCheck({
-      coding: this.coding,
-      userId: this.codingUserId(args),
-      taskId,
-      runId: ctx.runId || '',
-      spec: ctx.webCheck
-    });
+    return this.codeOpsTools().codeWebCheck(args);
   }
 
   // 部署执行：命令来自 activeContext.deploy（runner 声明），模型无法修改
   codeDeploy(args = {}) {
-    const ctx = this.activeContext || {};
-    const taskId = String(args.taskId || ctx.taskId || '').trim();
-    if (!taskId) {
-      return { success: false, error: '缺少 taskId，且当前上下文没有绑定编码任务' };
-    }
-    if (!ctx.deploy) {
-      return { success: false, error: '本任务没有声明 deploy 脚本，无法部署' };
-    }
-    const workspace = this.coding.taskDir(this.codingUserId(args), taskId);
-    if (!workspace) {
-      return { success: false, error: `任务 ${taskId} 的工作区不存在或 taskId 非法` };
-    }
-    return { taskId, ...runDeploy({ spec: ctx.deploy, workspace }) };
+    return this.codeOpsTools().codeDeploy(args);
   }
 
   // 部署后健康检查：判据来自 activeContext.healthCheck（runner 声明），模型无法修改
   async codeHealthCheck(args = {}) {
-    const ctx = this.activeContext || {};
-    const taskId = String(args.taskId || ctx.taskId || '').trim();
-    if (!taskId) {
-      return { success: false, verdict: 'unverified', error: '缺少 taskId，且当前上下文没有绑定编码任务' };
-    }
-    if (!ctx.healthCheck) {
-      return { success: false, verdict: 'unverified', taskId, error: '本任务没有声明 healthCheck 判据，无法做部署健康检查' };
-    }
-    return { taskId, ...(await runHealthCheck({ spec: ctx.healthCheck })) };
+    return this.codeOpsTools().codeHealthCheck(args);
   }
 
   openInVscode(target, line) {
-    if (!target) return Promise.resolve({ success: false, error: '缺少 path 参数' });
-    const bin = process.env.VSCODE_BIN || 'code';
-    const targetPath = path.resolve(this.projectRoot, String(target));
-    const lineNumber = parseInt(line, 10);
-    // 仅当是带路径的完整可执行文件时才加引号：Windows 下把裸命令名括起来会让 code.cmd 找不到自身目录
-    const binArg = /[\\/ ]/.test(bin) ? `"${bin}"` : bin;
-    const command = lineNumber > 0
-      ? `${binArg} --goto "${targetPath}:${lineNumber}"`
-      : `${binArg} "${targetPath}"`;
-    return this.runCommand(command, undefined, 15000, { hostOnly: true }).then(result => Object.assign({}, result, {
-      opened: targetPath,
-      line: lineNumber > 0 ? lineNumber : undefined,
-      hint: result.success ? '已调用 VS Code 打开' : '调用 VS Code 失败，请确认已安装 VS Code 且 code 命令在 PATH 中（或配置 VSCODE_BIN）'
-    }));
-  }
-
-  // 出声：把一段话合成成自己的声音，再用 ffplay 在本机无窗口播出（不经过浏览器）
-  // 只念自己的声音、不播音乐文件，也不改动任何东西，故不进审批名单
-  async speak(text) {
-    if (!this.ttsModule) {
-      return { success: false, error: '语音模块没接上，暂时出不了声' };
-    }
-    const content = String(text || '').trim();
-    if (!content) return { success: false, error: '缺少 text 参数：要说的话不能是空的' };
-    if (content.length > 1024) return { success: false, error: '一次最多念 1024 字，长的请分段说' };
-
-    // 先把上一句掐掉，免得两句话叠在一起
-    this.stopSpeak();
-
-    const result = await this.ttsModule.synthesize(content, { voice: 'xiangye' });
-    if (!result || !result.success) {
-      return { success: false, error: (result && result.message) || '语音合成失败' };
-    }
-
-    const played = await this.startPlayback(result.audioPath);
-    if (!played.success) return played;
-    return {
-      success: true,
-      spoken: content.length > 60 ? `${content.slice(0, 60)}…` : content,
-      voice: result.voiceName || 'xiangye',
-      duration: result.duration,
-      pid: played.pid
-    };
-  }
-
-  // ffplay 无窗口播放一个音频文件；播完自己退出。Promise 只表示「有没有成功起播」
-  startPlayback(audioPath) {
-    return new Promise((resolve) => {
-      const file = path.resolve(String(audioPath || ''));
-      if (!audioPath || !fs.existsSync(file)) {
-        resolve({ success: false, error: `音频文件不存在: ${file}` });
-        return;
-      }
-      const bin = process.env.FFPLAY_BIN || 'ffplay';
-      let child;
-      try {
-        child = spawn(bin, ['-nodisp', '-autoexit', '-loglevel', 'quiet', file], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true
-        });
-      } catch (error) {
-        resolve({ success: false, error: `启动播放器失败: ${error.message}` });
-        return;
-      }
-
-      let settled = false;
-      child.on('error', (error) => {
-        if (settled) return;
-        settled = true;
-        if (this.activePlayback === child) this.activePlayback = null;
-        resolve({ success: false, error: `找不到 ffplay（${bin}），无法出声: ${error.message}` });
-      });
-      child.on('exit', () => {
-        if (this.activePlayback === child) this.activePlayback = null;
-      });
-
-      this.activePlayback = child;
-      child.unref();
-      // spawn 没有同步的成功信号：留一拍确认不是立刻失败，再认为起播成功
-      setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        resolve({ success: true, pid: child.pid });
-      }, 400);
-    });
-  }
-
-  stopSpeak() {
-    const child = this.activePlayback;
-    if (!child) return { success: true, stopped: false, message: '现在没有在播的声音' };
-    this.activePlayback = null;
-    try {
-      child.kill();
-    } catch (error) {
-      return { success: false, error: `停止播放失败: ${error.message}` };
-    }
-    return { success: true, stopped: true };
-  }
-
-  // 主动感知：动作之后或她自己想确认时，读一眼本体真实状态。
-  // 只读不写，读不到就说读不到，不编一个「应该到位了」
-  async checkBody() {
-    if (!this.deviceLink) {
-      return { success: false, error: '设备链路没启动，读不到本体状态' };
-    }
-    const state = await this.deviceLink.observe();
-    if (!state) {
-      return { success: false, error: '本体不在线，这一眼没读到状态' };
-    }
-    return {
-      success: true,
-      state,
-      summary: this.deviceLink.describeState(state)
-    };
-  }
-
-  // 机器狗动作：只把动作名交给设备链路，原始指令由固件解释（串口帧 / PWM 序列 / 红外码都行）
-  // 设备链路在子进程里，所以这里等 IPC 回来（失败时 client 已包装成 success:false）
-  async robotAction(args = {}) {
-    if (!this.deviceLink) {
-      return { success: false, error: '设备链路没启动，机器狗现在控制不了' };
-    }
-    return this.deviceLink.enqueue(args.action, { source: 'tool' });
-  }
-
-  // 劫持排查：跑 security/guard.py --hijack，把「谁改了我们的入口、谁往我们进程里塞了东西」
-  // 的那一方文件路径解析出来，供角色直接在对话里报出。只读，不改动系统
-  async checkHijack(pids) {
-    const script = path.join(this.projectRoot, 'security', 'guard.py');
-    if (!fs.existsSync(script)) {
-      return { success: false, error: `未找到守护脚本: ${script}` };
-    }
-    const python = process.env.PYTHON_BIN || 'python';
-    const pythonArg = /[\\/ ]/.test(python) ? `"${python}"` : python;
-    const pidArgs = (Array.isArray(pids) ? pids : [])
-      .map(pid => parseInt(pid, 10))
-      .filter(pid => Number.isInteger(pid) && pid > 0)
-      .map(pid => ` --pid ${pid}`)
-      .join('');
-    // PYTHONIOENCODING 固定为 utf-8，避免 Windows 管道下中文输出乱码
-    const result = await this.runCommand(
-      `set "PYTHONIOENCODING=utf-8" && ${pythonArg} "${script}" --hijack${pidArgs}`,
-      undefined,
-      90000,
-      { hostOnly: true }
-    );
-    const lines = String(result.stdout || '').split(/\r?\n/).filter(line => line.trim());
-    if (!lines.length) {
-      return Object.assign({}, result, {
-        success: false,
-        error: result.error || '劫持排查没有输出，请确认本机能运行 python security/guard.py --hijack'
-      });
-    }
-    const strip = (line, level) => line.replace(new RegExp(`^\\[[^\\]]+\\]\\[${level}\\]\\s*`), '').trim();
-    const alerts = lines.filter(line => line.includes('[ALERT]')).map(line => strip(line, 'ALERT'));
-    const traced = lines
-      .filter(line => /\[INFO\].*(入口：|命令行：|父进程|拉起的子进程|被挂上了|可疑|读不到)/.test(line))
-      .map(line => strip(line, 'INFO'));
-    return {
-      success: true,
-      hijacked: alerts.length > 0,
-      alertCount: alerts.length,
-      alerts,
-      traced,
-      hint: alerts.length
-        ? '上面每条告警里的路径就是劫持来源，可直接照此定位并清除'
-        : '未发现劫持迹象：环境变量、IFEO、AppInit_DLLs、进程入口/父进程/加载模块/子进程都正常',
-      exitCode: result.exitCode
-    };
+    return this.codeExecTools().openInVscode(target, line);
   }
 
   getRuntimeStatus() {
@@ -2742,138 +1568,6 @@ class ToolRegistry {
     }
     const content = fs.readFileSync(this.logFile, 'utf8');
     return content.split(/\r?\n/).slice(-count).join('\n');
-  }
-
-  // 画板：把模型给的图形指令转成画板笔迹，经 emitter 推给前端实时落笔
-  canvasDraw(args = {}) {
-    const shapes = Array.isArray(args.shapes) ? args.shapes : [];
-    if (!shapes.length) {
-      return { success: false, error: '缺少 shapes 参数，没有要画的图形' };
-    }
-    const strokes = [];
-    shapes.forEach((shape) => {
-      strokes.push(...this.shapeToStrokes(shape));
-    });
-    if (!strokes.length) {
-      return { success: false, error: '图形指令无效，没有生成任何笔迹' };
-    }
-    const delivered = this.emitCanvas({ action: 'draw', strokes });
-    return {
-      success: true,
-      shapeCount: shapes.length,
-      strokeCount: strokes.length,
-      screenUpdated: delivered,
-      note: delivered ? '笔迹已实时画到用户画板上' : '画板通道未连接，笔迹未上屏'
-    };
-  }
-
-  canvasClear() {
-    const delivered = this.emitCanvas({ action: 'clear', strokes: [] });
-    return { success: true, screenUpdated: delivered };
-  }
-
-  // 单个图形指令 → 一到多条笔迹（沿用画板母本结构：{color, baseWidth, points:[{x,y,p,t}]}）
-  shapeToStrokes(shape = {}) {
-    if (!shape || typeof shape !== 'object') {
-      return [];
-    }
-    const color = typeof shape.color === 'string' && shape.color.trim() ? shape.color.trim() : '#1a202c';
-    const baseWidth = Number(shape.strokeWidth) > 0 ? Number(shape.strokeWidth) : 3;
-    const type = String(shape.type || '').toLowerCase();
-
-    if (type === 'line' || type === 'polyline') {
-      const vertices = (Array.isArray(shape.points) ? shape.points : [])
-        .map(item => Array.isArray(item) ? { x: item[0], y: item[1] } : { x: item && item.x, y: item && item.y })
-        .filter(item => Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.y)));
-      const stroke = this.buildStrokeFromVertices(vertices, color, baseWidth);
-      return stroke ? [stroke] : [];
-    }
-
-    if (type === 'rect') {
-      const x = Number(shape.x) || 0;
-      const y = Number(shape.y) || 0;
-      const width = Number(shape.width) || 0;
-      const height = Number(shape.height) || 0;
-      const stroke = this.buildStrokeFromVertices([
-        { x, y },
-        { x: x + width, y },
-        { x: x + width, y: y + height },
-        { x, y: y + height },
-        { x, y }
-      ], color, baseWidth);
-      return stroke ? [stroke] : [];
-    }
-
-    if (type === 'circle') {
-      const cx = Number(shape.cx) || 0;
-      const cy = Number(shape.cy) || 0;
-      const radius = Math.abs(Number(shape.r) || 0);
-      if (radius <= 0) {
-        return [];
-      }
-      const segments = Math.max(24, Math.min(96, Math.round(radius)));
-      const vertices = [];
-      for (let i = 0; i <= segments; i++) {
-        const angle = (Math.PI * 2 * i) / segments;
-        vertices.push({ x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) });
-      }
-      const stroke = this.buildStrokeFromVertices(vertices, color, baseWidth);
-      return stroke ? [stroke] : [];
-    }
-
-    if (type === 'text') {
-      const text = typeof shape.text === 'string' ? shape.text : '';
-      if (!text.trim()) {
-        return [];
-      }
-      const anchor = this.clampCanvasPoint(shape.x, shape.y);
-      return [{
-        color,
-        baseWidth,
-        startedAt: Date.now(),
-        text,
-        fontSize: Number(shape.fontSize) > 0 ? Number(shape.fontSize) : 32,
-        points: [{ x: anchor.x, y: anchor.y, p: 0.6, t: 0 }]
-      }];
-    }
-
-    return [];
-  }
-
-  clampCanvasPoint(x, y) {
-    const px = Number(x) || 0;
-    const py = Number(y) || 0;
-    return {
-      x: Math.max(0, Math.min(CANVAS_WIDTH, px)),
-      y: Math.max(0, Math.min(CANVAS_HEIGHT, py))
-    };
-  }
-
-  // 顶点串 → 一条笔迹：相邻顶点间距过大时按固定步长插值，笔迹才连续、回放才自然
-  buildStrokeFromVertices(vertices, color, baseWidth) {
-    const points = [];
-    vertices.forEach((vertex) => {
-      const point = this.clampCanvasPoint(vertex.x, vertex.y);
-      const previous = points[points.length - 1];
-      if (previous) {
-        const distance = Math.hypot(point.x - previous.x, point.y - previous.y);
-        const steps = distance > 8 ? Math.floor(distance / 8) : 0;
-        for (let step = 1; step <= steps; step++) {
-          const ratio = step / (steps + 1);
-          points.push({
-            x: previous.x + (point.x - previous.x) * ratio,
-            y: previous.y + (point.y - previous.y) * ratio,
-            p: 0.6,
-            t: points.length * 16
-          });
-        }
-      }
-      points.push({ x: point.x, y: point.y, p: 0.6, t: points.length * 16 });
-    });
-    if (!points.length) {
-      return null;
-    }
-    return { color, baseWidth, startedAt: Date.now(), points };
   }
 
   // 自建工具的执行体：按 steps 顺序调用既有工具（§8.12）。
