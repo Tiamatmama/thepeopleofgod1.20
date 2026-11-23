@@ -143,6 +143,10 @@
   .conv-item { display: flex; align-items: flex-start; gap: 9px; border: 1px solid transparent; border-radius: 9px; padding: 8px 9px; cursor: pointer; }
   .conv-item:hover { background: var(--panel-2); }
   .conv-item.active { background: #0e3a52; border-color: #0e7490; box-shadow: inset 3px 0 0 var(--cyan); }
+  .conv-rb { margin-left: auto; flex: 0 0 auto; border: 1px solid var(--line); background: var(--panel); color: var(--dim); border-radius: 6px; padding: 1px 6px; font-size: 11px; cursor: pointer; opacity: 0; transition: opacity .15s; }
+  .conv-item:hover .conv-rb, .conv-item.active .conv-rb { opacity: 1; }
+  .conv-rb:hover:not([disabled]) { color: var(--cyan); border-color: var(--cyan); }
+  .conv-rb[disabled] { opacity: .2; cursor: not-allowed; }
   .conv-ic {
     flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; margin-top: 1px;
     display: flex; align-items: center; justify-content: center; font-size: 11px;
@@ -374,6 +378,13 @@
   .rp-ev { font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: #c7d3f5; }
   .rp-ev.k { color: var(--dim); font-size: 11px; }
   .rp-ev.tool { font-family: Consolas, monospace; font-size: 11.5px; color: #9fb3e0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  /* 回放里的工具调用：默认折叠，点开再看完整参数/输出（对齐 Trae 的可选展开） */
+  .rp-tool { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-family: Consolas, monospace; font-size: 11.5px; }
+  .rp-tool > summary { cursor: pointer; padding: 5px 8px; color: #9fb3e0; list-style: none; white-space: pre-wrap; word-break: break-word; }
+  .rp-tool > summary::-webkit-details-marker { display: none; }
+  .rp-tool > summary:hover { color: var(--cyan); }
+  .rp-tool > pre { margin: 0; padding: 6px 8px 8px; border-top: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; color: var(--dim); max-height: 320px; overflow: auto; }
+  .rp-tool.err > summary { color: var(--red); }
   .rp-ev.err { color: var(--red); }
   .rp-ev.ok { color: var(--green); }
   /* 设置页：左小导航 + 右卡片（Trae 设置页布局） */
@@ -718,6 +729,24 @@
             <div class="set-row">
               <div class="sr-l">信任档</div>
               <div class="sr-r" id="set-trust"></div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">失败回滚</div>
+              <div class="sr-r">
+                <label class="note" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input type="checkbox" id="set-auto-rollback">
+                  失败时自动回滚到最近绿点（默认关：保留现场，手动决定）
+                </label>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="sr-l">独立验收</div>
+              <div class="sr-r">
+                <label class="note" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input type="checkbox" id="set-spec-verify">
+                  测试通过后再按 SPEC 审一遍能力覆盖（默认关；不过就继续修，不直接判死）
+                </label>
+              </div>
             </div>
             <div class="set-row">
               <div class="sr-l">操作</div>
@@ -1353,6 +1382,8 @@ function renderConversations() {
   box.innerHTML = CONVERSATIONS.map(r => {
     const [icon, lv] = ICONS[r.status] || ['•', ''];
     const label = LABELS[r.status] || (r.status || '未知');
+    const base = convBaseSha(r);
+    const rbTitle = base ? `回滚到这轮开始前（${base.slice(0, 8)}）` : '这轮没有记录起点，无法回滚';
     return `<div class="conv-item${r.id === SELECTED_RUN ? ' active' : ''}" onclick="openConversation('${jsq(r.id)}')" title="${esca(r.goal || '')}">
       <div class="conv-ic ${lv}">${icon}</div>
       <div class="conv-main">
@@ -1363,8 +1394,38 @@ function renderConversations() {
           <span>${esc((r.startedAt || '').replace('T', ' ').slice(5, 16))}</span>
         </div>
       </div>
+      <button class="conv-rb" title="${esca(rbTitle)}" ${base ? '' : 'disabled'} onclick="event.stopPropagation();rollbackConversation('${jsq(r.id)}')">↺</button>
     </div>`;
   }).join('');
+}
+
+// 这轮对话开始前的版本：优先用 run.baseSha；老记录没有时，用同一工作区上一轮的落点推导。
+function convBaseSha(run) {
+  if (!run) return '';
+  if (run.baseSha) return run.baseSha;
+  const same = CONVERSATIONS
+    .filter(x => x && x.taskId === run.taskId)
+    .slice()
+    .sort((a, b) => String(a.startedAt || '').localeCompare(String(b.startedAt || '')));
+  const i = same.findIndex(x => x.id === run.id);
+  if (i > 0) return same[i - 1].rolledBackTo || same[i - 1].lastGreen || '';
+  return '';
+}
+
+// 每轮对话都能手动回滚：退回到这轮开始前的提交，撤销这轮的全部改动。
+async function rollbackConversation(runId) {
+  const run = CONVERSATIONS.find(r => r.id === runId);
+  if (!run) return;
+  const sha = convBaseSha(run);
+  if (!sha) { toast('这轮没有记录起点版本，无法安全回滚', true); return; }
+  if (run.status === 'running' || run.status === 'awaiting_input') {
+    toast('这轮还没结束，先停止再回滚', true);
+    return;
+  }
+  if (run.taskId && run.taskId !== CURRENT_TASK) {
+    try { await selectTask(run.taskId); } catch (e) { toast('工作区不可用：' + e.message, true); return; }
+  }
+  await manualRollback(sha);
 }
 
 // 在中间栏回放一次历史对话（只读，不重新执行）
@@ -1491,8 +1552,14 @@ function renderEvent(ev) {
   if (k === 'iteration') return `<div class="rp-ev k">— 第 ${esc(ev.iteration != null ? ev.iteration : '?')} 轮${ev.nodeId ? ' · 节点 ' + esc(ev.nodeId) : ''} —</div>`;
   if (k === 'assistant') return `<div class="rp-ev">${esc(brief(ev.text, 600))}</div>`;
   if (k === 'thinking') return `<div class="rp-ev k">💭 ${esc(brief(ev.text, 300))}</div>`;
-  if (k === 'tool_call') return `<div class="rp-ev tool">🔧 ${esc(ev.name || '')} ${esc(brief(ev.args ? JSON.stringify(ev.args) : '', 240))}</div>`;
-  if (k === 'tool_result') return `<div class="rp-ev tool${ev.ok === false ? ' err' : ''}">${ev.ok === false ? '✕' : '↳'} ${esc(ev.name || '')} ${esc(brief(ev.output, 400))}</div>`;
+  if (k === 'tool_call') {
+    const args = ev.args ? JSON.stringify(ev.args, null, 2) : '';
+    return `<details class="rp-tool"><summary>🔧 ${esc(ev.name || '')} ${esc(brief(args, 120))}</summary><pre>${esc(args || '（无参数）')}</pre></details>`;
+  }
+  if (k === 'tool_result') {
+    const out = String(ev.output ?? '');
+    return `<details class="rp-tool${ev.ok === false ? ' err' : ''}"><summary>${ev.ok === false ? '✕' : '↳'} ${esc(ev.name || '')} ${esc(brief(out, 120))}</summary><pre>${esc(out || '（空）')}</pre></details>`;
+  }
   if (k === 'check') return `<div class="rp-ev ${ev.ok ? 'ok' : 'err'}">判据${ev.ok ? '通过' : '未通过'}：${esc(brief(ev.reason, 300))}</div>`;
   if (k === 'node') return `<div class="rp-ev k">节点 ${esc(ev.nodeId || '')} · ${ev.ok ? '通过' : '未通过'}${ev.reason ? ' · ' + esc(brief(ev.reason, 160)) : ''}</div>`;
   if (k === 'stage') return `<div class="rp-ev k">阶段 ${esc(ev.stageId || '')} · ${ev.ok ? '通过' : '未通过'}</div>`;
@@ -2118,7 +2185,8 @@ function finishToolCall(ok, output, id) {
   if (state) state.textContent = ok ? '完成' : '失败';
   const pre = card.querySelector('.tc-result');
   if (pre) pre.textContent = output || '（空）';
-  card.classList.remove('open');
+  // 成功时收起，失败时保持展开，让报错直接可见；随时可点标题手动折叠/展开
+  if (ok) card.classList.remove('open');
   const box = chat();
   box.scrollTop = box.scrollHeight;
 }
@@ -2299,7 +2367,11 @@ async function sendGoal() {
     model: document.getElementById('c-model').value || undefined,
     thinking: document.getElementById('c-thinking').value || 'disabled',
     maxIterations: parseInt(document.getElementById('c-iters').value, 10) || 5,
-    passCommand: document.getElementById('c-pass').value.trim()
+    passCommand: document.getElementById('c-pass').value.trim(),
+    // 默认不自动回滚：失败后保留现场，看完再手动点「回滚到最近绿点」
+    autoRollback: document.getElementById('set-auto-rollback')?.checked === true,
+    // 独立验收默认关，只有勾上才在测试通过后按 SPEC 复审
+    specVerify: document.getElementById('set-spec-verify')?.checked === true
   };
   addUser(goal);
   try {
@@ -2308,6 +2380,24 @@ async function sendGoal() {
     document.getElementById('c-goal').value = '';
     setRunning(true);
   } catch (e) { addSys('启动失败：' + e.message, true); toast(e.message, true); }
+}
+
+// 手动回滚到指定提交（失败现场保留时由用户决定）
+async function manualRollback(sha) {
+  if (!CURRENT_TASK) { toast('先选工作区', true); return; }
+  if (!confirm(`回滚到 ${String(sha).slice(0, 8)}？\n未提交的改动会被丢弃，未跟踪文件保留。`)) return;
+  try {
+    const r = await post('/api/coding/rollback', { taskId: CURRENT_TASK, sha });
+    if (r.success === false) throw new Error(r.error || '回滚失败');
+    addSys(`已手动回滚到 ${String(sha).slice(0, 8)}`);
+    toast('已回滚');
+    loadTree();
+    const tab = parseKey(ACTIVE_FILE);
+    if (tab.taskId === CURRENT_TASK && tab.path) openFile(tab.path);
+  } catch (e) {
+    addSys('回滚失败：' + e.message, true);
+    toast(e.message, true);
+  }
 }
 
 async function stopLoop() {
@@ -2370,6 +2460,9 @@ function handleCodingEvent(ev) {
       addSys(`闭环启动：${ev.goal}（底模 ${ev.model === 'custom' ? '自定义API' : ev.model} · 最多 ${ev.maxIterations} 轮 · 信任档 ${ev.trust}）`);
       setRunning(true);
       break;
+    case 'spec':
+      addNode(`<div class="msg sys">已生成 SPEC（本任务验收契约）<details style="margin-top:6px"><summary style="cursor:pointer">展开</summary><pre style="white-space:pre-wrap;max-height:320px;overflow:auto">${esc(ev.markdown || '')}</pre></details></div>`);
+      break;
     case 'iteration':
       addRound(ev.iteration, ev.maxIterations);
       break;
@@ -2419,6 +2512,11 @@ function handleCodingEvent(ev) {
       const label = { passed: '通过', failed: '未过判据', stopped: '已停止', timeout: '超时熔断', error: '异常' }[ev.status] || ev.status;
       addSys(`闭环结束：${label}${ev.rolledBackTo ? '（已回滚到 ' + ev.rolledBackTo.slice(0, 8) + '）' : ''}`, ev.status !== 'passed');
       if (ev.error) addSys(ev.error, true);
+      // 没自动回滚时，失败现场还在：给一个手动回滚入口
+      if (ev.status !== 'passed' && ev.lastGreen && !ev.rolledBackTo) {
+        const sha = String(ev.lastGreen).slice(0, 40);
+        addNode(`<div class="msg sys">工作区保留在失败现场。确认不需要这些改动后，可手动回滚：<button class="btn" onclick="manualRollback('${esc(sha)}')">回滚到 ${esc(sha.slice(0, 8))}</button></div>`);
+      }
       loadTree();
       loadConversations();
       const tab = parseKey(ACTIVE_FILE);

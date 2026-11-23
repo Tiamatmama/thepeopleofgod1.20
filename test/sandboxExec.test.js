@@ -53,6 +53,8 @@ test('账户模式但凭据缺失：degraded=true 且拒绝执行', async () => 
   try {
     const sandbox = new SandboxExec({
       projectRoot: root,
+      // 凭据文件只对 Windows account 模式强制；Linux 走 sudo/setpriv，没有凭据可缺
+      platform: 'win32',
       available: true,
       tmpDir: path.join(root, 'data', 'tmp'),
       env: {
@@ -133,6 +135,8 @@ test('startStreamed：凭据缺失且未显式放行宿主时拒绝启动', asyn
   try {
     const sandbox = new SandboxExec({
       projectRoot: root,
+      // 凭据文件只对 Windows account 模式强制；Linux 走 sudo/setpriv，没有凭据可缺
+      platform: 'win32',
       available: true,
       tmpDir: path.join(root, 'data', 'tmp'),
       env: {

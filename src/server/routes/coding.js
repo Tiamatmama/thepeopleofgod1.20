@@ -805,6 +805,38 @@ app.get('/api/coding/workspace/status', requireCodingUser, (req, res) => {
     }
 });
 
+// 手动回滚：把工作区退到指定提交。
+// 只允许当前 HEAD 的祖先，避免误切到别的分支；未跟踪文件保持原样（不做 git clean）。
+app.post('/api/coding/rollback', requireCodingUser, (req, res) => {
+    try {
+        const userId = codingOwner(req);
+        const body = req.body || {};
+        const taskId = toolRegistry.coding.safeTaskId(body.taskId);
+        if (!taskId) return res.status(400).json({ success: false, error: 'taskId 非法' });
+        const sha = String(body.sha || '').trim();
+        if (!/^[0-9a-f]{7,40}$/i.test(sha)) {
+            return res.status(400).json({ success: false, error: 'sha 非法（只接受 7-40 位十六进制）' });
+        }
+        const verified = toolRegistry.coding.git(userId, taskId, ['rev-parse', '--verify', `${sha}^{commit}`]);
+        if (!verified.success) {
+            return res.status(400).json({ success: false, error: '提交不存在' });
+        }
+        const ancestor = toolRegistry.coding.git(userId, taskId, ['merge-base', '--is-ancestor', sha, 'HEAD']);
+        if (!ancestor.success) {
+            return res.status(400).json({ success: false, error: '只能回滚到当前分支的历史提交' });
+        }
+        const result = toolRegistry.coding.git(userId, taskId, ['reset', '--hard', sha]);
+        res.json({
+            success: !!result.success,
+            sha,
+            output: result.output || '',
+            error: result.success ? undefined : (result.error || result.output || '回滚失败')
+        });
+    } catch (error) {
+        serverError(res, error);
+    }
+});
+
 // 文件树：当前用户的工作区列表 + 指定工作区的目录树
 app.get('/api/coding/tree', requireCodingUser, (req, res) => {
     try {
