@@ -19,12 +19,6 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Local\PogDesktopTray', [ref]$created)
-if (-not $created) {
-    # 已经有托盘在跑：只打开页面，然后退出
-    Start-Process $url
-    $mutex.Dispose()
-    exit 0
-}
 
 function Resolve-Node {
     $cmd = Get-Command node -ErrorAction SilentlyContinue
@@ -80,6 +74,17 @@ function Stop-ServerProcess {
         }
     }
     $script:proc = $null
+}
+
+if (-not $created) {
+    # 已经有托盘在跑：等服务就绪再开页面，避免先看到一个连接失败页；最多等 15 秒
+    for ($i = 0; $i -lt 30; $i++) {
+        if (Test-Health) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    Start-Process $url
+    $mutex.Dispose()
+    exit 0
 }
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
