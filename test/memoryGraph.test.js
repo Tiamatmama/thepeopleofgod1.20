@@ -172,11 +172,11 @@ test('日期键使用本地时区，同一天聚为一簇', () => {
 });
 
 test('记忆键解析：QQ 档带号与角色，网页档只带名字', () => {
-  const qq = parseScopeLabel('qq_2370335741_大肥鱼（deepseek）__role');
+  const qq = parseScopeLabel('qq_123456789_测试角色__role');
   assert.equal(qq.kind, 'qq');
-  assert.equal(qq.uin, '2370335741');
-  assert.equal(qq.role, '大肥鱼（deepseek）');
-  assert.equal(qq.label, 'QQ 2370335741 · 大肥鱼（deepseek）');
+  assert.equal(qq.uin, '123456789');
+  assert.equal(qq.role, '测试角色');
+  assert.equal(qq.label, 'QQ 123456789 · 测试角色');
 
   const bare = parseScopeLabel('qq_123456');
   assert.equal(bare.kind, 'qq');
