@@ -23,7 +23,8 @@ const RUNTIME_KIND = Object.freeze({
   INTERACTION: 'interaction',
   SANDBOX: 'sandbox',
   QQ: 'qq',
-  BILI: 'bili'
+  BILI: 'bili',
+  CREATIVE: 'creative'
 });
 
 // 场景提示直接拼接在系统提示词末尾（output.generateOutputAsync 的 sceneHint）。
@@ -165,12 +166,61 @@ function createBiliRuntime(deps) {
   });
 }
 
+// 创意世界场景：进入界面时才拼进来的技能白名单。
+// 三级渐进披露的本意是「常驻只放元数据」，所以这里只拼 name + description，
+// 完整做法仍由 skill_load 按需取；白名单外的技能（debugging / security-audit 等）不进来，免得干扰。
+const CREATIVE_SKILL_WHITELIST = Object.freeze(['brainstorming', 'innovation-team', 'api-design']);
+
+function buildCreativeScenePrompt(skills) {
+  const lines = [
+    '\n【当前场景】你正在网页的「自由创意世界」里和对方一起搭东西：',
+    '界面是一张 24×24 的等距棋盘，方块只用纯色加明暗两档表示，不追求贴图精度。',
+    '用 world_place / world_remove 直接改世界，用 world_snapshot 看当前构图与评分。',
+    '动手前先想清楚要表达什么，再一小块一小块地放；别一次糊满整片地，也别反复重建。'
+  ];
+  if (skills && typeof skills.list === 'function') {
+    const list = (() => {
+      try {
+        return skills.list();
+      } catch {
+        return [];
+      }
+    })();
+    const allowed = list.filter((item) => {
+      const name = String(item.name || '').toLowerCase();
+      const dirName = String(item.dirName || '').toLowerCase();
+      return CREATIVE_SKILL_WHITELIST.includes(name) || CREATIVE_SKILL_WHITELIST.includes(dirName);
+    });
+    if (allowed.length) {
+      lines.push('本场景预装的技能包（需要具体做法时用 skill_load 取完整指令）：');
+      allowed.forEach((item) => lines.push(`  - ${item.name}：${item.description || ''}`));
+    }
+  }
+  return lines.join('\n');
+}
+
+// 创意世界运行时：与沙箱一样只借器官，不写情绪、不碰私生活；
+// 会话库与互动共用（打开界面聊的话能接上），技能清单在进界面时拼进场景提示。
+function createCreativeRuntime(deps) {
+  const { sessionManager, toolRegistry } = deps;
+  return createRuntime({
+    kind: RUNTIME_KIND.CREATIVE,
+    sessionManager,
+    outputModule: buildOutputModule(deps, sessionManager, null),
+    scenePrompt: buildCreativeScenePrompt(toolRegistry && toolRegistry.skills),
+    ownsSession: false
+  });
+}
+
 module.exports = {
   RUNTIME_KIND,
   SCENE_PROMPT,
+  CREATIVE_SKILL_WHITELIST,
+  buildCreativeScenePrompt,
   createRoleRuntime,
   createInteractionRuntime,
   createSandboxRuntime,
+  createCreativeRuntime,
   createQQRuntime,
   createBiliRuntime
 };

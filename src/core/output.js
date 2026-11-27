@@ -26,6 +26,11 @@ const thinkingLog = require('./thinkingLog');
 const expressiveModule = require('./expressive');
 // ✂️ 输出文本的解析与归一（纯字符串处理），主链与单测共用同一份口径
 const outputParsing = require('./outputParsing');
+// 🪫 本机兜底模型（Qwen3-0.6B / WSL）：云端通道全挂时顶一句真回复，再不行才退回模板
+const localLLM = require('./localLLM');
+
+// 👁️ 实时视觉场景：浏览器端检测、进程内存里的一份「余光」，只有变化时才注入
+const { liveVision } = require('./liveVision');
 
 // 🔍 前缀诊断：DeepSeek 只认逐字节相同的前缀，系统提示词里任何一段变了，后面全部作废。
 // 命中率卡在固定值不动时，靠分段指纹判断到底是谁在动，不要再猜。
@@ -496,6 +501,16 @@ class OutputModule {
     if (sceneHint) {
       systemMessage += sceneHint;
     }
+    // 👁️ 实时视觉：本机摄像头检测到的场景（人/常见物体的大概位置与远近）。
+    // 只给本机两条通道（角色自主生活 / 网页一对一），QQ、B站、沙箱不该看到用户的房间。
+    // 画面没变化或已停止上报时 buildPromptSection 返回空串，不会每轮都多烧一段 token
+    if (!this.timelineChannel || this.timelineChannel === 'role' || this.timelineChannel === 'interaction') {
+      try {
+        systemMessage += liveVision.buildPromptSection();
+      } catch (error) {
+        console.warn('[OutputModule] 实时视觉注入失败（不影响回复）:', error.message);
+      }
+    }
     // 🧭 场景投影：位置与相处状态只从这段对话和长期记忆里取；取不到就明确「不知道」。
     // 与内感受快照同构：每次现算、单点消费、不落盘；失败只是少一段提示，不影响回复
     try {
@@ -751,8 +766,20 @@ class OutputModule {
       console.error(`[OutputModule] ${apiName} API调用失败，降级到本地生成:`, error.message);
     }
     
-    const localResult = this.localStyleGenerate(emotion, relationStage);
-    console.log(`[OutputModule] 使用本地生成，返回: ${localResult.data}`);
+    // 本机小模型兜底：只在云端 API（含自定义 API 回退）全部失败后跑一次，
+    // 失败 / 超时 / 上一轮还没跑完都会直接返回 null，继续走模板，不阻塞主链路
+    const localReply = await this.tryLocalModelFallback(messages);
+    const localResult = localReply
+      ? {
+        type: 'text',
+        data: localReply,
+        emotion: { primaryEmotion: emotion },
+        relationship: { stage: relationStage },
+        isLocalGenerated: true,
+        source: 'local-llm'
+      }
+      : this.localStyleGenerate(emotion, relationStage);
+    console.log(`[OutputModule] 使用本地生成（${localResult.source}），返回: ${localResult.data}`);
     // 降级回复也要落库：不落的话这轮对话会从历史里消失（QQ 里看得到回复，下一轮角色却像没听过），
     // 与成功分支保持同一套写入约定
     if (sessionId && userId && this.sessionManager) {
@@ -2732,6 +2759,21 @@ ${lines.join('\n')}`;
     return basePrompt + affectionInstruction;
   }
   
+  // 🪫 本机兜底：把最近几轮对话压成极短提示词交给 Qwen3-0.6B（经 WSL 调用汇编引擎）。
+  // 返回 null 表示不可用（关闭 / 超时 / 并发占用 / 引擎报错），调用方据此退回模板。
+  async tryLocalModelFallback(messages) {
+    if (!localLLM.isEnabled()) return null;
+    try {
+      const reply = await localLLM.completeFromMessages(messages);
+      if (!reply) return null;
+      console.log(`[OutputModule] 本地兜底模型生成回复（${reply.length} 字）`);
+      return reply;
+    } catch (error) {
+      console.warn('[OutputModule] 本地兜底模型失败:', error.message);
+      return null;
+    }
+  }
+
   localStyleGenerate(emotion, relationStage) {
     const templates = {
       calm: ['嗯，我明白了。', '好的，没问题。', '这样啊。', '我理解了。'],

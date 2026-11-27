@@ -102,6 +102,10 @@ module.exports = function registerExpertRoutes(app, ctx) {
         topic,
         experts,
         rounds: Number(body.rounds) || 2,
+        // 需求理解产出的共同前提：拼进每个人设，避免专家自作主张换问题
+        brief: body.brief == null ? '' : body.brief,
+        // 项目现状（只读事实）：让专家对着真实文件说话，而不是讲通用方法论
+        context: body.context == null ? '' : body.context,
         onTurn: (turn) => send({ type: 'turn', turn })
       });
       send({ type: 'done', roundtable: result });

@@ -70,7 +70,14 @@ module.exports = [
                 window: 'readonly',
                 document: 'readonly',
                 localStorage: 'readonly',
-                MutationObserver: 'readonly'
+                MutationObserver: 'readonly',
+                // live-vision.js：摄像头 / 帧率 / 动画循环
+                navigator: 'readonly',
+                performance: 'readonly',
+                requestAnimationFrame: 'readonly',
+                cancelAnimationFrame: 'readonly',
+                // sw.js：Service Worker 的缓存 API
+                caches: 'readonly'
             }
         }
     },

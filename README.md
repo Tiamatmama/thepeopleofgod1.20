@@ -35,7 +35,7 @@
 - **Node.js**：建议 18 或 20 及以上（`node -v` 查看）
 - **npm**：随 Node.js 一同安装
 - Windows / Linux / macOS 均可
-- 可选：Python（`run_python` 工具、`security/guard.py`）、ffmpeg/ffplay（音频试听工具）
+- 可选：Python（`run_python` 工具）、ffmpeg/ffplay（音频试听工具）、WSL（Windows 上跑本机兜底模型时需要）
 
 首次运行前安装依赖：
 
@@ -80,6 +80,20 @@ npm install
 | `SERVER_MODE` | 本次进程开哪个端口：`both` / `http` / `https` | 默认 `both`（两个端口一起开）。由启动脚本注入，`http` 就完全不监听 HTTPS 端口，`https` 反之；`https` 但缺证书会直接退出 |
 | `NODE_ENV` | 运行环境（`development` / `production`） | 按需 |
 | `JWT_SECRET` | JWT 签名密钥 | ⚠️ 当前版本未被代码读取，可保持默认 |
+
+**本机兜底模型（可选，云端全挂时顶上）**
+
+| 配置项 | 用途 | 说明 |
+| --- | --- | --- |
+| `LOCAL_LLM_FALLBACK` | 是否启用本机兜底 | 默认开启；填 `0` / `false` / `off` 关闭 |
+| `LOCAL_LLM_BIN` | 引擎二进制路径 | 默认 `/root/llm-asm-audit/build/asm-llm`（Windows 经 WSL 访问） |
+| `LOCAL_LLM_MODEL` | 模型权重路径 | 默认 `/root/llm-asm-audit/models/qwen3-0.6b-q8_0.asmbin` |
+| `LOCAL_LLM_THREADS` | 解码线程数 | 默认 `4`；与 CPU 核数匹配即可 |
+| `LOCAL_LLM_CTX` | 上下文窗口 | 默认 `2048` |
+| `LOCAL_LLM_MAX_TOKENS` | 单次生成上限 | 默认 `96`，只求顶一句完整回复 |
+| `LOCAL_LLM_TIMEOUT_MS` | 单次生成超时 | 默认 `60000` |
+| `LOCAL_LLM_MAX_PROMPT_CHARS` | 提示词字符预算 | 默认 `420`；0.6B 的 prefill 很慢，别往上调太多 |
+| `LOCAL_LLM_WSL` | 指定 WSL 发行版 | 留空 = 系统默认发行版 |
 
 **Embedding / 向量库（语料与长期记忆检索）**
 
@@ -206,6 +220,13 @@ SERVER_HTTPS_PORT=41443
 NODE_ENV=development
 JWT_SECRET=change_me
 
+# ---- 本机兜底模型（可选：Qwen3-0.6B / llm.asm） ----
+LOCAL_LLM_FALLBACK=1
+LOCAL_LLM_BIN=/root/llm-asm-audit/build/asm-llm
+LOCAL_LLM_MODEL=/root/llm-asm-audit/models/qwen3-0.6b-q8_0.asmbin
+LOCAL_LLM_THREADS=4
+LOCAL_LLM_TIMEOUT_MS=60000
+
 # ---- Embedding / 向量库 ----
 EMBEDDING_API_URL=https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal
 EMBEDDING_BEARER_TOKEN=
@@ -311,6 +332,7 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 - **人格态（role / ai）**：同一句话里同时命中「人格元词汇名词」（如 摄像头 / 镜头 / 抓拍 / 拍照 / 屏幕 / 桌面）与「动作动词」（如 抓 / 拍 / 开关 / 看）时，切换到 AI 态；连续 2 次（`PERSONA_AI_MISS_LIMIT`）没跟上就退回角色态。AI 态才拿得到系统工具与看图 / 看屏幕能力。
 - **训练数据**：用户对话不作为语义分析系统的训练语料；向量训练只用公开语料抓取的数据。
 - **通道隔离（谁在哪说话）**：角色自主生活、用户↔角色互动、编程沙箱、QQ、B站 各有一套运行时（[src/server/runtimes.js](src/server/runtimes.js)），各自拥有**独立的输出模块实例、场景提示与工具白名单**；会话库按通道分开（网页共用 `sessions/`，QQ 落 `qq_sessions/`，B站落 `bili_sessions/`）。情绪、记忆、好感度、CIDE 仍然只有器官层那一份真值，运行时只读消费、不回写——「装配隔离，器官唯一」。
+- **云端失败兜底**：正式回复在云端通道（含自定义 API 回退）全部失败后，先交本机 Qwen3-0.6B 生成一句真实回复；本地模型不可用 / 超时才退回固定模板。降级回复与正常回复一样落历史、记时间线，网页聊天与 QQ 共用这条链路（见 §5.12）。
 
 ---
 
@@ -431,6 +453,20 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 4. 密钥界面打码显示，输入框留空表示沿用已存密钥；地址要求公网，禁止 `localhost` / `127.0.0.1` / `file://`。
 
 实现见 [src/core/userApi.js](src/core/userApi.js)。
+
+### 5.12 本机兜底模型（Qwen3-0.6B / llm.asm）
+
+云端 API 是主脑，本机模型只做**最后一道保险**：当主通道连续重试仍失败（断网、额度用完、上游 5xx）时，不再只回一句模板，而是用本机的 Qwen3-0.6B 生成一条真正像回复的话。
+
+- **引擎**：[llm.asm](https://github.com/alesha-pro/llm.asm)（纯汇编推理引擎，MIT），模型为 Qwen3-0.6B 的 Q8_0 量化权重（约 614 MiB）。需要自行编译并把产物、权重路径填进 `LOCAL_LLM_BIN` / `LOCAL_LLM_MODEL`。
+- **调用方式**：Windows 通过 `wsl.exe` 调 Linux 侧的二进制，Linux 直接调用；提示词经环境变量传入（不拼 shell），引擎混在 stdout 里的 `[asm-llm] prefill/decode` 计时行会被过滤掉。
+- **成本控制**：只带最近几轮对话（默认 420 字符预算），系统提示词 / 长期记忆 / 工具清单一律不带；单次最多 96 token，超时 60 秒。同一时刻只跑一个生成，上一轮没结束就直接跳过，避免多条回复一起排队把 CPU 打满。
+- **降级顺序**：自定义 API → `.env` 默认 API（原有 3 次重试）→ 本机 Qwen3-0.6B → 固定模板。本地模型失败不会上抛异常，主链路照常返回。
+- **适用范围**：网页聊天与 QQ 回复（共用 `OutputModule.generateOutputAsync`）；编码闭环、QQ 意图识别这类需要结构化输出的内部调用**不走**本机兜底。
+- **能力边界**：0.6B 适合闲聊、翻译、抽取、摘要；逻辑、事实与格式约束不可靠，所以只用来顶一句日常回复，不承担工具调用与人设长文。
+- **实测**：i7-8550U 4 线程，短提示词 prefill 约 40 tok/s、decode 约 30 tok/s，一条几十字的回复约 2 秒；提示词到 2000 token 时 prefill 会掉到 80 秒以上，所以预算必须卡死。
+
+实现见 [src/core/localLLM.js](src/core/localLLM.js)，接入点见 [src/core/output.js](src/core/output.js)；环境变量见 §2.2。
 
 ---
 
@@ -565,7 +601,7 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 │   ├── server/runtimes.js     # 通道装配层：角色 / 互动 / 沙箱 / QQ / B站 各一套运行时
 │   ├── server/routes/         # 按域拆分的 HTTP 路由（input/status/session/coding/…）
 │   ├── server/qq/             # QQ 桥接与 OneBot 路由（消费 qqRuntime，不自建内核）
-│   ├── core/                  # 核心模块（api/tts/memory/emotion/auth/camera/screen/onebot/bili/narrator…）
+│   ├── core/                  # 核心模块（api/tts/memory/emotion/auth/camera/screen/onebot/bili/narrator/localLLM…）
 │   │   └── danmaku/           # B 站弹幕源（mock / unofficial / official）
 │   ├── learning/              # 向量检索（对话 / 知识 / 用户记忆）
 │   ├── session/               # 会话与人格态管理
@@ -578,7 +614,7 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 │   ├── linux/                 # Linux 启动与沙箱脚本（.sh）
 │   └── *.js                   # 跨平台维护脚本（去重、标定、检查、进化队列等）
 ├── hardware/                  # 独立硬件建模通道（模型编译器 / 模拟器 / 设计代理 / 规格）
-├── security/                  # 本机守护脚本 guard.py
+├── security/                  # （已移除）本机巡检改由 src/core/coldStart.js 冷启动保护承担
 ├── docs/FUNCTIONALITY.md      # 功能说明
 ├── local_qq_bot/              # 早期本地 QQ 机器人（Python，遗留，已被 OneBot 取代）
 ├── assets/                    # 音色复刻参考音频（需自备）
@@ -596,6 +632,7 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 - `.env` 已在 `.gitignore` 中，**请勿把真实密钥提交到公开仓库**。
 - 改 `.env` 后需**重启服务**才生效；网页端「全局服务配置」改完即时生效。
 - 若缺少某个 Key，对应功能（对话 / 向量检索 / 语音 / 识图）会不可用，但服务器仍可启动。
+- **本机兜底模型完全可选**：没装 llm.asm / 权重或没开 WSL 时，`LOCAL_LLM_FALLBACK=0` 关掉即可；开着但不可用也只是每次云端失败多等一个超时，最终仍会退回模板，不影响服务。首次兜底通常要几秒到十几秒（模型加载 + prefill），期间不会有第二条本地请求排队。
 - 部署到公网前，请务必修改 `.env` 中的 `JWT_SECRET`，并修改默认管理员密码。
 - 服务默认监听 `41888`（HTTPS `41443`），端口有意放在高位，避开 3001 这类最常被扫描的号；端口映射到公网时请先想清楚要暴露哪些接口。
 - **管理接口与 `admin` 账号登录只认「跑服务这台机器」**：请求来源必须是本机回环地址或本机自己的网卡地址；手机、同局域网的其它电脑、公网来的请求一律 403，`admin` 登录也会被直接拒绝。手机上残留的管理员会话同样不算数——`/api/auth/validate` 会判为无效，页面退回登录页。

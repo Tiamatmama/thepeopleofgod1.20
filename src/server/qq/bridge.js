@@ -1126,7 +1126,8 @@ async function replyToGroupMention(event) {
             .map(idText)
             .filter(id => id && id !== selfId && id !== 'all');
         const distillText = await distillGroupMember(groupId, senderId, targetIds, replyId);
-        await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${distillText}`, { atQQ: senderId }));
+        // 指令类回复不再 @ 人：本来就是冲着机器人说的，再 @ 回去只是刷屏
+        await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${distillText}`));
         console.log(`[QQ桥接] 管理员 ${senderId} 触发蒸馏 → ${distillText.slice(0, 60)}`);
         return { replied: true, reply: distillText, adminCommand: 'distill' };
     }
@@ -1138,7 +1139,7 @@ async function replyToGroupMention(event) {
         if (mention.mentionsSelf) {
             const handled = await handleQQAdminText(mention.text, senderId, { groupId, ats: mention.ats, selfId });
             if (handled.handled) {
-                await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${handled.text}`, { atQQ: senderId }));
+                await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${handled.text}`));
                 if (handled.kind === 'denied') {
                     return { skipped: '非管理员下达管理指令' };
                 }
@@ -1153,7 +1154,7 @@ async function replyToGroupMention(event) {
             const command = parseAdminCommand(mention.text);
             if (command && (command.action === 'muteSelf' || command.action === 'unmuteSelf')) {
                 const text = await runQQAdminCommand(command, senderId, { groupId, ats: mention.ats, selfId });
-                await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${text}`, { atQQ: senderId }));
+                await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${text}`));
                 console.log(`[QQ桥接] 管理员 ${senderId} 执行指令 ${command.action} → ${text.slice(0, 60)}`);
                 return { replied: true, reply: text, adminCommand: command.action };
             }
@@ -1269,7 +1270,9 @@ async function replyToGroupMention(event) {
         return { skipped: '生成结果为空' };
     }
 
-    await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${reply}`, { atQQ: senderId }));
+    // 你 @ 我时我不再 @ 回去；只有我自己接话（关键词/意愿/持续窗口）才 @，
+    // 用来指明这句是在回谁。群里被 @ 的那条本来就有引用关系，@ 只是噪音
+    await oneBotClient.sendGroupMsg(groupId, buildReplySegments(` ${reply}`, proactive ? { atQQ: senderId } : {}));
     // 🕰️ 时间线：角色在群里真的发出去了才记
     noteQQMessage('message.out', senderId, {
         channel: 'qq', scene: 'group', groupId, userId: qqSessionIdentity(senderId).userId,

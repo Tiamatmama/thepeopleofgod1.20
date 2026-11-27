@@ -440,50 +440,26 @@ class AssistantTools {
     return host.deviceLink.enqueue(args.action, { source: 'tool' });
   }
 
-  // 劫持排查：跑 security/guard.py --hijack，把「谁改了我们的入口、谁往我们进程里塞了东西」
-  // 的那一方文件路径解析出来，供角色直接在对话里报出。只读，不改动系统
-  async checkHijack(pids) {
-    const host = this.host;
-    const script = path.join(host.projectRoot, 'security', 'guard.py');
-    if (!fs.existsSync(script)) {
-      return { success: false, error: `未找到守护脚本: ${script}` };
-    }
-    const python = process.env.PYTHON_BIN || 'python';
-    const pythonArg = /[\\/ ]/.test(python) ? `"${python}"` : python;
-    const pidArgs = (Array.isArray(pids) ? pids : [])
-      .map(pid => parseInt(pid, 10))
-      .filter(pid => Number.isInteger(pid) && pid > 0)
-      .map(pid => ` --pid ${pid}`)
-      .join('');
-    // PYTHONIOENCODING 固定为 utf-8，避免 Windows 管道下中文输出乱码
-    const result = await host.runCommand(
-      `set "PYTHONIOENCODING=utf-8" && ${pythonArg} "${script}" --hijack${pidArgs}`,
-      undefined,
-      90000,
-      { hostOnly: true }
-    );
-    const lines = String(result.stdout || '').split(/\r?\n/).filter(line => line.trim());
-    if (!lines.length) {
-      return Object.assign({}, result, {
-        success: false,
-        error: result.error || '劫持排查没有输出，请确认本机能运行 python security/guard.py --hijack'
-      });
-    }
-    const strip = (line, level) => line.replace(new RegExp(`^\\[[^\\]]+\\]\\[${level}\\]\\s*`), '').trim();
-    const alerts = lines.filter(line => line.includes('[ALERT]')).map(line => strip(line, 'ALERT'));
-    const traced = lines
-      .filter(line => /\[INFO\].*(入口：|命令行：|父进程|拉起的子进程|被挂上了|可疑|读不到)/.test(line))
-      .map(line => strip(line, 'INFO'));
+  // 劫持排查：看的是「有没有人往我们的启动流程里塞东西」——启动注入的环境变量、
+  // 预加载参数、可疑的入口路径。只读，不改动系统
+  async checkHijack() {
+    const coldStart = require('./coldStart');
+    const report = coldStart.inspectEnv();
+    const alerts = report.alerts.map(item => `${item.label} = ${item.value}（${item.reason}）`);
+    const traced = report.notes.map(item => `${item.label} = ${item.value}（${item.reason}）`);
+    traced.push(`入口：${report.info.entry || '未知'}`);
+    traced.push(`解释器：${report.info.execPath}`);
+    traced.push(`工作目录：${report.info.cwd}（pid ${report.info.pid} / 父进程 ${report.info.ppid}）`);
     return {
       success: true,
-      hijacked: alerts.length > 0,
-      alertCount: alerts.length,
+      hijacked: report.hijacked,
+      alertCount: report.alertCount,
       alerts,
       traced,
-      hint: alerts.length
-        ? '上面每条告警里的路径就是劫持来源，可直接照此定位并清除'
-        : '未发现劫持迹象：环境变量、IFEO、AppInit_DLLs、进程入口/父进程/加载模块/子进程都正常',
-      exitCode: result.exitCode
+      hint: report.hijacked
+        ? '上面每条告警里的值就是注入来源，可直接照此定位并清除'
+        : '未发现启动注入：NODE_OPTIONS、Node 启动参数、入口路径都正常',
+      exitCode: 0
     };
   }
 

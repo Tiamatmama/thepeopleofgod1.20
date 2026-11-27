@@ -26,8 +26,40 @@ function nowId() {
 }
 
 // 把人格档案压成一份可用的系统提示：事实只保留过了筛查的，立场带出处
-function buildExpertPrompt(expert) {
-  const lines = [`你是「${expert.name}」${expert.aliases && expert.aliases.length ? `（${expert.aliases.join(' / ')}）` : ''}。`];
+// 需求简报：由需求理解环节产出，作为全场共同前提拼进每个人设。
+// 支持字符串或对象；对象只取已知字段，避免把任意结构塞进 prompt。
+function renderBrief(brief) {
+  if (!brief) return '';
+  if (typeof brief === 'string') return brief.trim().slice(0, 2000);
+  if (typeof brief !== 'object' || Array.isArray(brief)) return '';
+  const lines = [];
+  const scalar = [['goal', '目标'], ['why', '为什么做'], ['user', '谁在用'], ['pain', '痛点'], ['success', '成功的样子']];
+  for (const [key, label] of scalar) {
+    const value = String(brief[key] == null ? '' : brief[key]).trim();
+    if (value) lines.push(`${label}：${value}`);
+  }
+  const list = [['constraints', '约束'], ['nonGoals', '明确不做']];
+  for (const [key, label] of list) {
+    const items = Array.isArray(brief[key]) ? brief[key].map((v) => String(v).trim()).filter(Boolean) : [];
+    if (items.length) lines.push(`${label}：${items.join('；')}`);
+  }
+  return lines.join('\n').slice(0, 2000);
+}
+
+// 项目现状：由调用方（需求理解/代码检索）整理好的只读事实，单独成段注入发言请求。
+// 与 brief 分开——brief 是"为什么做"，context 是"现在有什么"。
+function renderContext(context) {
+  if (!context) return '';
+  return String(context).trim().slice(0, 6000);
+}
+
+function buildExpertPrompt(expert, brief = '') {
+  const lines = [];
+  const premise = renderBrief(brief);
+  if (premise) {
+    lines.push(`本场共同前提（需求方给定，不可更改；与你的个人观点冲突时以这里为准）：\n${premise}`);
+  }
+  lines.push(`你是「${expert.name}」${expert.aliases && expert.aliases.length ? `（${expert.aliases.join(' / ')}）` : ''}。`);
   if (expert.title) lines.push(`身份：${expert.title}。`);
   if (expert.affiliations && expert.affiliations.length) {
     lines.push(`机构：${expert.affiliations.map((a) => `${a.name}${a.role ? `（${a.role}）` : ''}`).join('、')}。`);
@@ -92,9 +124,11 @@ class Roundtable {
    * @param {number} [params.rounds]
    * @param {(turn: object) => void} [params.onTurn] 每说完一条就回调，路由用它做流式输出
    */
-  async run({ topic, experts, rounds = 2, onTurn = null } = {}) {
+  async run({ topic, experts, rounds = 2, brief = '', context = '', onTurn = null } = {}) {
     const cleanTopic = String(topic || '').trim();
     if (!cleanTopic) throw new Error('缺少讨论话题');
+    const cleanBrief = renderBrief(brief);
+    const cleanContext = renderContext(context);
     const members = (Array.isArray(experts) ? experts : []).filter((item) => item && item.name);
     if (members.length < MIN_EXPERTS) throw new Error(`至少要选 ${MIN_EXPERTS} 位大神才能开圆桌`);
     if (members.length > MAX_EXPERTS) throw new Error(`一场最多 ${MAX_EXPERTS} 位`);
@@ -108,6 +142,7 @@ class Roundtable {
         const history = formatHistory(transcript.slice(-12));
         const userContent = [
           `【议题】${cleanTopic}`,
+          cleanContext ? `【项目现状（只读事实；只能依据这里出现的内容下判断，不要编造文件里没有的东西）】\n${cleanContext}` : '',
           `【这是第 ${round} 轮】`,
           history ? `【前面说过的话】\n${history}` : '',
           round === 1
@@ -118,7 +153,7 @@ class Roundtable {
         let text;
         try {
           text = await this.call([
-            { role: 'system', content: buildExpertPrompt(expert) },
+            { role: 'system', content: buildExpertPrompt(expert, cleanBrief) },
             { role: 'user', content: userContent }
           ]);
         } catch (error) {
@@ -135,10 +170,12 @@ class Roundtable {
       }
     }
 
-    const synthesis = await this.summarize(cleanTopic, transcript, members);
+    const synthesis = await this.summarize(cleanTopic, transcript, members, cleanBrief, cleanContext);
     const payload = {
       id,
       topic: cleanTopic,
+      brief: cleanBrief,
+      context: cleanContext,
       rounds: roundCount,
       experts: members.map((item) => ({ id: item.id, name: item.name, title: item.title || '' })),
       transcript,
@@ -150,9 +187,11 @@ class Roundtable {
   }
 
   // 主持人归纳：只做三件事——分歧、各自最强的论据、值得追问的点。做不成结构就给纯文本
-  async summarize(topic, transcript, members) {
+  async summarize(topic, transcript, members, brief = '', context = '') {
     const material = transcript.map((turn) => `${turn.name}：${turn.text}`).join('\n');
     const names = members.map((item) => item.name).join('、');
+    const premise = renderBrief(brief);
+    const facts = renderContext(context);
     let raw;
     try {
       raw = await this.call([
@@ -163,7 +202,7 @@ class Roundtable {
             + '"strongest":["各方最硬的一条论据，标明是谁说的"],"followups":["值得继续追问的问题"]}。'
             + '只输出 JSON，不要解释。'
         },
-        { role: 'user', content: `议题：${topic}\n参与：${names}\n\n发言记录：\n${material}` }
+        { role: 'user', content: `${premise ? `共同前提：\n${premise}\n\n` : ''}${facts ? `项目现状：\n${facts}\n\n` : ''}议题：${topic}\n参与：${names}\n\n发言记录：\n${material}` }
       ], 0.3, 1400);
     } catch {
       raw = '';
@@ -228,4 +267,4 @@ class Roundtable {
   }
 }
 
-module.exports = { Roundtable, buildExpertPrompt };
+module.exports = { Roundtable, buildExpertPrompt, renderContext };

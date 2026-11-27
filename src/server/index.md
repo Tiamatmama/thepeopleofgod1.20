@@ -2,6 +2,8 @@
 
 HTTP/WebSocket 装配层（Composition Root）：`index.js` 组装依赖并 listen，其余文件按「运行时通道」或「路由分组」拆分，统一通过 ctx 注入依赖，避免反向 require `index.js`。
 
+WebSocket 安全约束：连接升级时校验 Origin（仅 localhost / 127.0.0.1 / ::1，防第三方网页直连）；`ws-auth` 带登录 sessionId 并通过 `authModule.validateSession` 才算已认证；`tool-confirm-response` 只接受已认证连接，自报用户名不算。
+
 > 本文件说明同目录各文件的职责与测试入口，改动模块后请同步更新。
 
 ## 文件清单

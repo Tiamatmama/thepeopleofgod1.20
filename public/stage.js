@@ -234,22 +234,38 @@
 
   // ---------- 渲染 ----------
 
+  // 舞台大字逐字入场：中文按字、英文按词，长句自动压缩间隔
+  function escapeStageText(text) {
+    return String(text).replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[char]));
+  }
+
+  function renderStageTokens(text) {
+    const tokens = String(text || '').match(/[\u4e00-\u9fff\u3040-\u30ff]|[A-Za-z0-9_'’-]+|\s+|[^\s]/g) || [];
+    if (!tokens.length) return '&nbsp;';
+    const step = Math.min(30, Math.max(6, 1100 / tokens.length));
+    let cursor = 0;
+    return tokens.map((token) => {
+      if (/^\s+$/.test(token)) return ' ';
+      const delay = Math.min(1200, cursor * step);
+      cursor += 1;
+      return `<span class="pog-token" style="--d:${Math.round(delay)}ms">${escapeStageText(token)}</span>`;
+    }).join('');
+  }
+
   function render() {
     const dom = ensureDom();
     if (!dom || state.index < 0 || !state.slides[state.index]) return;
 
     const current = state.slides[state.index];
-    const previous = state.index > 0 ? state.slides[state.index - 1] : null;
 
-    dom.ghost.textContent = previous ? previous.text : '';
+    // 上一句已经在右下角的对话记录里了，这里不再叠一行半透明残影，否则同一句会出现两遍
+    dom.ghost.textContent = '';
     dom.name.textContent = state.name || '';
-    dom.line.textContent = current.text;
+    // 不整体淡入，拆成逐字 span，各自带延迟入场
+    dom.line.innerHTML = renderStageTokens(current.text);
     dom.meta.textContent = `${clock()} · ${state.index + 1} / ${state.slides.length}`;
-
-    // 重放一次淡入：直接改 animation 名不会重播，先关掉再打开
-    dom.line.style.animation = 'none';
-    void dom.line.offsetWidth;
-    dom.line.style.animation = '';
 
     renderDots();
     renderSubtitles();
@@ -528,12 +544,20 @@
     let timer = null;
     const flush = () => {
       timer = null;
-      const line = pending;
+      const block = pending;
       pending = null;
-      if (!line || !line.isConnected) return;
-      const nameEl = line.querySelector('.chat-name');
-      const bodyEl = line.querySelector('.chat-text');
-      const text = bodyEl ? bodyEl.textContent.trim() : '';
+      if (!block || !block.isConnected) return;
+      const lines = Array.from(block.querySelectorAll('.chat-line, .chat-line-static'))
+        .filter((line) => !line.classList.contains('user') && !line.classList.contains('system'));
+      if (!lines.length) return;
+      const nameEl = lines[0].querySelector('.chat-name');
+      const text = lines
+        .map((line) => {
+          const body = line.querySelector('.chat-text');
+          return body ? body.textContent : '';
+        })
+        .join('\n')
+        .trim();
       if (!text) return;
       herLine(text, nameEl ? nameEl.textContent.replace(/[:：]\s*$/, '') : '她');
     };
@@ -545,11 +569,12 @@
           const lines = node.matches && node.matches('.chat-line, .chat-line-static')
             ? [node]
             : (node.querySelectorAll ? Array.from(node.querySelectorAll('.chat-line, .chat-line-static')) : []);
-          for (const line of lines) {
-            // 你的话和系统旁白不上台
-            if (line.classList.contains('user') || line.classList.contains('system')) continue;
-            pending = line;
-          }
+          // 你的话和系统旁白不上台
+          const hasHerLine = lines.some((line) => !line.classList.contains('user')
+            && !line.classList.contains('system'));
+          if (!hasHerLine) continue;
+          // 记住整个消息块，多行台词要一起送上舞台，不能只取最后一行
+          pending = node.closest ? (node.closest('.chat-msg') || node) : node;
         }
       }
       if (pending && !timer) timer = setTimeout(flush, 120);

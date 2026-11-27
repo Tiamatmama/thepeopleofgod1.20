@@ -5,6 +5,7 @@ const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
 const ScheduleStore = require('./schedule');
 // 内部思考块剥离器与主对话链（output.parseAffectionChange）共用同一份，两条正文化链口径一致
 const { stripInternalBlocks, FACT_GROUNDING_INSTRUCTION } = require('./output');
+const { liveVision } = require('./liveVision');
 
 // 自主发言频率分档（按“距上次用户消息”的时长动态调节，每个会话独立计时）
 // 这里只是兜底的“每小时最多几句话”硬上限；真正决定「这会儿到底该不该开口」的是
@@ -1112,6 +1113,17 @@ class SystemNarrator {
       }
     }
 
+    // 👁️ 实时视觉：自主开口也要知道她此刻「看见」了什么。
+    // 只给网页本机通道，QQ / B站不该看到用户房间；没有新鲜画面时返回空串
+    let visionSection = '';
+    if (this.timelineChannel === 'web') {
+      try {
+        visionSection = liveVision.buildPromptSection();
+      } catch (error) {
+        console.warn('[SystemNarrator] 实时视觉注入失败（不影响发言）:', error.message);
+      }
+    }
+
     // RAG 检索层：先取出真实素材（对话/归档/书摘），后面只让模型基于这些素材转述
     const evidenceCards = await this.retrieveEvidence(sessionId, state);
 
@@ -1124,7 +1136,7 @@ class SystemNarrator {
         deliberation = await this.cide.deliberate({
           sessionId,
           // 角色设定 + 主对话记忆：让她「自己想的」也建立在真实记得的事上
-          systemPrompt: `${characterPrompt}${this.scenePrompt}${sceneSection}${memoryPrompt}`,
+          systemPrompt: `${characterPrompt}${this.scenePrompt}${sceneSection}${visionSection}${memoryPrompt}`,
           userInput: '',
           emotion: context.emotion || 'calm',
           relationStage: context.relationStage || 'STRANGER',
@@ -1303,10 +1315,15 @@ class SystemNarrator {
       ? this.privateLife.getLifePrompt(sessionId)
       : '';
 
+    // 👁️ 这次开口由画面里的动静触发：把动静说清楚，接不接由她自己判断
+    const visionNote = options.vision
+      ? `\n【你刚注意到的动静】${options.vision}。如果这值得接一句，就自然地带出来；不想理会也可以当没看见，别刻意解释。`
+      : '';
+
     // 稳定段在前、易变段在后：前缀缓存只认逐字节相同的前缀，
     // 记忆 / 最近说过的话 / 思考策略 / 素材 / 情境 / 作息时间 这些每轮都变的内容一律压到末尾
-    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${sceneSection}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${lifePrompt}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
-${situation}${daypartPrompt}
+    const systemPrompt = `${identity}${characterPrompt}${this.scenePrompt}${sceneSection}${visionSection}${relationPrompt}${stylePrompt}${addressPrompt}${FACT_GROUNDING_INSTRUCTION}${mindsetReminder}${lifePrompt}${memoryPrompt}${recentSelfPrompt}${cideInstruction}${evidenceInstruction}
+${situation}${daypartPrompt}${visionNote}
 ${buildTimeLayer()}
 在正文最后另起一行，附加一个 JSON：{"continue": true} 或 {"continue": false}
    - 你说完了就返回 false（默认。人不是每次开口都要连着讲好几轮）
@@ -1521,6 +1538,27 @@ ${buildTimeLayer()}
     const state = this.ensureState(ids[0]);
     await this.speak(ids[0], state);
     return 1;
+  }
+
+  // 👁️ 实时视觉触发的一次主动注意：人进来/离开时调用。
+  // 只挑最近有互动的会话说；用户正在聊天（3 分钟内说过话）就不插嘴，交给正常回复去接。
+  async notifyVisionEvent(trigger) {
+    if (!this.enabled || !trigger || !trigger.text) return false;
+    const ids = Array.from(this.sessions.keys());
+    if (!ids.length) return false;
+    let target = null;
+    ids.forEach((id) => {
+      const state = this.sessions.get(id);
+      if (!state) return;
+      if (!target || (state.lastUserMessageAt || 0) > (target.state.lastUserMessageAt || 0)) {
+        target = { id, state };
+      }
+    });
+    if (!target) return false;
+    const idleMs = Date.now() - (target.state.lastUserMessageAt || 0);
+    if (idleMs < 3 * 60 * 1000) return false;
+    await this.speak(target.id, target.state, { vision: trigger.text });
+    return true;
   }
 
   getStatus() {

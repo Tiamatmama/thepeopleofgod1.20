@@ -15,9 +15,6 @@ yarn.lock
 logs/
 developer.log
 
-# 本机守护脚本 security/guard.py 的运行产物（快照里存的是本机绝对路径，别提交）
-security/guard_snapshot.json
-
 # Python 缓存
 __pycache__/
 *.pyc

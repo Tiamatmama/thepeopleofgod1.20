@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const globalConfig = require('./globalConfig');
+const coldStart = require('./coldStart');
 const { buildThinkingPayload } = require('./thinkingMap');
 const { summarizeUsage, formatHitRate } = require('./usageStats');
 
@@ -193,6 +194,11 @@ class UnifiedAPI {
             : this.apiManager.getCurrentAPI();
         const config = customConfig || this.apiManager.config[currentAPI];
 
+        // 运行期复核流量面：hosts 在启动后被改指的是最常见的劫持手法，
+        // 这里每次外连前再看一眼，命中就抛错熔断，请求不出网。
+        // config.apiUrl 是本次真正要连的地址（网页端配置可能不在 env 里），一并纳入比对
+        coldStart.assertTrafficSafe(process.env, [config.apiUrl]);
+
         // 手动停止信号：编码闭环点「停止」时中断在飞的请求，避免整轮模型调用跑完才停
         const signal = options.signal || null;
 
@@ -236,6 +242,10 @@ class UnifiedAPI {
         }
 
         const postData = JSON.stringify(payload);
+
+        // 诱饵凭据：正常请求里绝不会出现那个假 Key，出现即说明配置被读取并冒用
+        // （必须在 postData 生成之后检查，否则会踩到暂时性死区）
+        coldStart.assertNoCanary([config.apiUrl, `Bearer ${config.bearerToken}`, postData]);
 
         console.log(`[API调用] 请求体大小: ${Buffer.byteLength(postData)}字节`);
 
@@ -323,7 +333,11 @@ class UnifiedAPI {
                 // 跨境 TLS：Node 24 + OpenSSL 3.5 默认的 X25519MLKEM768 会被中间设备 RST
                 ...(isHttps ? { ecdhCurve: 'X25519:P-256:P-384' } : {}),
                 keepAlive: true,
-                keepAliveMsecs: 30000
+                keepAliveMsecs: 30000,
+                // 解析结果落在内网/回环就拒绝连接（DNS 污染 / 本地反代中间人）
+                lookup: coldStart.safeLookup,
+                // 证书公钥指纹必须与首次连接时记录的一致（挡恶意根证书）
+                checkServerIdentity: coldStart.checkPinnedIdentity
             };
 
             console.log(`[API调用] 请求选项: ${JSON.stringify({
@@ -498,7 +512,11 @@ class UnifiedAPI {
                 // 跨境 TLS：Node 24 + OpenSSL 3.5 默认的 X25519MLKEM768 会被中间设备 RST
                 ...(isHttps ? { ecdhCurve: 'X25519:P-256:P-384' } : {}),
                 keepAlive: true,
-                keepAliveMsecs: 30000
+                keepAliveMsecs: 30000,
+                // 解析结果落在内网/回环就拒绝连接（DNS 污染 / 本地反代中间人）
+                lookup: coldStart.safeLookup,
+                // 证书公钥指纹必须与首次连接时记录的一致（挡恶意根证书）
+                checkServerIdentity: coldStart.checkPinnedIdentity
             }, (res) => {
                 console.log(`[API响应] 状态码: ${res.statusCode}（流式）`);
 

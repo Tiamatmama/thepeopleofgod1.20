@@ -205,6 +205,7 @@ class SecurityModule {
     getSecurityHeaders() {
         // CSP 白名单说明（不是随手写的，逐条对应现有页面）：
         //   'unsafe-inline'  —— 全站页面都是内联 <style>/<script>，去掉会让所有页面失去样式与交互
+        //   'wasm-unsafe-eval' —— live-vision.html 的 MediaPipe 检测器要在本地实例化 WASM
         //   cdn.jsdelivr.net —— live2d.html 的 pixi / pixi-live2d-display、continue.html 的 font-awesome
         //   cubism.live2d.com —— live2d.html 的 Cubism Core SDK
         //   cdn.tailwindcss.com —— continue.html 的 Tailwind Play CDN
@@ -218,7 +219,7 @@ class SecurityModule {
             'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
             'Content-Security-Policy': [
                 "default-src 'self'",
-                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cubism.live2d.com https://cdn.tailwindcss.com",
+                "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://cubism.live2d.com https://cdn.tailwindcss.com",
                 "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.tailwindcss.com",
                 "img-src 'self' data: blob: https://cdn.jsdelivr.net https://cubism.live2d.com",
                 "font-src 'self' data: https://cdn.jsdelivr.net",

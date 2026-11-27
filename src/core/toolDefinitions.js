@@ -1081,6 +1081,110 @@ const TOOL_DEFINITIONS = [
         required: ['taskId']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_place',
+      description: '在「自由创意世界」的等距棋盘上放一块方块。世界是 24×24 地台、最高 12 层，方块只有纯色（草地/泥土/石头/水/木头/树叶/沙/砖），不追求贴图精度。动手前先想清楚要表达什么，再一小块一小块地放。',
+      parameters: {
+        type: 'object',
+        properties: {
+          x: { type: 'integer', description: '横坐标 0~23' },
+          y: { type: 'integer', description: '层高 0~11，0 是贴地那层' },
+          z: { type: 'integer', description: '纵坐标 0~23' },
+          block: { type: 'string', description: '方块 id：grass / soil / stone / water / wood / leaf / sand / brick / cloth / food；家具用 table / stool / bar / chair_n / chair_s / chair_e / chair_w（椅子后缀是靠背朝向，坐的人朝反方向）；coin 是余额自动显示，别手动放' }
+        },
+        required: ['x', 'y', 'z', 'block']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_remove',
+      description: '从创意世界里拆掉一块方块。',
+      parameters: {
+        type: 'object',
+        properties: {
+          x: { type: 'integer', description: '横坐标 0~23' },
+          y: { type: 'integer', description: '层高 0~11' },
+          z: { type: 'integer', description: '纵坐标 0~23' }
+        },
+        required: ['x', 'y', 'z']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_snapshot',
+      description: '看创意世界现在的样子：全部方块坐标 + 评分（铺设度 / 种类 / 对称性 / 层数）。放完一批后用它确认成果，别凭记忆猜。',
+      parameters: { type: 'object', properties: {}, required: [] }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_clear',
+      description: '清空创意世界，从零重来。属于破坏性操作，只在对方明确要求时使用。',
+      parameters: { type: 'object', properties: {}, required: [] }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_move_character',
+      description: '把自己（id=ai）或对方（id=you）在世界里挪到新位置：只给 x / z，落地高度自动算。想走到吧台边、门口迎人、坐到桌子旁时用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '角色 id：ai（你自己）或 you（对方）' },
+          x: { type: 'number', description: '连续坐标 x，0~23，格子中心是 .5' },
+          z: { type: 'number', description: '连续坐标 z，0~23，格子中心是 .5' }
+        },
+        required: ['id', 'x', 'z']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_say',
+      description: '让某个角色在酒馆里说一句话，画面上会冒一个 10 秒的气泡。点单、招呼客人、报价时用，一句话别超过 30 字。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '角色 id：ai（你自己）或 you（对方）' },
+          text: { type: 'string', description: '要说的话' }
+        },
+        required: ['id', 'text']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_pay',
+      description: '从一人的钱包付金币给另一人。点单、付账、给小费时用；余额不足会被拒绝，别硬付。金额是正整数。',
+      parameters: {
+        type: 'object',
+        properties: {
+          from: { type: 'string', description: '付款方 id：ai（你自己）或 you（对方）' },
+          to: { type: 'string', description: '收款方 id：ai 或 you' },
+          amount: { type: 'integer', description: '金币数量，正整数' }
+        },
+        required: ['from', 'to', 'amount']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'world_open_page',
+      description: '在用户屏幕的浏览器里打开创意世界页面（http://localhost:41888/creative.html），让他看到你搭的东西。',
+      parameters: { type: 'object', properties: {}, required: [] }
+    }
   }
 ];
 

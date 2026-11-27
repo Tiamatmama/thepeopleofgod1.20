@@ -1,17 +1,51 @@
 const path = require('path');
 const fs = require('fs');
 const { exec } = require('child_process');
+const securityGuard = require('./securityGuard');
+
+// 这里的命令是用字符串拼给 shell 的，参数里只要出现能闭合引号的字符（" 或换行），
+// 就能把后面的内容解释成新命令。入口处统一拦住，而不是等到 shell 层再补救。
+function assertShellSafe(value, label) {
+  const text = String(value);
+  if (/["\r\n]/.test(text)) {
+    throw new Error(`${label} 不能包含引号或换行`);
+  }
+  return text;
+}
 
 // 代码执行类工具：run_command / run_python / run_node / open_in_vscode。
 // 从 ToolRegistry 拆出的执行体，host 为 ToolRegistry 实例；项目根、命令沙箱等
 // 公共能力仍留在 host 上，这里只做编排。
 class CodeExecTools {
-  constructor(host) {
+  constructor(host, options = {}) {
     this.host = host;
+    // 允许测试注入独立账本，避免把单测事件写进真实 data/security
+    this.security = options.securityGuard || securityGuard;
   }
 
   runCommand(command, cwd, timeoutMs, opts = {}) {
     if (!command) return Promise.resolve({ success: false, error: '缺少 command 参数' });
+    // 危险命令闸门：不可逆/硬件级的直接拒；破坏性但可恢复的照跑但记一笔（审批在上层）
+    const verdict = this.security.guardCommand(String(command));
+    if (verdict.level !== 'ok') {
+      this.security.ledger.record({
+        action: 'exec',
+        source: 'model',
+        command: String(command),
+        level: verdict.level,
+        blocked: !verdict.allowed,
+        reason: verdict.reason,
+        actor: { channel: opts.channel || 'tool' }
+      });
+    }
+    if (!verdict.allowed) {
+      return Promise.resolve({
+        success: false,
+        blocked: true,
+        command: String(command),
+        error: `已拦截：${verdict.reason}`
+      });
+    }
     const projectRoot = this.host.projectRoot;
     const workDir = cwd ? path.resolve(projectRoot, String(cwd)) : projectRoot;
     // timeout 同时传给沙箱作为单次墙钟上限；再叠加「连续无活动」判定（见 SANDBOX_IDLE_MS）
@@ -63,7 +97,7 @@ class CodeExecTools {
     let tempScript = false;
     try {
       if (file) {
-        scriptPath = path.resolve(projectRoot, String(file));
+        scriptPath = path.resolve(projectRoot, assertShellSafe(file, 'file'));
         if (!fs.existsSync(scriptPath)) {
           return Promise.resolve({ success: false, runtime, error: `脚本文件不存在: ${scriptPath}` });
         }
@@ -78,11 +112,25 @@ class CodeExecTools {
     } catch (error) {
       return Promise.resolve({ success: false, runtime, error: `准备脚本失败: ${error.message}` });
     }
-    const extraArgs = Array.isArray(args.args) ? args.args.map(item => `"${String(item)}"`).join(' ') : '';
+    const argList = Array.isArray(args.args) ? args.args : [];
+    let extraArgs;
+    try {
+      extraArgs = argList.map(item => `"${assertShellSafe(item, 'args')}"`).join(' ');
+    } catch (error) {
+      return Promise.resolve({ success: false, runtime, error: `参数不合法: ${error.message}` });
+    }
+    // 父本账本：记下这次执行的脚本是谁生成的、落在哪、哈希多少
+    this.security.ledger.record({
+      action: 'write',
+      source: file ? 'import' : 'model',
+      path: scriptPath,
+      detail: file ? `执行已有脚本 (${runtime})` : `模型生成脚本 (${runtime})`,
+      actor: { channel: 'tool' }
+    });
     // 仅当是带路径的完整可执行文件时才加引号：Windows 下把裸命令名括起来会让 .cmd 包装器找不到自身目录
     const runtimeArg = /[\\/ ]/.test(runtime) ? `"${runtime}"` : runtime;
     // Python 在 Windows 管道下默认按本地代码页（GBK）编码 stdout/stderr，Node 侧按 utf-8 解会成乱码，
-    // 这里固定 PYTHONIOENCODING，脚本里的中文才能原样回来（与 security/guard.py 的调用方式一致）
+    // 这里固定 PYTHONIOENCODING，脚本里的中文才能原样回来
     const envPrefix = kind === 'python' ? 'set "PYTHONIOENCODING=utf-8" && ' : '';
     const command = `${envPrefix}${runtimeArg} "${scriptPath}"${extraArgs ? ` ${extraArgs}` : ''}`;
     const timeoutMs = args.timeoutMs || 60000;
@@ -101,7 +149,13 @@ class CodeExecTools {
   openInVscode(target, line) {
     if (!target) return Promise.resolve({ success: false, error: '缺少 path 参数' });
     const bin = process.env.VSCODE_BIN || 'code';
-    const targetPath = path.resolve(this.host.projectRoot, String(target));
+    // 这条命令走 hostOnly（不经沙箱），路径里的引号会直接改变宿主命令结构，先挡住
+    let targetPath;
+    try {
+      targetPath = path.resolve(this.host.projectRoot, assertShellSafe(target, 'path'));
+    } catch (error) {
+      return Promise.resolve({ success: false, error: `路径不合法: ${error.message}` });
+    }
     const lineNumber = parseInt(line, 10);
     // 仅当是带路径的完整可执行文件时才加引号：Windows 下把裸命令名括起来会让 code.cmd 找不到自身目录
     const binArg = /[\\/ ]/.test(bin) ? `"${bin}"` : bin;

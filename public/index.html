@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>情感中枢系统 · 角色聊天</title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" type="image/svg+xml" href="/icons/app.svg">
+    <meta name="theme-color" content="#14171c">
     <style>
         * {
             margin: 0;
@@ -33,6 +36,45 @@
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             background-clip: text;
+        }
+
+        /* 实时视觉状态胶囊：告诉用户她此刻是不是在看，点一下进检测页 */
+        .live-vision-chip {
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #a0aec0;
+            border-radius: 999px;
+            padding: 0.3rem 0.8rem;
+            font-size: 0.78rem;
+            cursor: pointer;
+            transition: border-color 0.2s, color 0.2s, background 0.2s;
+        }
+        .live-vision-chip:hover {
+            border-color: rgba(122, 200, 140, 0.55);
+            color: #e2e8f0;
+        }
+        .live-vision-chip.active {
+            color: #b8e6c2;
+            border-color: rgba(122, 200, 140, 0.5);
+            background: rgba(122, 200, 140, 0.12);
+        }
+        .live-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #566072;
+        }
+        .live-vision-chip.active .live-dot {
+            background: #7ac88c;
+            box-shadow: 0 0 8px rgba(122, 200, 140, 0.8);
+            animation: livePulse 2s ease-in-out infinite;
+        }
+        @keyframes livePulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.45; }
         }
 
         .nav-tabs {
@@ -853,9 +895,18 @@
         }
 
         /* ===== 回复像一行一行蹦出来 ===== */
-        @keyframes chatLineIn {
-            from { opacity: 0; transform: translateY(8px); }
-            to { opacity: 1; transform: translateY(0); }
+        /* 迁移自演示稿的动效语言：逐词错峰、弹性上浮、模糊收束。
+           用 span 包 token，延迟靠 --d 控制；空格不包，保证中文能正常换行 */
+        @keyframes chatTokenIn {
+            0% { opacity: 0; transform: translateY(18px) scale(0.94); filter: blur(8px); }
+            55% { opacity: 1; filter: blur(0); }
+            100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+        }
+        .jump-token {
+            display: inline-block;
+            animation: chatTokenIn 0.95s cubic-bezier(0.18, 0.9, 0.28, 1.18) both;
+            animation-delay: var(--d, 0ms);
+            will-change: transform, opacity, filter;
         }
 
         /* ===== 对话页：对话框几乎占满整屏 ===== */
@@ -921,7 +972,7 @@
             line-height: 1.9;
             color: #e6e1da;
         }
-        .chat-line { animation: chatLineIn 0.42s ease both; }
+        .chat-line { animation: none; }
         .chat-name { color: #f4785f; flex: 0 0 auto; }
         .chat-line.user .chat-name, .chat-line-static.user .chat-name { color: #7fb4ff; }
         .chat-line.system .chat-name, .chat-line-static.system .chat-name { color: #8a857d; }
@@ -1050,7 +1101,13 @@
     </div>
 
     <div class="header">
-        <h1>情感中枢系统</h1>
+        <div style="display: flex; align-items: center; gap: 0.9rem;">
+            <h1>情感中枢系统</h1>
+            <button id="live-vision-chip" class="live-vision-chip" title="实时视觉：浏览器端检测，点此打开">
+                <span class="live-dot"></span>
+                <span id="live-vision-text">实时视觉 · 未开启</span>
+            </button>
+        </div>
         <div id="user-info" style="display: none; align-items: center; gap: 1rem;">
             <span style="color: #a0aec0; font-size: 0.9rem;">欢迎, <span style="color: #f4785f;" id="current-user"></span></span>
             <button class="btn btn-secondary" onclick="logout()" style="padding: 0.3rem 0.75rem; font-size: 0.8rem;">登出</button>
@@ -1072,6 +1129,8 @@
         <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">研究平台</button>
         <button class="nav-tab" onclick="window.open('/expressive.html', '_blank')" title="口语语料学习：她自己审核，只影响表达（仅限本机）">表达学习</button>
         <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">编程沙箱</button>
+        <button class="nav-tab" onclick="window.open('/creative.html', '_blank')" title="自由创意世界：等距酒馆、两个角色、钱包结算（仅限本机）">创意世界</button>
+        <button class="nav-tab" onclick="window.open('/live-vision.html', '_blank')" title="实时视觉：浏览器端检测，她像余光一样知道你在不在、离得多远（仅限本机）">实时视觉</button>
         <button class="nav-tab" onclick="window.open('/hardware.html', '_blank')" title="独立硬件建模通道：生成 STEP/STL，不接角色与沙箱">硬件建模</button>
         <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">社交平台</button>
         <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">大神圆桌</button>
@@ -1459,6 +1518,14 @@
                 <button class="btn btn-primary" onclick="saveCameraConfig()">保存摄像头设置</button>
                 <button class="btn btn-secondary" onclick="loadCameraConfig()">刷新</button>
                 <span id="camera-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
+            </div>
+            <div style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px dashed rgba(255,255,255,0.12);">
+                <div class="panel-note">实时视觉（余光）：浏览器端持续检测，她不用「主动看一眼」也知道你在不在、大概多远、正在靠近还是走开。原图不出本机，只有变化时才会进对话。</div>
+                <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.75rem;">
+                    <button class="btn btn-secondary" onclick="window.open('/live-vision.html', '_blank')">打开实时视觉</button>
+                    <span id="live-vision-status" style="color: #a0aec0; font-size: 0.85rem;">未开启（打开实时视觉页面才会看）</span>
+                </div>
+                <div id="live-vision-summary" style="margin-top: 0.6rem; color: #cbd5e0; font-size: 0.85rem; line-height: 1.7;"></div>
             </div>
         </details>
 
@@ -2920,14 +2987,28 @@
             }
         }
 
+        let wsReconnectTimer = null;
+        // 防重：同一条回复在极短时间被投递两次（重连抖动、多 socket）时只渲染一次
+        let lastIncoming = { text: '', at: 0 };
+
         function initWebSocket() {
+            if (wsReconnectTimer) {
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = null;
+            }
+            // 已经有一条连接在跑就先关掉，避免两个 socket 收到同一份广播
+            if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+                ws.onclose = null;
+                try { ws.close(); } catch (error) { /* 忽略 */ }
+            }
             // https 页面必须走 wss，否则浏览器按「混合内容」直接拦掉
             ws = new WebSocket((window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host);
             
             ws.onopen = () => {
-                // 报上登录用户名，后端审批广播时按 owner 精准投递，不窜到别人的页面
+                // 报上登录用户名与登录会话，后端校验会话后才允许代批工具
                 const _u = localStorage.getItem('username');
-                if (_u) ws.send(JSON.stringify({ type: 'ws-auth', username: _u }));
+                const _sid = localStorage.getItem('sessionId') || '';
+                if (_u) ws.send(JSON.stringify({ type: 'ws-auth', username: _u, sessionId: _sid }));
                 document.getElementById('ws-status').classList.remove('disconnected');
                 document.getElementById('ws-text').textContent = '已连接';
             };
@@ -2935,7 +3016,11 @@
             ws.onclose = () => {
                 document.getElementById('ws-status').classList.add('disconnected');
                 document.getElementById('ws-text').textContent = '已断开';
-                setTimeout(initWebSocket, 5000);
+                if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(() => {
+                    wsReconnectTimer = null;
+                    initWebSocket();
+                }, 5000);
             };
             
             ws.onmessage = (event) => {
@@ -2960,6 +3045,12 @@
                 } else if (data.type === 'screen-request') {
                     handleScreenRequest(data);
                 } else {
+                    // 同一条台词 1.5 秒内重复投递就丢掉，避免重连/多 socket 造成叠字
+                    if (data.data && !data.isSystemNarration) {
+                        const now = Date.now();
+                        if (now - lastIncoming.at < 1500 && data.data === lastIncoming.text) return;
+                        lastIncoming = { text: data.data, at: now };
+                    }
                     addToChatHistory(data);
                     // 消息都带 sessionId，只渲染属于当前角色的消息，避免切换角色后串台
                     const belongsToCurrent = !data.sessionId
@@ -2974,14 +3065,18 @@
                         if (messagesContainer) {
                             const prefix = data.isSystemNarration ? '系统' : (currentSession?.characterConfig?.name || 'AI');
                             const kind = data.isSystemNarration ? 'system' : '';
-                            messagesContainer.innerHTML += `<div class="chat-msg">${renderMessageLines(prefix, data.data, { kind })}</div>`;
+                            // 只追加新节点：innerHTML += 会把整段历史重新解析，旧消息的入场动画会全部重播
+                            messagesContainer.insertAdjacentHTML(
+                                'beforeend',
+                                `<div class="chat-msg">${renderMessageLines(prefix, data.data, { kind })}</div>`
+                            );
                             messagesContainer.scrollTop = messagesContainer.scrollHeight;
                         }
                         // 保存最后一条AI回复（非系统旁白）用于朗读
                         if (!data.isSystemNarration) {
                             setLastAIMessage(data.data);
-                            // 🎭 只有她的台词进满屏舞台；旁白只留在普通聊天流里
-                            if (window.PogStage) PogStage.herLine(data.data, prefix);
+                            // 🎭 舞台由 stage.js 观察聊天流自动跟随，这里不再重复调用 herLine，
+                            // 否则同一条台词会进两次字幕
                         }
                     }
                 }
@@ -3903,12 +3998,13 @@
                 if (!result.success || !Array.isArray(result.history)) return;
 
                 const aiName = session.characterConfig?.name || 'AI';
-                result.history.forEach(msg => {
+                const historyHtml = result.history.map(msg => {
                     const isUser = msg.role === 'user';
                     const name = isUser ? '你' : (msg.role === 'system' ? '系统' : aiName);
                     const kind = isUser ? 'user' : (msg.role === 'system' ? 'system' : '');
-                    messagesContainer.innerHTML += `<div class="chat-msg">${renderMessageLines(name, msg.content, { animate: false, kind })}</div>`;
+                    return `<div class="chat-msg">${renderMessageLines(name, msg.content, { animate: false, kind })}</div>`;
                 });
+                messagesContainer.innerHTML = historyHtml.join('');
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
             } catch (error) {
                 console.error('加载角色对话历史失败:', error);
@@ -5598,12 +5694,12 @@
                 const imageHtml = image
                     ? `<div style="margin: 0.35rem 0 0 0;"><img src="${image}" alt="图片" style="max-height: 180px; max-width: 100%; border-radius: 10px;"></div>`
                     : '';
-                messagesContainer.innerHTML += `
+                messagesContainer.insertAdjacentHTML('beforeend', `
                     <div class="chat-msg">
                         ${renderMessageLines('你', message || '（图片）', { kind: 'user' })}
                         ${imageHtml}
                     </div>
-                `;
+                `);
                 messagesContainer.scrollTop = messagesContainer.scrollHeight;
             }
 
@@ -6395,17 +6491,40 @@
         }
 
         // 每条消息带身份前缀：香夜梨: 在吗 / 你: 在；多行时后续行不再重复名字
+        // 逐词入场：中文按字、英文按词切 token；长句自动压缩间隔，保证整行两秒内出完
+        const JUMP_TOKEN_MAX = 400;
+        const JUMP_STEP_MS = 34;
+        const JUMP_DELAY_CAP_MS = 1400;
+        function tokenizeForJump(line) {
+            return line.match(/[\u4e00-\u9fff\u3040-\u30ff]|[A-Za-z0-9_'’-]+|\s+|[^\s]/g) || [];
+        }
         function renderMessageLines(name, text, options) {
             const opts = options || {};
             const animate = opts.animate !== false;
             const kindClass = opts.kind === 'user' ? ' user' : (opts.kind === 'system' ? ' system' : '');
+            let cursor = 0;
             return String(text == null ? '' : text)
                 .split('\n')
                 .map((line, i) => {
                     const cls = animate ? `chat-line${kindClass}` : `chat-line-static${kindClass}`;
-                    const delay = animate ? `animation-delay:${i * 90}ms;` : '';
                     const who = i === 0 ? `<span class="chat-name">${sanitizeHTML(name)}:</span>` : '';
-                    return `<div class="${cls}" style="${delay}">${who}<span class="chat-text">${sanitizeHTML(line) || '&nbsp;'}</span></div>`;
+                    let body = sanitizeHTML(line) || '&nbsp;';
+                    if (animate && cursor < JUMP_TOKEN_MAX) {
+                        const tokens = tokenizeForJump(line);
+                        // 长回复不让字间隔把时间拖长：每多一个字就自动缩短步长
+                        const step = Math.min(JUMP_STEP_MS, Math.max(6, 900 / Math.max(1, tokens.length)));
+                        let local = 0;
+                        body = tokens.map((token) => {
+                            if (/^\s+$/.test(token)) return token;
+                            if (cursor >= JUMP_TOKEN_MAX) return sanitizeHTML(token);
+                            const delay = Math.min(JUMP_DELAY_CAP_MS, i * 120 + local * step);
+                            local += 1;
+                            cursor += 1;
+                            return `<span class="jump-token" style="--d:${Math.round(delay)}ms">${sanitizeHTML(token)}</span>`;
+                        }).join('');
+                        if (!body) body = '&nbsp;';
+                    }
+                    return `<div class="${cls}">${who}<span class="chat-text">${body}</span></div>`;
                 })
                 .join('');
         }
@@ -6922,6 +7041,58 @@
         }
         setInterval(tick, 4000);
     })();
+</script>
+<script>
+// 实时视觉状态：主界面只展示「她是否在看 + 大概看到什么」，详细检测画面在 /live-vision.html。
+// 轮询 4 秒一次，页面隐藏时跳过；接口失败（例如服务没重启）就保持原样，不影响其他功能。
+(function () {
+    const chip = document.getElementById('live-vision-chip');
+    const chipText = document.getElementById('live-vision-text');
+    const panelStatus = document.getElementById('live-vision-status');
+    const panelSummary = document.getElementById('live-vision-summary');
+    if (!chip) return;
+
+    async function refresh() {
+        if (document.hidden) return;
+        try {
+            const res = await fetch('/api/vision/scene');
+            if (!res.ok) return;
+            const data = await res.json();
+            const scene = data && data.scene;
+            if (!scene) return;
+            const count = Array.isArray(scene.tracks) ? scene.tracks.length : 0;
+            const active = Boolean(scene.active);
+            chip.classList.toggle('active', active);
+            chipText.textContent = active
+                ? `实时视觉 · 在看${count ? `（${count} 个目标）` : ''}`
+                : '实时视觉 · 未开启';
+            if (panelStatus) {
+                panelStatus.textContent = active
+                    ? `正在看 · ${scene.fps || 0} fps · ${count} 个目标`
+                    : '未开启（打开实时视觉页面才会看）';
+                panelStatus.style.color = active ? '#68d391' : '#a0aec0';
+            }
+            if (panelSummary) {
+                panelSummary.textContent = active ? (scene.summary || '画面里暂时没认出东西。') : '';
+            }
+        } catch (error) {
+            // 服务未重启或接口暂时不可用：保持原状态即可
+        }
+    }
+
+    chip.addEventListener('click', () => window.open('/live-vision.html', '_blank'));
+    refresh();
+    setInterval(refresh, 4000);
+})();
+</script>
+<script>
+// 桌面伴侣外壳：注册 Service Worker，让页面可安装、断网时至少还能打开缓存外壳。
+// 失败不影响正常使用，所以静默处理。
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+}
 </script>
 </body>
 </html>

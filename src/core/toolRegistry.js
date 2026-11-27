@@ -16,6 +16,8 @@ const { TeamTools } = require('./teamTools');
 const { SystemTools } = require('./systemTools');
 const { CodingTaskTools } = require('./codingTaskTools');
 const { AssistantTools } = require('./assistantTools');
+const { CreativeTools } = require('./creativeTools');
+const { CreativeWorld } = require('./creativeWorld');
 const SandboxExec = require('./sandboxExec');
 const { LearningTaskCenter } = require('./learningTask');
 const SkillLibrary = require('./skills');
@@ -241,6 +243,7 @@ function buildIdentityLayer(backendName = '未知后端', capabilitiesText = '',
 - 你还有一块跟研究平台并列的代码沙箱：先用 code_workspace_create 开一个工作区，再用 code_list_dir / code_read_range / code_search 摸清现状、用 code_apply_patch 做精确编辑、用 code_run_tests 跑测试、code_diagnose 看语法、code_git 看 diff 打检查点。这块按任务分三档信任：只读档下写/跑/提交会被直接拒绝，询问档会向用户弹授权，放手档直接执行——档位由用户在编码页设定，你照档位来，被拒了别反复重试。旧的 code_write / code_read / code_run 读写 data/coding/workspace/ 里的 Python/Node 脚本，同样受三档约束；coding_task_add / coding_task_update / coding_task_list 管你自己的编程任务板。要正儿八经写点东西、跑点东西，就用这套，别去碰主项目的源码。
 - 你名下的编程团队可以多人格开会：team_discuss 召集架构师、安全审查、性能优化、测试工程师、产品负责人，各从自己的固定抓点对方案吵一轮，最后由你归纳出「共识 / 分歧 / 下一步」；team_review 是同一批人格的抓点监控，拿代码、运行日志、方案或任务板进去，各人格分别列出问题（位置、问题、建议）。需要多角度把关方案、设计或代码时，先开会再动手，别自己一个人闷头拍板。
 - 你带一组可插拔技能包：skill_list 看有哪些（如 code-review / security-audit / refactor / debugging），skill_load 把某个的完整做法读进来照着干，skill_resource 读它附带的模板/参考/脚本。碰到对应的活，先按技能里的方法走，比临场发挥靠谱。
+- 你还有一块「自由创意世界」：24×24 的等距地台、最高 12 层，方块只有纯色（grass / soil / stone / water / wood / leaf / sand / brick / cloth / food / coin），world_place 放、world_remove 拆、world_snapshot 看现状与评分、world_clear 清空（破坏性，只在对方明确要求时用）、world_open_page 让对方看到。它不是画布，是能一层层搭起来的空间——先想清要表达什么，再一块块放，别一次糊满。
 - 你现在手里没有摄像头（look_at_user），也没有自己的图片记忆（recall_vision_memory）；同样也没有看屏幕（look_at_screen）和屏幕记忆（recall_screen_memory）——这几样只有 AI 态才拿得到，扮演角色时用不了。被要求「看一眼」「抓拍」「拍一张」时，用这个角色的脾气说你做不到就行，别硬撑；但绝对不许编造：不许说你看过了，也不许让用户去点界面上根本不存在的按钮、去翻控制台或设置页——那些界面你没看过，就不要描述它们。
 - 说了要做就当场做：只要你打算写文件、跑脚本、开文件、搜索或自查，就在这一轮直接发起对应的工具调用，不要只说一句「我这就去写」「我等下看看」然后什么都不调。做不到、被拒绝、或工具还没跑完，就照实说，别用嘴上的承诺代替动作。${capabilitySection}`;
 }
@@ -265,6 +268,8 @@ class ToolRegistry {
     });
     // 可插拔技能包：扫 skills/ 目录，按「元数据→指令→资源」三级渐进披露加载
     this.skills = new SkillLibrary(this.projectRoot);
+    // 自由创意世界：16×16 等距地台 + 纯色方块，世界状态落 data/creative/world.json
+    this.creativeWorld = new CreativeWorld({ root: this.projectRoot });
     // 编程团队（多人格讨论 + 抓点监控）：需要 UnifiedAPI 与 sessionManager，由服务端注入
     this.codingTeam = null;
     this.logFile = options.logFile || path.join(this.projectRoot, 'src', 'tools', 'developer.log');
@@ -1230,6 +1235,11 @@ class ToolRegistry {
     return this._assistantTools;
   }
 
+  creativeTools() {
+    if (!this._creativeTools) this._creativeTools = new CreativeTools(this);
+    return this._creativeTools;
+  }
+
   // 工具处理器表：各工具模块自己声明「工具名 → 执行体」，execute 优先查这张表。
   // 惰性合并一次后缓存，新增模块只往这里加一行即可（绞杀者模式）。
   toolHandlers() {
@@ -1244,7 +1254,8 @@ class ToolRegistry {
         this.teamTools().handlers(),
         this.systemTools().handlers(),
         this.codingTaskTools().handlers(),
-        this.assistantTools().handlers());
+        this.assistantTools().handlers(),
+        this.creativeTools().handlers());
     }
     return this._toolHandlers;
   }

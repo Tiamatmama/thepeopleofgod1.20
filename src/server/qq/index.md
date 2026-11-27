@@ -8,7 +8,7 @@ QQ（OneBot v11 / NapCat）接入：事件上报入口、群聊 @ 回复、自�
 
 | 文件 | 行 | 职责 | 主要导出 | 相关测试 |
 |---|---:|---|---|---|
-| `bridge.js` | 1679 | QQ 群聊桥：@ 回复 + 自主发言 + 事件入口；记忆按 speaker 归属（引用她自己的话/主动发言不再写成用户发言） | registerQqBridge | — |
+| `bridge.js` | 1684 | QQ 群聊桥：@ 回复 + 自主发言 + 事件入口；被 @ 的回复不再回 @ 人，只有关键词/意愿/持续窗口主动接话时才 @ 发送者；记忆按 speaker 归属（引用她自己的话/主动发言不再写成用户发言） | registerQqBridge | — |
 | `onebotRoutes.js` | 152 | OneBot 只读接口（发送只在 bridge 内部） | registerOnebotRoutes | — |
 
 ## 约定

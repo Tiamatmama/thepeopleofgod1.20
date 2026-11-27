@@ -25,6 +25,7 @@ src/server  ──→  src/core  ──→  src/tools
 | `server/routes/` | [index.md](server/routes/index.md) | 按业务域拆分的 Express 路由 |
 | `server/qq/` | [index.md](server/qq/index.md) | QQ（OneBot v11 / NapCat）接入 |
 | `core/danmaku/` | [index.md](core/danmaku/index.md) | B 站弹幕源适配 |
+| `core/securityGuard/` | [index.md](core/securityGuard/index.md) | 危险命令闸门 + 父本账本 |
 | `tools/` | [index.md](tools/index.md) | 进程管理、工具 schema、网页/语料抓取 |
 | `learning/` | [index.md](learning/index.md) | Qdrant 向量检索与学习 |
 | `storage/` | [index.md](storage/index.md) | 原子写、写锁、坏文件隔离 |

@@ -18,6 +18,12 @@ class AuthModule {
         // 否则「账号不存在」明显更快返回，爆破的人据此就能先把账号枚举出来
         this.dummyHash = bcrypt.hashSync('timing-equalization-dummy', 10);
 
+        // 登录失败限速：同一账号 5 分钟内错 5 次就锁 5 分钟。
+        // 只存在内存里，重启即清空；目的是挡住在线爆破，不追求持久化
+        this.loginFailures = new Map();
+        this.maxLoginFailures = 5;
+        this.loginLockMs = 5 * 60 * 1000;
+
         if (!this.users.admin) {
             this.createDefaultAdmin();
         }
@@ -120,19 +126,31 @@ class AuthModule {
     }
 
     async login(username, password) {
+        // 锁定期间直接拒绝，连 bcrypt 都不跑，避免被当成免费算力
+        if (!this.loginFailures) this.loginFailures = new Map();
+        const failure = this.loginFailures.get(username);
+        if (failure && failure.lockedUntil > Date.now()) {
+            const left = Math.ceil((failure.lockedUntil - Date.now()) / 60000);
+            return { success: false, message: `尝试次数过多，请 ${left} 分钟后再试` };
+        }
+
         const user = this.users[username];
         if (!user) {
             // 账号不存在也照跑一次 bcrypt，抹平响应时间；提示语也不区分，
             // 否则爆破的人可以先枚举出有哪些账号，再集中打那几个
             await bcrypt.compare(password, this.dummyHash);
+            this.recordLoginFailure(username);
             return { success: false, message: '账号或密码错误' };
         }
         
         const isValid = await bcrypt.compare(password, user.password);
         if (!isValid) {
+            this.recordLoginFailure(username);
             return { success: false, message: '账号或密码错误' };
         }
-        
+
+        this.loginFailures.delete(username);
+
         const sessionId = this.generateSessionId();
         const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
         
@@ -153,6 +171,29 @@ class AuthModule {
         };
     }
     
+    // 记一次失败：窗口内累计到阈值就锁；顺手清理过期记录，防止乱编用户名把 Map 撑大
+    recordLoginFailure(username) {
+        const now = Date.now();
+        if (!this.loginFailures) this.loginFailures = new Map();
+        let record = this.loginFailures.get(username);
+        if (!record || record.resetAt <= now) {
+            record = { count: 0, resetAt: now + this.loginLockMs, lockedUntil: 0 };
+        }
+        record.count += 1;
+        if (record.count >= this.maxLoginFailures) {
+            record.lockedUntil = now + this.loginLockMs;
+        }
+        this.loginFailures.set(username, record);
+
+        if (this.loginFailures.size > 500) {
+            for (const [key, value] of this.loginFailures) {
+                if (value.resetAt <= now && value.lockedUntil <= now) {
+                    this.loginFailures.delete(key);
+                }
+            }
+        }
+    }
+
     logout(sessionId) {
         if (this.loginSessions[sessionId]) {
             delete this.loginSessions[sessionId];

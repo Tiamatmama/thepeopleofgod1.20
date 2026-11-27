@@ -7,6 +7,18 @@ const os = require('os');
 
 require('../core/config');
 
+// 冷启动保护：先体检启动环境（注入/可疑入口），再装上「就绪前崩溃即退」的兜底。
+// 体检不过直接退出，避免带着被劫持的启动参数跑起来
+const coldStart = require('../core/coldStart');
+coldStart.installCrashGuard();
+if (!coldStart.preflight(console)) {
+  process.exit(1);
+}
+
+// 统一出网闸门：embedding / Qdrant / TTS / 研究与插件都走 axios，
+// 挂一次拦截器，所有 axios 出网共用同一道运行期复核
+coldStart.installAxiosCircuit(require('axios'));
+
 process.env.NODE_ENV = process.env.NODE_ENV || 'development';
 if (process.platform === 'win32') {
     try {
@@ -89,7 +101,31 @@ globalConfig.applyToRuntime();
 
 const app = express();
 const server = http.createServer(app);
-const wss = new WebSocket.Server({ server });
+
+// WebSocket 同源闸门：WS 不受浏览器同源策略约束，外部任意网页都能直连 127.0.0.1 的端口。
+// 不校验 Origin 的话，恶意页面能收广播、发指令、代批工具审批，所以这里只放行本机页面。
+function isTrustedWsOrigin(origin) {
+    // 非浏览器客户端（本机脚本、测试）不带 Origin；浏览器一定带，不能漏放
+    if (!origin) return true;
+    try {
+        const host = new URL(origin).hostname.replace(/^\[|\]$/g, '');
+        return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    } catch (error) {
+        return false;
+    }
+}
+
+const wss = new WebSocket.Server({
+    server,
+    verifyClient: (info, done) => {
+        if (isTrustedWsOrigin(info.origin)) {
+            done(true);
+            return;
+        }
+        console.warn(`[WebSocket] 拒绝跨站连接: ${info.origin}`);
+        done(false, 403, 'Forbidden');
+    }
+});
 
 // 端口选择：默认 HTTP 和 HTTPS 一起开。要单独开某一个时，由启动脚本传 SERVER_MODE，
 // 另一头就完全不监听——两个端口不必绑在一个进程里，出问题时分得开
@@ -136,6 +172,10 @@ app.use((req, res, next) => {
 // 请求体大小上限：挡住超大 JSON 体拖垮内存（本机自用足够，前端单条消息远小于此）
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, '../../public')));
+
+// 冷启动闸门：静态页面照常打开，/api 在初始化完成前统一 503，
+// 免得页面先拿到一份「空记忆、空会话」的状态并据此渲染
+app.use(coldStart.gate());
 app.use('/tts-audio', express.static(path.join(__dirname, '../data/tts_output')));
 
 // API 响应统一按 JSON 返回（放在静态资源之后：静态文件要保留自身 MIME）
@@ -159,6 +199,7 @@ const {
   createRoleRuntime,
   createInteractionRuntime,
   createSandboxRuntime,
+  createCreativeRuntime,
   createQQRuntime,
   createBiliRuntime
 } = require('./runtimes');
@@ -191,12 +232,15 @@ const KnowledgeRetriever = require('../learning/knowledgeRetriever');
 const AppointmentBook = require('../core/appointmentBook');
 const PrivateLife = require('../core/privateLife');
 const DiaryModule = require('../core/diary');
+const { TavernKeeper } = require('../core/tavernClock');
 const { EvolutionRequestStore } = require('../core/evolutionRequest');
 // 🕰️ 时间线事件总线：全进程一份，各模块都写进同一条日志
 const { getTimeline, dayKey } = require('../core/timeline');
 // 🌱 事件驱动调度（影子期）：只记候选、不投递，与现有 tick 并行对照
 const { attachShadowScheduler } = require('../core/proactiveScheduler');
 const { GameTable } = require('../core/gameTable');
+// 本地技能市场：在只读 SkillLibrary 之上补写入 / 导入导出
+const SkillStore = require('../core/skillStore');
 
 const processManager = new ProcessManager();
 // 系统框架工具注册表：把进程管理、代码完整性校验等能力暴露给大模型（function calling）
@@ -242,6 +286,8 @@ const roleRuntime = createRoleRuntime(runtimeDeps);
 const interactionRuntime = createInteractionRuntime(runtimeDeps);
 // 沙箱运行时：编程闭环 / 竞赛评委。只借器官，不写情绪、不碰私生活
 const sandboxRuntime = createSandboxRuntime(runtimeDeps);
+// 创意世界运行时：打开创意页面时把技能白名单拼进场景提示，世界状态由 toolRegistry.creativeWorld 持有
+const creativeRuntime = createCreativeRuntime(runtimeDeps);
 // 角色运行时的输出模块就是原有 outputModule 的语义（供动态/点赞/游戏等旁路复用）
 const outputModule = roleRuntime.outputModule;
 // 📱 社交平台（网页端限定的群聊大厅）：让不同角色在一起闲聊。
@@ -470,6 +516,19 @@ const diaryTimer = setInterval(() => {
 if (typeof diaryTimer.unref === 'function') diaryTimer.unref();
 console.log(`[日记] 调度已启动：每分钟检查一次（${String(diary.getConfig().hour).padStart(2, '0')}:${String(diary.getConfig().minute).padStart(2, '0')}，已${diary.getConfig().enabled ? '开启' : '关闭'}）`);
 
+// 🍺 酒馆节律：每 3 秒把角色朝当前作息点位挪一小步，前端 3 秒轮询一次世界，看着就像在走。
+// 位置只改内存，落盘由 TavernKeeper 节流到 30 秒一次，别让挪人把 world.json 写穿。
+const tavernKeeper = new TavernKeeper({ world: toolRegistry.creativeWorld });
+const tavernTimer = setInterval(() => {
+    try {
+        tavernKeeper.tick();
+    } catch (error) {
+        console.warn('[酒馆] 节律推进失败（不影响服务）:', error.message);
+    }
+}, 3000);
+if (typeof tavernTimer.unref === 'function') tavernTimer.unref();
+console.log('[酒馆] 节律已启动：每 3 秒推进一次角色位置');
+
 // 取客户端 IP。Express 在 IPv4 连接上可能给成 ::ffff:127.0.0.1 这种形式，先剥掉前缀
 function getClientIp(req) {
     return String(req.ip || req.connection.remoteAddress || '').replace(/^::ffff:/i, '');
@@ -624,6 +683,8 @@ function csrfProtect(req, res, next) {
 const clients = new Set();
 // ws → 登录用户名：前端连上后发 ws-auth 关联，审批广播时按 owner 精准投递
 const clientUsers = new Map();
+// 通过登录会话校验的连接：只有这些连接能代批高危工具，ws-auth 自报用户名不算
+const authenticatedSockets = new Set();
 
 // 中转站：本地 OpenAI 兼容入口 + Agent 信箱 + 后台任务队列。
 // 配置落 data/relay/config.json；邮箱/任务事件经既有 ws 推给所有前端。
@@ -769,10 +830,17 @@ wss.on('connection', (ws) => {
             console.log('[WebSocket] 收到消息:', message.toString().substring(0, 100));
             const data = JSON.parse(message);
 
-            // ws-auth：前端连上后立即报上自己的登录用户名，后端存起来供审批按 owner 过滤
-            if (data.type === 'ws-auth' && data.username) {
-                clientUsers.set(ws, String(data.username).trim());
-                console.log(`[WebSocket] 客户端关联用户: ${data.username}`);
+            // ws-auth：前端报上登录用户名与会话。会话有效才允许代批工具；用户名只用于审批展示过滤
+            if (data.type === 'ws-auth') {
+                const sid = data.sessionId ? String(data.sessionId) : '';
+                const session = sid ? authModule.validateSession(sid) : null;
+                if (session) {
+                    authenticatedSockets.add(ws);
+                    clientUsers.set(ws, session.username);
+                    console.log(`[WebSocket] 客户端已认证: ${session.username}`);
+                } else if (data.username) {
+                    clientUsers.set(ws, String(data.username).trim());
+                }
                 return;
             }
 
@@ -782,8 +850,12 @@ wss.on('connection', (ws) => {
                 return;
             }
 
-            // 工具审批响应：不进入对话流程，直接唤醒挂起的工具调用
+            // 工具审批响应：必须来自通过登录会话校验的连接，否则任意本机网页都能替用户点「允许」
             if (data.type === 'tool-confirm-response') {
+                if (!authenticatedSockets.has(ws)) {
+                    console.warn('[工具审批] 拒绝未认证连接提交的审批响应');
+                    return;
+                }
                 const matched = toolRegistry.resolveApproval(data.requestId, data.approved, data.reason);
                 console.log(`[工具审批] 收到响应 requestId=${data.requestId} approved=${data.approved} matched=${matched}`);
                 return;
@@ -858,6 +930,7 @@ wss.on('connection', (ws) => {
     ws.on('close', (code, reason) => {
         clients.delete(ws);
         clientUsers.delete(ws);
+        authenticatedSockets.delete(ws);
         console.log(`[WebSocket] 客户端断开连接，代码: ${code}, 原因: ${reason}`);
     });
     
@@ -1132,6 +1205,12 @@ require('./routes/status')(app, { requireLogin, serverError, emotionModule, galg
 // 摄像头 / 屏幕（已抽到 ./routes/capture，依赖经 ctx 注入）
 require('./routes/capture')(app, { serverError, cameraModule, screenModule });
 
+// 实时视觉（浏览器端检测，只收结构化 track；已抽到 ./routes/vision，依赖经 ctx 注入）
+require('./routes/vision')(app, { serverError, systemNarrator });
+
+// 安全护栏：命令拦截账本与路径溯源（只读；已抽到 ./routes/security，依赖经 ctx 注入）
+require('./routes/security')(app, { requireLogin, serverError });
+
 // AI 配置与进程管理（已抽到 ./routes/aiConfig，依赖经 ctx 注入）
 require('./routes/aiConfig')(app, { requireHost, serverError, inputModule, outputModule, systemNarrator, processManager, saveApiNames });
 
@@ -1149,6 +1228,14 @@ require('./routes/design')(app, { requireHost, serverError });
 
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
 require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, agentFleet, authModule, createReadTools });
+
+// 自由创意世界（public/creative.html）：等距棋盘 + 纯色方块；仅本机可开
+require('./routes/creative')(app, {
+    requireHost, serverError, creativeWorld: toolRegistry.creativeWorld, creativeRuntime
+});
+
+// 本地技能市场：技能包列表 / 详情 / 新建 / 删除 / 导出 / 导入（已抽到 ./routes/skills，依赖经 ctx 注入）
+require('./routes/skills')(app, { requireCodingUser, serverError, skillStore: new SkillStore(path.join(__dirname, '..', '..')) });
 
 // 沙箱进化闸（参数外置层 + 进化闸门，管理端专属；已抽到 ./routes/evolution，依赖经 ctx 注入）
 require('./routes/evolution')(app, { requireAdmin, serverError, evolutionGate, evolutionParams });
@@ -1168,7 +1255,7 @@ require('./routes/social')(app, { requireLogin, serverError, socialPlaza });
 require('./routes/feed')(app, { requireLogin, serverError, privateLife, sessionManager, outputModule });
 // 🌙 她的一天：只从登录会话解析 scope，不认请求里的 userId（防后缀穿透）
 require('./routes/timeline')(app, { requireLogin, serverError, timeline, memoryModule });
-require('./routes/memory')(app, { requireLogin, serverError, memoryModule });
+require('./routes/memory')(app, { requireLogin, serverError, memoryModule, galgameModule, emotionModule });
 // 🌱 学习任务：白名单取数 / 沙箱分析训练 / 带 manifest 沉淀到 data/learn（读需登录，写入需本机）
 require('./routes/learning')(app, { requireLogin, requireHost, serverError, learning: toolRegistry.learning });
 
@@ -1263,6 +1350,9 @@ if (ENABLE_HTTP) {
     server.on('error', onListenError(PORT));
     server.listen(PORT, HOST, () => {
         console.log(`情感中枢服务器运行在 http://${HOST}:${PORT}`);
+        coldStart.markReady();
+        // 启动时预置证书基线：把 TOFU 提前到启动阶段，指纹直接打在日志里（幂等，两端口只跑一次）
+        coldStart.probePins();
         onServerReady();
     });
 }
@@ -1271,6 +1361,9 @@ if (httpsServer) {
     httpsServer.on('error', onListenError(HTTPS_PORT));
     httpsServer.listen(HTTPS_PORT, HOST, () => {
         console.log(`HTTPS 已开启：https://<局域网IP>:${HTTPS_PORT}（自签证书，浏览器提示不安全时点「继续访问」）`);
+        coldStart.markReady();
+        // 启动时预置证书基线：把 TOFU 提前到启动阶段，指纹直接打在日志里（幂等，两端口只跑一次）
+        coldStart.probePins();
         onServerReady();
     });
 }

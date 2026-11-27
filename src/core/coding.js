@@ -3,7 +3,16 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
-const { execSync, exec, execFileSync } = require('child_process');
+const { execSync, execFile, execFileSync } = require('child_process');
+
+// 拼进 cmd 命令行前先挡住能闭合引号的字符；路径都来自用户挑的目录，不能假定干净
+function assertCmdPath(value, label) {
+  const text = String(value);
+  if (/["\r\n]/.test(text)) {
+    throw new Error(`${label} 不能包含引号或换行`);
+  }
+  return text;
+}
 
 // 编程沙箱（她的代码自留地）😀
 // 跟研究平台并列的另一块地：任务板、代码工作台、运行日志、多人格讨论记录，
@@ -862,10 +871,11 @@ class CodingCenter {
     const dir = this.taskDir(userId, taskId);
     if (!dir || !fs.existsSync(dir)) return { success: false, error: `工作区不存在: ${taskId}` };
     try {
+      // 不走 shell：目录名里带引号、& 也不会被解释成命令
       if (process.platform === 'win32') {
-        exec(`explorer.exe "${dir}"`);
+        execFile('explorer.exe', [dir]);
       } else {
-        exec(`xdg-open "${dir}"`);
+        execFile('xdg-open', [dir]);
       }
       return { success: true, dir };
     } catch (error) {
@@ -986,8 +996,9 @@ class CodingCenter {
     fs.mkdirSync(rootDir, { recursive: true });
     try {
       if (process.platform === 'win32') {
-        // junction 不需要管理员权限，跟 symlink 行为一致
-        execSync(`mklink /J "${target}" "${src}"`, { shell: 'cmd.exe' });
+        // mklink 是 cmd 内建命令，只能走命令行；两侧路径先过引号校验再拼
+        // security-scan-ignore shell-dynamic
+        execSync(`mklink /J "${assertCmdPath(target, 'target')}" "${assertCmdPath(src, 'src')}"`, { shell: 'cmd.exe' });
       } else {
         fs.symlinkSync(src, target, 'dir');
       }
