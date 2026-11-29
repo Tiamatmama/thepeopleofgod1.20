@@ -18,7 +18,7 @@
 
 # 情感中枢系统（Emotion Center）
 
-一个用 Node.js 写的「情感陪伴 AI」服务：通过大模型 API（豆包 / DeepSeek 或任意 OpenAI 兼容接口）+ 向量库（Qdrant）+ 语音合成（智谱 GLM-TTS）实现对话、记忆、情感、语音，并可选接入**电脑摄像头看图**、**电脑屏幕（只读文字）**、**B 站直播间弹幕**、**QQ（OneBot）**。
+一个用 Node.js 写的「情感陪伴 AI」服务：通过大模型 API（豆包 / DeepSeek 或任意 OpenAI 兼容接口）+ 向量库（Qdrant）+ 语音合成（智谱 GLM-TTS，失败时回退本机 Kokoro）实现对话、记忆、情感、语音，并可选接入**电脑摄像头看图**、**浏览器端实时视觉**、**电脑屏幕（只读文字）**、**B 站直播间弹幕**、**QQ（OneBot）**，以及**豆包桌面端的定时任务入站**。
 
 角色具备短期 / 长期两层记忆与三层对话归档，能感知真实时间，并由模型结合角色设定与关系阶段自主判断好感度变化（详见第四节）。
 
@@ -468,6 +468,41 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 
 实现见 [src/core/localLLM.js](src/core/localLLM.js)，接入点见 [src/core/output.js](src/core/output.js)；环境变量见 §2.2。
 
+### 5.13 实时视觉（浏览器端，原图不出本机）
+
+页面 `/live-vision.html` 打开摄像头后，检测全部在浏览器里完成，Node 只收结构化坐标：
+
+- **物体**：MediaPipe `efficientdet_lite0`，约 10fps；**姿态**：MediaPipe Pose，5fps；**手部 / 面部**：3fps。
+- **人体状态**：社区微调 YOLO11n（在官方权重上继续训练，类别为「倒地 / 坐着 / 站着」），约 3fps，按 IoU 匹配到人框。
+- 上报走 `POST /api/vision/tracks`，只发归一化框、动作、手势、表情等结构化字段，**视频帧不上传、不落盘**。
+- 服务端优先采用模型给出的姿态；模型缺失时退回按框高推断「站着 / 坐着」。
+
+模型不随仓库提供（`public/models/*.onnx` 已在 `.gitignore` 中）：
+
+- `public/models/yolo11n_posture.onnx` + `yolo11n_posture.json`：来源 `Lunar255/hearth-fall-yolo11n-onnx`（基座 `melihuzunoglu/human-fall-detection`，AGPL-3.0），固定输入 416×416，3 类。
+- `public/vendor/onnxruntime/`：onnxruntime-web 1.19.2，可用 `vision/fetch_onnxruntime.sh` 拉取。
+
+### 5.14 本地语音兜底（Kokoro，可选）
+
+云端 TTS 失败时自动退回本机 Kokoro，不影响主链路：
+
+- Python sidecar 监听 `127.0.0.1:41950`，主项目**不依赖 Python**，只通过 HTTP 调用。
+- 默认小艺音色，合成后用 ffmpeg 做甜音色染色（升 5 半音、3kHz 提亮、切 120Hz 以下低频）。
+- 启动：`voice/tts_server.py`（需 Kokoro ONNX 模型，模型目录 `voice/models/` 不随仓库提供）。
+- 服务没启动时只是本地兜底不可用，云端 TTS 照常。
+
+### 5.15 豆包入站（定时任务 → 本机）
+
+给豆包桌面端「定时任务 / 本地电脑」留的入站信道，用来投递它生成的音乐、图片、抓取数据：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/bridge/manifest` | 返回支持的 `kind`、字段、30MB 上限与示例 |
+| POST | `/api/bridge/artifacts` | `{kind,name,contentBase64}` / `{kind,name,url}` / `{kind,name,content,meta}` |
+
+落盘到 `data/bridge/inbox/<日期>/<kind>/<时间戳>-<文件名>`，同名 `.json` 保存 `meta`。
+本机自用，未加鉴权与限流，**只应通过 `127.0.0.1` 调用**，不要映射到公网。
+
 ---
 
 ## 六、启动方式
@@ -589,6 +624,9 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 - **`assets/clone_reference.m4a`**：音色复刻的参考音频，可选。
   不提供时 `POST /api/tts/clone` 会返回「音频文件不存在」。
   如想用别的路径，设 `TTS_CLONE_REF_AUDIO`，不必改代码。
+- **视觉模型（可选）**：`public/models/yolo11n_posture.onnx` 与 `yolo11n_posture.json` 不随仓库提供，缺失时实时视觉仍可用，只是没有「倒地/坐/站」识别。
+- **onnxruntime-web（可选）**：`public/vendor/onnxruntime/` 不随仓库提交，运行 `bash vision/fetch_onnxruntime.sh` 拉取。
+- **本地 TTS 模型（可选）**：`voice/models/` 下的 Kokoro ONNX 权重不随仓库提供；没有它只是本地语音兜底不可用。
 
 ---
 
@@ -608,7 +646,9 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 │   ├── security/              # 数据加解密
 │   ├── storage/               # 原子写（.tmp → rename）、跨进程写锁、坏档隔离、结构版本号
 │   └── tools/                 # 语料抓取、代码完整性、开发者工具、进程管理
-├── public/                    # 前端页面（index.html / hardware.html / continue.html / login.html / live2d.html）
+├── public/                    # 前端页面（index.html / live-vision.html / hardware.html / continue.html / login.html / live2d.html）
+├── vision/                    # 浏览器端实时视觉的模型拉取脚本与说明
+├── voice/                     # 本地 Kokoro TTS sidecar（41950，模型不随仓库提供）
 ├── scripts/
 │   ├── windows/               # Windows 启动与沙箱脚本（.bat / .ps1）
 │   ├── linux/                 # Linux 启动与沙箱脚本（.sh）
@@ -639,6 +679,8 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 - **登录失败锁定**：同一个来源 IP 连续输错 5 次密码，锁定 15 分钟（期间返回 429），登录成功即清零。
 - `HF_PROXY` / `SEARCH_PROXY` 若沿用他人配置会指向不存在的代理，不需要代理请**留空**。
 - 摄像头抓帧依赖**浏览器页面已授权并打开**，Node 端无法独立取摄像头画面。
+- 实时视觉与本地 TTS 的模型文件都不入库（`public/models/*.onnx`、`voice/models/`），克隆仓库后需按 §5.13 / §5.14 自行准备；缺失只会少对应能力，不影响启动。
+- 豆包入站接口没有鉴权，只监听本机；**不要把 41888 直接映射到公网**。
 - 看屏幕同理：依赖**浏览器页面已打开**，且每次抓屏都要用户在「选择共享内容」里选一次；抓屏只留文字，原图不落盘，屏幕上的密钥/密码等不会被记录。
 - 手机访问：聊天与面板 `http://局域网IP:41888` 即可；想用摄像头能力需走 HTTPS（见第三节第 8 条），且手机浏览器不支持屏幕共享（`getDisplayMedia`），看屏幕只能在电脑上用。
 - 用带思考的模型时，记得把 `MAX_TOKENS` 调大（建议 8000~30000），否则容易出现「只有思考没有正文」。
@@ -799,6 +841,13 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 | POST | `/api/tts/clone` | 音色复刻（上传音频） |
 | POST | `/api/tts/clone-with-fileid` | 音色复刻（已上传的 file id） |
 | POST | `/api/tts/refresh-voices` | 刷新音色列表 |
+
+### 豆包入站
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/bridge/manifest` | 入站约定（kind / 字段 / 大小上限 / 示例） |
+| POST | `/api/bridge/artifacts` | 接收音乐、图片、文本、数据，落 `data/bridge/inbox/` |
 
 ### QQ（OneBot v11，均需管理员）
 

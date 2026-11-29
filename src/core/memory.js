@@ -73,7 +73,7 @@ const TOPIC_STOP_CHARS = new Set(
   '的了是在和我你他她它们这那有要就都也很把被给对到吗呢吧啊呀哦嗯着过得地还又再只才让使从向为去来'.split('')
 );
 
-// 只给控制台看的：key 形如 qq_2370335741__role / user_1779..._llzppii4w__role，
+// 只给控制台看的：key 形如 qq_1000000000__role / user_1779..._llzppii4w__role，
 // 只留渠道前缀和末尾 4 位，别让截图把完整账号串露出去 😶
 function maskKey(k) {
   return String(k).replace(/^(qq|bili|user)_(.+?)(__(role|ai))?$/i, (m, ch, id, tail) => {

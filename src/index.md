@@ -34,6 +34,14 @@ src/server  ──→  src/core  ──→  src/tools
 
 `config/`、`data/`、`galgame/` 目前为空（历史遗留或运行时产物），无代码。
 
+## 仓库根的非 src 资产
+
+| 目录 | 索引 | 一句话 |
+|---|---|---|
+| `voice/` | [index.md](../voice/index.md) | 本地 Kokoro TTS 兜底服务（41950），云端 TTS 失败时接替 |
+| `vision/` | [index.md](../vision/index.md) | 视觉资产与导出脚本：物体检测走 MediaPipe，人体姿态用社区微调 YOLO11n（跌倒/坐/站），手势模型自训 |
+| `public/` | [index.md](../vision/index.md#产物) | 前端页面与模型产物：`live-vision-onnx.js` 封装浏览器 ONNX 推理，`models/*.onnx` 由 `vision/` 生成 |
+
 ## 启动路径
 
 `npm start` → [server/index.js](server/index.js)：加载配置 → 建 Express/WSS → [lifecycle.js](server/lifecycle.js) 落服务锁 → [runtimes.js](server/runtimes.js) 装配各通道 → `routes/*` 注册接口。

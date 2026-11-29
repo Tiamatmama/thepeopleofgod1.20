@@ -11,6 +11,7 @@ WebSocket 安全约束：连接升级时校验 Origin（仅 localhost / 127.0.0.
 | 文件 | 行 | 职责 | 主要导出 | 相关测试 |
 |---|---:|---|---|---|
 | `bilibili.js` | 168 | B 站直播 + TTS 路由 | registerBilibiliRoutes | — |
+| `bridge.js` | 110 | 豆包入站信道：`POST /api/bridge/artifacts` 收音乐/图片/文本/数据，落 `data/bridge/inbox/<日期>/<kind>/`，同名 `.json` 存 meta；`GET /api/bridge/manifest` 返回约定。本机自用，未做鉴权 | registerBridgeRoutes / storeArtifact | — |
 | `index.js` | 1248 | 服务入口：装配依赖、注册路由、启动 HTTP/WSS；日记本在此建实例，并起一分钟定时器分别调度网页与 QQ 两套会话库 | — | diary |
 | `lifecycle.js` | 70 | 启动与退出生命周期（服务锁 / 刷记忆 / 信号） | setupLifecycle | — |
 | `runtimes.js` | 177 | 通道装配：角色 / 互动 / 沙箱 / QQ / B 站运行时 | RUNTIME_KIND / SCENE_PROMPT / createRoleRuntime / createInteractionRuntime | — |

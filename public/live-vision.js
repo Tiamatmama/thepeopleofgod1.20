@@ -9,6 +9,7 @@
   const POSE_INTERVAL_MS = 200;     // 姿态 5fps：挥手/举手够用，再快只是白烧 CPU
   const HAND_INTERVAL_MS = 300;     // 手部 3fps：数手指不需要更密
   const FACE_INTERVAL_MS = 300;     // 表情/视线 3fps：嘴和眼的动作本来就慢
+  const POSTURE_INTERVAL_MS = 300;  // 人体状态 3fps：坐下/站起不需要更密
   const UPLOAD_INTERVAL_MS = 120;   // 上报节奏和检测分开，避免每帧一次请求
   const SCORE_THRESHOLD = 0.3;
   const MAX_TRACKS = 10;
@@ -34,6 +35,11 @@
   const state = {
     running: false,
     detector: null,
+    postureDetector: null,
+    postureState: '',
+    postureUntil: 0,
+    lastPostureAt: 0,
+    gestureClassifier: null,
     poseLandmarker: null,
     faceLandmarker: null,
     handLandmarker: null,
@@ -92,6 +98,15 @@
     return '远处';
   }
 
+  // 两个归一化框的重叠度：用来判断姿态框和检测框是不是同一个人
+  function iouOf(a, b) {
+    const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+    const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const inter = ix * iy;
+    if (inter <= 0) return 0;
+    return inter / (a.w * a.h + b.w * b.h - inter);
+  }
+
   // 中文名只用于本页展示；服务端有一份同样的映射，两边各自兜底
   const LABEL_ZH = {
     person: '人', cup: '杯子', bottle: '瓶子', 'wine glass': '酒杯',
@@ -120,6 +135,45 @@
   }
 
   async function loadModels() {
+    // 自建 ONNX 只负责人体姿态与手势；物体检测交给 MediaPipe
+    let postureDetector = null;
+    let gestureClassifier = null;
+    if (window.LiveVisionOnnx) {
+      setStatus('正在加载人体姿态模型…');
+      // 社区微调的人体姿态模型（跌倒/坐/站）：只解码人的状态，失败就当没有
+      try {
+        postureDetector = await window.LiveVisionOnnx.createPostureDetector();
+        logLine('已加载人体姿态模型（坐/站/跌倒）');
+      } catch (error) {
+        logLine(`人体姿态模型不可用，动作仍按框高推断：${error.message}`);
+      }
+
+      try {
+        gestureClassifier = await window.LiveVisionOnnx.createGestureClassifier();
+      } catch (error) {
+        logLine(`手势分类器不可用，使用关键点规则：${error.message}`);
+      }
+    }
+
+    // MediaPipe 负责物体检测；加载失败就没法看画面
+    let detector = null;
+    let poseLandmarker = null;
+    let faceLandmarker = null;
+    let handLandmarker = null;
+    try {
+      ({ detector, poseLandmarker, faceLandmarker, handLandmarker } = await loadMediaPipeModels());
+    } catch (error) {
+      logLine(`MediaPipe 加载失败，物体检测不可用：${error.message}`);
+    }
+
+    return {
+      detector, poseLandmarker, faceLandmarker, handLandmarker,
+      postureDetector, gestureClassifier
+    };
+  }
+
+  // MediaPipe 那一套（物体/姿态/表情/手势）：任一模型缺失都只是少一个能力
+  async function loadMediaPipeModels() {
     setStatus('正在加载本地检测器…');
     const vision = await import('/vendor/mediapipe/vision_bundle.mjs');
     const fileset = await vision.FilesetResolver.forVisionTasks('/vendor/mediapipe');
@@ -385,8 +439,8 @@
     return { expression, gaze, faceDetail };
   }
 
-  // 手部细手势：数手指 + 拇指标志位，够区分 OK / 竖拇指 / 张开手掌 / 数字 1、2
-  function detectHand(now) {
+  // 手部细手势：优先用微调后的 ONNX 分类器，缺失时退回关键点规则
+  async function detectHand(now) {
     if (!state.handLandmarker || el.video.readyState < 2) return '';
     state.lastHandAt = now;
     let result;
@@ -397,6 +451,37 @@
     }
     const lm = result.landmarks && result.landmarks[0];
     if (!lm || lm.length < 21) return '';
+
+    if (state.gestureClassifier) {
+      let minX = 1;
+      let minY = 1;
+      let maxX = 0;
+      let maxY = 0;
+      lm.forEach((point) => {
+        minX = Math.min(minX, point.x);
+        maxX = Math.max(maxX, point.x);
+        minY = Math.min(minY, point.y);
+        maxY = Math.max(maxY, point.y);
+      });
+      const padX = (maxX - minX) * 0.25 + 0.02;
+      const padY = (maxY - minY) * 0.25 + 0.02;
+      const left = Math.max(0, minX - padX);
+      const top = Math.max(0, minY - padY);
+      const region = {
+        x: left,
+        y: top,
+        w: Math.min(1, maxX + padX) - left,
+        h: Math.min(1, maxY + padY) - top
+      };
+      if (region.w > 0.02 && region.h > 0.02) {
+        try {
+          const pred = await state.gestureClassifier.classify(el.video, region);
+          if (pred && pred.label) return pred.label;
+        } catch (error) {
+          logLine(`手势分类失败：${error.message}`);
+        }
+      }
+    }
 
     const dist = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y);
     // 指尖比第二关节更靠上（y 向下）就算伸开
@@ -486,10 +571,14 @@
     });
   }
 
-  function detect(now) {
-    if (!state.detector || el.video.readyState < 2) return;
+  async function detect(now) {
+    if (el.video.readyState < 2) return;
     if (now - state.lastDetectAt < DETECT_INTERVAL_MS) return;
     state.lastDetectAt = now;
+
+    const vw = el.video.videoWidth || 640;
+    const vh = el.video.videoHeight || 480;
+    if (!state.detector) return;
 
     let result;
     try {
@@ -498,9 +587,6 @@
       logLine(`检测失败：${error.message}`);
       return;
     }
-
-    const vw = el.video.videoWidth || 640;
-    const vh = el.video.videoHeight || 480;
     const tracks = (result.detections || [])
       .map((detection) => {
         const category = detection.categories && detection.categories[0];
@@ -525,6 +611,30 @@
     // 结果都保留 800ms，避免推理间隔造成的闪断
     const person = tracks.find((track) => track.label === 'person');
     if (person) {
+      // 人体状态优先用微调模型（坐/站/跌倒），失败或超时就退回服务端按框高推断
+      if (state.postureDetector && now - state.lastPostureAt >= POSTURE_INTERVAL_MS) {
+        state.lastPostureAt = now;
+        try {
+          const boxes = await state.postureDetector.detect(el.video);
+          let best = null;
+          let bestOverlap = 0.3;
+          (boxes || []).forEach((item) => {
+            const overlap = iouOf(person.box, item.box);
+            if (overlap > bestOverlap) {
+              bestOverlap = overlap;
+              best = item;
+            }
+          });
+          state.postureState = best && best.label ? best.label : '';
+          state.postureUntil = now + 900;
+        } catch (error) {
+          logLine(`人体姿态模型失效，改回按框高推断：${error.message}`);
+          state.postureDetector = null;
+        }
+      }
+      if (state.postureState && now <= state.postureUntil) {
+        person.postureState = state.postureState;
+      }
       if (now - state.lastPoseAt >= POSE_INTERVAL_MS) {
         const pose = detectGesture(now);
         if (pose) {
@@ -535,7 +645,7 @@
         }
       }
       if (now - state.lastHandAt >= HAND_INTERVAL_MS) {
-        const hand = detectHand(now);
+        const hand = await detectHand(now);
         if (hand) {
           state.handGesture = hand;
           state.handGestureUntil = now + 800;
@@ -625,7 +735,7 @@
 
   function tick(now) {
     if (!state.running) return;
-    detect(now);
+    void detect(now);
     state.rafId = requestAnimationFrame(tick);
   }
 
@@ -647,6 +757,8 @@
       if (!state.detector) {
         const models = await loadModels();
         state.detector = models.detector;
+        state.postureDetector = models.postureDetector;
+        state.gestureClassifier = models.gestureClassifier;
         state.poseLandmarker = models.poseLandmarker;
         state.faceLandmarker = models.faceLandmarker;
         state.handLandmarker = models.handLandmarker;

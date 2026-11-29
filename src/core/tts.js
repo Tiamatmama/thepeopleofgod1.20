@@ -381,10 +381,77 @@ class TTSModule {
             };
         } catch (error) {
             console.error('[TTS] 语音合成失败:', error);
+            // 云端不可用时退回本机 Kokoro（voice/tts_server.py）；本地也没起就照旧报错
+            try {
+                return await this.synthesizeLocal(text, { speed: params.speed });
+            } catch (localError) {
+                console.error('[TTS] 本地合成不可用:', localError.message);
+            }
             return { success: false, message: error.message };
         }
     }
+
+    /**
+     * 本机 Kokoro 兜底合成。需要先启动 voice/tts_server.py；
+     * 没启动会抛错，由上层照常降级，不影响原本的云端链路。
+     */
+    async synthesizeLocal(text, options = {}) {
+        const base = process.env.VOICE_LOCAL_URL || 'http://127.0.0.1:41950';
+        const voice = process.env.VOICE_LOCAL_NAME || 'zf_xiaoyi';
+        const response = await axios.post(`${base}/synthesize`, {
+            text,
+            voice,
+            speed: Math.max(0.7, Math.min(1.6, options.speed || 1))
+        }, { timeout: 60000 });
+        const data = response.data || {};
+        if (!data.file) throw new Error('本地合成没有返回文件');
+        const source = path.join(__dirname, '../../voice/out', data.file);
+        if (!fs.existsSync(source)) throw new Error(`本地音频不存在：${source}`);
+        // 甜音色：升调 + 提亮，和试听里定下的参数一致。失败就用原始音频
+        const colored = `${source}.sweet.wav`;
+        const ok = await this.applyLocalColor(source, colored);
+        const filename = `tts_${Date.now()}_${voice}.wav`;
+        const audioPath = path.join(this.outputDir, filename);
+        fs.copyFileSync(ok ? colored : source, audioPath);
+        fs.unlinkSync(source);
+        if (ok) fs.unlinkSync(colored);
+        console.log('[TTS] 已用本机 Kokoro 合成:', audioPath);
+        return {
+            success: true,
+            audioPath,
+            filename,
+            voice,
+            voiceName: '大肥鱼（本地）',
+            isXiangye: false,
+            local: true,
+            duration: data.duration || this.estimateDuration(text, 1)
+        };
+    }
     
+    /**
+     * 本地音色染色：升 5 个半音、切掉低频胸腔共鸣、提亮 3kHz 和高频。
+     * Kokoro 中文输出固定 24kHz；失败返回 false，调用方退回原始音频。
+     */
+    async applyLocalColor(source, target) {
+        const rate = 24000;
+        const factor = Math.pow(2, 5 / 12); // +5 半音
+        const filter = [
+            `asetrate=${Math.round(rate * factor)}`,
+            `aresample=${rate}`,
+            `atempo=${(1 / factor).toFixed(5)}`,
+            'highpass=f=120',
+            'equalizer=f=3000:t=q:w=1.2:g=4',
+            'treble=g=6'
+        ].join(',');
+        try {
+            await execPromise(`ffmpeg -y -loglevel error -i "${source}" -af "${filter}" "${target}"`);
+            return true;
+        } catch (error) {
+            console.error('[TTS] 本地音色染色失败，使用原音:', error.message);
+            return false;
+        }
+    }
+
     /**
      * 调用GLM-TTS API
      */

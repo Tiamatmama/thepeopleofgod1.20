@@ -1,5 +1,5 @@
 // 🧠 存量回填：把已经滑进归档文件的旧对话，按原始顺序重新走一遍滚动蒸馏
-// 用法：node scripts/backfill-archive-digest.js --user qq_2370335741 --last 600 [--batch 100] [--file <路径>]
+// 用法：node scripts/backfill-archive-digest.js --user qq_1000000000 --last 600 [--batch 100] [--file <路径>]
 //
 // 与线上链路完全同源：同样调 OutputModule.summarizeArchivedConversation（滚动摘要覆写同一条），
 // 最后补一次语义巩固与自我模型提炼，不会新增额外的摘要条目，重跑安全。
@@ -18,7 +18,7 @@ const argOf = (name, fallback = '') => {
     return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 
-const userKey = argOf('--user', 'qq_2370335741');
+const userKey = argOf('--user', 'qq_1000000000');
 const lastN = parseInt(argOf('--last', '600'), 10) || 0;
 const batchSize = Math.max(10, parseInt(argOf('--batch', '100'), 10) || 100);
 const explicitFile = argOf('--file', '');
@@ -67,7 +67,7 @@ function readMessages(file) {
     // 防呆：目标记忆库必须已经存在，否则会凭空造出一个没名没姓的新用户
     const storeFile = path.join(__dirname, '..', 'data', 'user_memories', `${scopedKey}.json`);
     if (!fs.existsSync(storeFile)) {
-        console.error(`记忆库不存在：${storeFile}\n请用 --user 指定「QQ号_角色名」（如 "qq_2370335741_大肥鱼（deepseek）"），别只给 QQ 号`);
+        console.error(`记忆库不存在：${storeFile}\n请用 --user 指定「QQ号_角色名」（如 "qq_1000000000_大肥鱼（deepseek）"），别只给 QQ 号`);
         process.exit(1);
     }
     const totalBatches = Math.ceil(picked.length / batchSize);

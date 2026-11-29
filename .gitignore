@@ -19,6 +19,25 @@ developer.log
 __pycache__/
 *.pyc
 
+# 视觉微调：数据集 / 权重 / 训练产物，体积大，不进版本库
+vision/.venv/
+vision/datasets/
+vision/weights/
+vision/runs/
+vision/checkpoints/
+
+# 微调导出的 ONNX 权重（体积大，由 vision/ 流水线生成）
+public/models/*.onnx
+
+# 浏览器端推理运行时（体积大，用 vision/fetch_onnxruntime.sh 拉取）
+public/vendor/onnxruntime/
+
+# 本地语音模型（体积大，由 voice/ 流水线下载生成）
+voice/models/
+voice/voices/*.bin
+voice/samples/
+voice/out/
+
 # 数据文件
 data/
 backups/

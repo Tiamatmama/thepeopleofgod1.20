@@ -27,7 +27,7 @@ const SOURCE_RULES = [
 // 解释器钉死 3.10.11：PATH 里的 python 是另一个版本且没有 torch，不能依赖
 const PYTHON_CANDIDATES = [
   process.env.POG_PYTHON_PATH,
-  'C:\\Users\\23703\\AppData\\Local\\Programs\\Python\\Python310\\python.exe',
+  process.env.USERPROFILE && path.join(process.env.USERPROFILE, 'AppData', 'Local', 'Programs', 'Python', 'Python310', 'python.exe'),
   '/usr/bin/python3.10'
 ].filter(Boolean);
 

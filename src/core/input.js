@@ -98,19 +98,41 @@ class InputModule {
     messages.push(...recentHistory);
     messages.push({ role: "user", content: text });
     
-    let content;
-    if (userApiConfig && userApiConfig.enabled && userApiConfig.apiUrl) {
-      // 用户启用了自定义API，语义分析也走该用户的API
-      content = await this.userApiClient.callApi(
+    const useUserApi = Boolean(userApiConfig && userApiConfig.enabled && userApiConfig.apiUrl);
+    try {
+      // 语义分析要的是稳定结构，温度压低，别让它发挥
+      const content = await this.requestSemantic(messages, systemPrompt, useUserApi, userApiConfig, { temperature: 0.3 });
+      return this.parseJsonResponse(content);
+    } catch (firstError) {
+      console.warn('语义分析首次返回不是 JSON，去掉历史重试:', firstError.message);
+      // 小模型会顺着历史对话的语气聊起来，回一段人话而不是 JSON（实测 deepseek-flash 就这样）。
+      // 这里去掉历史、压低温度、把「只输出 JSON」再说一遍重新要一次；仍失败才交给上层降级。
+      const retrySystem = `${systemPrompt}
+
+补充要求：你是一个 JSON 输出函数，不是聊天角色。禁止角色扮演、禁止解释、禁止反问。
+第一行必须是 {，最后一行必须是 }。`;
+      const retryMessages = [{ role: 'user', content: text }];
+      const content = await this.requestSemantic(
+        retryMessages, retrySystem, useUserApi, userApiConfig, { temperature: 0.2 }
+      );
+      return this.parseJsonResponse(content);
+    }
+  }
+
+  // 语义分析的实际请求：自定义 API 优先，否则走默认通道；两条路都支持透传 temperature
+  async requestSemantic(messages, systemPrompt, useUserApi, userApiConfig, options = {}) {
+    if (useUserApi) {
+      return this.userApiClient.callApi(
         userApiConfig,
         messages.filter((msg) => msg.role !== 'system'),
         systemPrompt
       );
-    } else {
-      const result = await this.unifiedAPI.callAPI(messages, null, { callSite: 'semanticParse' });
-      content = result?.choices?.[0]?.message?.content;
     }
-    return this.parseJsonResponse(content);
+    const result = await this.unifiedAPI.callAPI(messages, null, {
+      callSite: 'semanticParse',
+      ...options
+    });
+    return result?.choices?.[0]?.message?.content;
   }
 
   // 解析模型返回的 JSON，兼容 ```json 围栏及前后夹带文字的情况

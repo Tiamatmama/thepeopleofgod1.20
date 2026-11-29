@@ -74,11 +74,11 @@
 | `globalConfig.js` | 239 | 全局服务配置（默认 API / Embedding / Qdrant / TTS），落 data/globalConfig.json | getDefaultApi / getEmbedding / getQdrant / getTTS | — |
 | `healthCheck.js` | 278 | 健康检查：服务与依赖体检（code_health_check 的执行体） | normalizeHealthCheck / runHealthCheck | healthCheck |
 | `historyBudget.js` | 247 | 对话历史有界化与摘要压缩 | DEFAULT_MAX_BYTES / DEFAULT_KEEP_ROUNDS / MAX_DIGEST_BYTES / SAFETY_LIMITS | historyBudget |
-| `input.js` | 199 | 用户输入语义分析与训练 | InputModule | — |
+| `input.js` | 199 | 用户输入语义分析与训练（首次返回非 JSON 时去历史 / 压温度重试一次，仍失败才降级） | InputModule | — |
 | `learningStore.js` | 285 | 学习产物留存层（只认带 manifest 的目录） | LearningStore / newId / safeFileName / sha256 | learningStore / learningTask |
 | `learningTask.js` | 446 | 学习任务：取数 → 分析/训练 → 沉淀（受管） | LearningTaskCenter / validateSource / validateRequest / resolvePython | learningTask |
 | `learningTools.js` | 42 | 学习与技能包工具（learn_request / learn_run / skill_list / skill_load / skill_resource）：从 ToolRegistry 拆出，学习中心与技能库走 host；`handlers()` 供处理器表接管 | LearningTools | — |
-| `liveVision.js` | 625 | 实时视觉中间层（纯逻辑 + 进程内存单例）：浏览器上报的结构化 track → track 生命周期（IoU/中心距匹配、稳定 id、速度、进入/离开确认）、运动学动作推断（靠近/走远/走动/坐着/站着）、姿态手势（挥手/举手）、手部细手势（OK/竖拇指/张开手掌/握拳/数字1-4）、表情（微笑/大笑/皱眉/惊讶/张嘴）、表情细节（挑眉/嘴角一边上扬/眨眼频繁）、视线（看你/看别处/看左右上下）、朝向（正对/侧头、面向/侧身/背对）、姿势（叉腰/抱胸/托腮），全部白名单校验、进出/动作/手势/远近/人数变化事件、紧凑中文场景摘要、按变化消费的提示词段、主动开口由头（进出 10 分钟冷却、挥手 60 秒冷却） | LiveVision / liveVision / LABEL_ZH / labelZh / zoneOf / depthOf / iou | liveVision |
+| `liveVision.js` | 636 | 实时视觉中间层（纯逻辑 + 进程内存单例）：浏览器上报的结构化 track → track 生命周期（IoU/中心距匹配、稳定 id、速度、进入/离开确认）、动作推断（社区微调姿态模型给的倒地/坐着/站着优先，缺失时退回运动学：靠近/走远/走动/坐着/站着）、姿态手势（挥手/举手）、手部细手势（OK/竖拇指/张开手掌/握拳/数字1-4）、表情（微笑/大笑/皱眉/惊讶/张嘴）、表情细节（挑眉/嘴角一边上扬/眨眼频繁）、视线（看你/看别处/看左右上下）、朝向（正对/侧头、面向/侧身/背对）、姿势（叉腰/抱胸/托腮），全部白名单校验、进出/动作/手势/远近/人数变化事件、紧凑中文场景摘要、按变化消费的提示词段、主动开口由头（进出 10 分钟冷却、挥手 60 秒冷却） | LiveVision / liveVision / LABEL_ZH / labelZh / zoneOf / depthOf / iou | liveVision |
 | `localLLM.js` | 224 | 本机兜底模型（Qwen3-0.6B / llm.asm）：Windows 经 WSL、Linux 直连；短提示词预算（默认 420 字符）、超时、并发占用即跳过、过滤 `[asm-llm]` 计时行；失败一律返回 null 交给模板 | isEnabled / buildPrompt / cleanOutput / complete / completeFromMessages | localLLM |
 | `memory.js` | 2680 | 记忆主模块：持久化 + 检索 + 注入（生命周期逻辑在 memoryLifecycle）；召回改为向量 + BM25 双路 RRF 融合；新增「最近 32 条」常驻区（近因×显著性浮动）与「强相关 5 条」直取（不受不应期/话题配额）；记忆带 `speaker`（user/self）归属，自主发言与引用她自己的话不再被注入成「用户说过」；自我认知变更写 `data/self_model/history/<user>.jsonl` | MemoryModule | deviation / memoryDedup / memoryDedupWiring / memoryFlushDirty / memoryMoodRecall / memoryRecall / memoryRem / memoryRrf / memoryScopeKey / pinMemory / storeGuard / storeSchema / timelineWiring |
 | `memoryConsolidation.js` | 542 | 记忆巩固：情景 → 语义（纯逻辑） | DEFAULTS / MAX_SEMANTIC_LEN / effectiveLen / isConsolidationCandidate | memoryConsolidation / memoryDedup |
@@ -133,7 +133,7 @@
 | `toolDefinitions.js` | 1045 | 75 个工具的 OpenAI function calling schema（纯数据） | TOOL_DEFINITIONS（数组） | — |
 | `toolRegistry.js` | 1631 | 工具中枢：审批/信任档/75 工具分发与执行；全部工具走 `toolHandlers()` 处理器表（代码工作区 / 执行 / 写入 / 编码运维 / 研究 / 学习 / 编程团队 / 系统运维 / 编程任务板 / 陪伴感知 / 创意世界 十一模块），switch 已清零，未知工具与自建工具走兜底；schedule_diary 只改写日记时间、不代写正文；robot_action 回执带本体状态，check_body 主动读状态；写文件后自动语法诊断回灌；code_search 流式逐行检索（glob/大小写/上下文/超时预算） | ToolRegistry / buildIdentityLayer / buildTimeLayer / TOOL_DEFINITIONS | autoDiagnose / codeSearch / codingE2E / codingLoop / deviceLink / pinMemory / textGuard / toolRegistry |
 | `trajectory.js` | 78 | 自主能力轨迹：把一轮 run 拍平成可回归比对的序列 | ROUND_TOLERANCE / buildTrajectory / compareTrajectories | codingE2E / trajectory |
-| `tts.js` | 498 | GLM-TTS 语音合成（音色 / 语速 / 克隆） | TTSModule | — |
+| `tts.js` | 498 | GLM-TTS 语音合成（音色 / 语速 / 克隆）；云端失败自动退回本地 Kokoro（`voice/tts_server.py`，41950），本地未启动则照旧报错 | TTSModule | — |
 | `usageStats.js` | 105 | 上下文缓存命中与 token 统计口径 | summarizeUsage / summarizeUsageList / summarizeTokens / sumTokens | usageStats |
 | `userApi.js` | 384 | 用户自带自定义 API 的校验与调用 | UserApiClient | — |
 | `webCheck.js` | 1422 | 页面级验收：本机 Chrome/Edge + CDP 驱动 | normalizeWebCheck / runWebCheck / findBrowserExecutable / launchBrowser | webCheck |

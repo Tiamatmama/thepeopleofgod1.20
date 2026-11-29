@@ -1,0 +1,10 @@
+{
+  "imgsz": 416,
+  "source": "Lunar255/hearth-fall-yolo11n-onnx (base: melihuzunoglu/human-fall-detection, AGPL-3.0)",
+  "names": [
+    "倒地",
+    "坐着",
+    "站着"
+  ],
+  "scoreThreshold": 0.35
+}

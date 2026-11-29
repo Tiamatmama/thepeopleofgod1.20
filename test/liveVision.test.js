@@ -171,6 +171,28 @@ test('动作识别：框高明显矮于个人基线判为坐着，回弹判为�
   assert.ok(stood.events.some((event) => event.type === 'action' && event.text === '人站起来了'));
 });
 
+test('动作识别：微调姿态模型给的倒地/坐着优先于框高推断', () => {
+  const clock = makeClock();
+  const vision = new LiveVision({ now: clock.now, enterMs: 0, minVelocityDtMs: 100 });
+  const frame = (postureState) => ([{ label: 'person', score: 0.9, box: box(0.3, 0.2, 0.3, 0.5), postureState }]);
+
+  vision.ingest(frame('站着'));
+  clock.advance(300);
+  // 框高完全没变，运动学只会判「站着」，但模型说倒下了
+  const fallen = vision.ingest(frame('倒地'));
+  assert.strictEqual(fallen.tracks[0].action, '倒地');
+  assert.ok(fallen.events.some((event) => event.type === 'action' && event.text === '人倒地了'));
+
+  clock.advance(300);
+  const seated = vision.ingest(frame('坐着'));
+  assert.strictEqual(seated.tracks[0].action, '坐着');
+
+  clock.advance(300);
+  // 非法值当没有，退回运动学推断
+  const invalid = vision.ingest(frame('跳舞'));
+  assert.strictEqual(invalid.tracks[0].action, '站着');
+});
+
 test('姿态手势：挥手只报一次并触发主动开口，非法值被忽略', () => {
   const clock = makeClock();
   const vision = new LiveVision({ now: clock.now, enterMs: 0, gestureCooldownMs: 60000 });

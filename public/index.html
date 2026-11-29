@@ -3052,9 +3052,10 @@
                         lastIncoming = { text: data.data, at: now };
                     }
                     addToChatHistory(data);
-                    // 消息都带 sessionId，只渲染属于当前角色的消息，避免切换角色后串台
-                    const belongsToCurrent = !data.sessionId
-                        || (currentSession && data.sessionId === currentSession.sessionId);
+                    // 消息必须带 sessionId 且等于当前角色才渲染；没有 sessionId 的老消息一律不猜归属
+                    const belongsToCurrent = !!data.sessionId
+                        && !!currentSession
+                        && data.sessionId === currentSession.sessionId;
                     // 画板 tab 内的对话窗与主对话共用同一份回复
                     if (currentTab === 'canvas' && data.data && belongsToCurrent) {
                         const prefix = data.isSystemNarration ? '系统' : (currentSession?.characterConfig?.name || 'AI');
@@ -3793,6 +3794,9 @@
                     document.getElementById('user-chat-tab').style.display = 'block';
                     renderCurrentCharacter(characterConfig);
                     loadUserBots();
+                    // 新建/切换角色后必须重载对话区：否则上一个角色的消息会留在原地，
+                    // 名字却跟着 currentSession 变成新角色，看起来就是「历史顶错名字」
+                    await loadCharacterChatHistory(currentSession, currentUser);
                     
                     if (result.isUpdate) {
                         alert('角色修改成功！');
@@ -3984,9 +3988,12 @@
         }
         
         // 切换角色时清空对话区，并重新加载该角色自己的对话历史
+        // 每次加载发一个代次号：旧请求晚回来时直接丢弃，避免把上一个角色的历史写进当前窗口
+        let chatHistoryToken = 0;
         async function loadCharacterChatHistory(session, user) {
             const messagesContainer = document.getElementById('user-chat-messages');
             if (!messagesContainer) return;
+            const token = ++chatHistoryToken;
             messagesContainer.innerHTML = '';
             if (!session || !user || !user.userId) return;
 
@@ -3995,6 +4002,8 @@
                     headers: currentSessionId ? { 'x-session-id': currentSessionId } : {}
                 });
                 const result = await response.json();
+                if (token !== chatHistoryToken) return;
+                if (!currentSession || currentSession.sessionId !== session.sessionId) return;
                 if (!result.success || !Array.isArray(result.history)) return;
 
                 const aiName = session.characterConfig?.name || 'AI';

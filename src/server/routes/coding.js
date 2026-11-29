@@ -36,7 +36,7 @@ function resolveWorkspace(owner, taskId) {
 }
 
 // 讨论期只读工具的根必须跟着工作区走：否则团队读的是沙箱源码，
-// 结论里会写 src/core/coding.js，而 Claude Code 在 ChessMaidBot 里根本找不到这些文件。
+// 结论里会写 src/core/coding.js，而 Claude Code 在 <示例工作区> 里根本找不到这些文件。
 function readToolsFor(workspace) {
     return (workspace && createReadTools) ? createReadTools({ root: workspace.dir }) : null;
 }

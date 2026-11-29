@@ -1,5 +1,5 @@
 // 🚚 存量长期记忆迁移到 Qdrant（user_memories）
-// 用法：node scripts/migrate-memories-to-qdrant.js [--user qq_2370335741] [--limit 20]
+// 用法：node scripts/migrate-memories-to-qdrant.js [--user qq_1000000000] [--limit 20]
 //   不带参数 = 全量迁移；幂等可重跑（pointId 按 userId+mid 摊平，重复执行是覆盖不是重复）
 //   --user  只迁某个用户文件（试跑用）
 //   --limit 只处理前 N 条（试跑用）

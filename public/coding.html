@@ -1408,7 +1408,7 @@ async function loadWorkspaces() {
   } catch (e) { toast(e.message, true); }
 }
 
-// 当前工作区的真实目录：名字（ChessMaidBot）与路径（C:\Users\...\ChessMaidBot）必须能对上，
+// 当前工作区的真实目录：名字（<示例工作区>）与路径（C:\Users\...\<示例工作区>）必须能对上，
 // 讨论/执行都以这个目录为准。
 function currentWorkspaceDir() {
   const w = TASKS.find(x => x.taskId === CURRENT_TASK);

@@ -169,8 +169,8 @@ app.use((req, res, next) => {
   next();
 });
 
-// 请求体大小上限：挡住超大 JSON 体拖垮内存（本机自用足够，前端单条消息远小于此）
-app.use(express.json({ limit: '1mb' }));
+// 请求体大小上限：默认 1mb 够聊天；豆包入站要传 base64 音乐，所以放宽到 48mb
+app.use(express.json({ limit: '48mb' }));
 app.use(express.static(path.join(__dirname, '../../public')));
 
 // 冷启动闸门：静态页面照常打开，/api 在初始化完成前统一 503，
@@ -1301,6 +1301,7 @@ const { startQQProactiveSpeech } = require('./qq/bridge')(app, {
 
 // B站直播 + TTS 路由（已抽到 ./bilibili，依赖经 ctx 注入）
 require('./bilibili')(app, { requireHost, requireAdmin, serverError, biliLiveConfig, biliBridge, ttsModule });
+require('./bridge')(app);
 
 // 画板笔迹存档（已抽到 ./routes/canvas，依赖经 ctx 注入）
 require('./routes/canvas')(app, { requireHost, serverError });

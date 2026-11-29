@@ -58,8 +58,8 @@ function makeSessionManager(overrides = {}) {
 
 test('safeOwnerDir：可读名保留，路径字符被替换且同一 owner 稳定', () => {
     assert.equal(DiaryModule.safeOwnerDir('u1'), 'u1');
-    const withCjk = DiaryModule.safeOwnerDir('qq_2370335741_大肥鱼（deepseek）');
-    assert.match(withCjk, /^qq_2370335741_大肥鱼（deepseek）_[0-9a-f]{6}$/);
+    const withCjk = DiaryModule.safeOwnerDir('qq_1000000000_大肥鱼（deepseek）');
+    assert.match(withCjk, /^qq_1000000000_大肥鱼（deepseek）_[0-9a-f]{6}$/);
     const evil = DiaryModule.safeOwnerDir('../a/b');
     assert.equal(evil.includes('/'), false);
     assert.equal(evil.includes('\\'), false);

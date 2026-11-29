@@ -1,0 +1,6 @@
+ultralytics
+datasets
+pillow
+numpy
+onnx
+onnxruntime

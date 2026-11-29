@@ -70,6 +70,8 @@ const ALLOWED_POSTURES = new Set(['叉腰', '抱胸', '托腮']);
 const ALLOWED_HEAD = new Set(['正对你', '侧着头']);
 const ALLOWED_BODY = new Set(['面向你', '侧身', '背对']);
 const ALLOWED_FACE_DETAILS = new Set(['挑眉', '嘴角一边上扬', '眨眼频繁']);
+// 社区微调姿态模型（人 · 跌倒/坐/站）给出的状态：只认这三个词
+const ALLOWED_POSTURE_STATES = new Set(['倒地', '坐着', '站着']);
 
 function clamp01(value) {
   const num = Number(value);
@@ -187,7 +189,8 @@ const ACTION_TEXT = {
   走远: '人走远了',
   走动: '人在走动',
   坐着: '人坐下了',
-  站着: '人站起来了'
+  站着: '人站起来了',
+  倒地: '人倒地了'
 };
 
 const DEFAULTS = {
@@ -314,6 +317,7 @@ class LiveVision {
         const head = ALLOWED_HEAD.has(item?.head) ? item.head : '';
         const body = ALLOWED_BODY.has(item?.body) ? item.body : '';
         const faceDetail = ALLOWED_FACE_DETAILS.has(item?.faceDetail) ? item.faceDetail : '';
+        const postureState = ALLOWED_POSTURE_STATES.has(item?.postureState) ? item.postureState : '';
         return {
           label,
           box,
@@ -324,7 +328,8 @@ class LiveVision {
           posture,
           head,
           body,
-          faceDetail
+          faceDetail,
+          postureState
         };
       })
       .filter(Boolean)
@@ -398,6 +403,7 @@ class LiveVision {
       track.head = item.head || '';
       track.body = item.body || '';
       track.faceDetail = item.faceDetail || '';
+      track.postureState = item.postureState || '';
       track.velocity = {
         vx: (cx - prevCenter.cx) / (dt / 1000),
         vy: (centerOf(box).cy - prevCenter.cy) / (dt / 1000),
@@ -412,13 +418,17 @@ class LiveVision {
       // 人的动作单独推断（靠近/走远/走动/坐着/站着），物件仍走远近/横移事件
       if (track.label === 'person') {
         const speed = Math.hypot(track.velocity.vx, track.velocity.vy);
-        const action = inferPersonAction(track, track.velocity.vh, speed);
+        // 模型给的姿态（倒地/坐着/站着）优先：它看的是整张图，比框高推断可靠；
+        // 模型没给结果时才退回运动学推断
+        const action = ALLOWED_POSTURE_STATES.has(track.postureState)
+          ? track.postureState
+          : inferPersonAction(track, track.velocity.vh, speed);
         if (action !== track.action) {
           const prevAction = track.action;
           track.action = action;
           // 只在真正值得说一声的动作上记事件：走近、走远、坐下、站起来；
           // 「站着 → 走动 → 站着」这种日常切换不往提示词里塞
-          if (action === '靠近' || action === '走远' || action === '坐着' || prevAction === '坐着') {
+          if (action === '靠近' || action === '走远' || action === '坐着' || action === '倒地' || prevAction === '坐着') {
             this.pushEvent('action', {
               trackId: track.id,
               label: track.label,
@@ -481,6 +491,7 @@ class LiveVision {
         head: item.head || '',
         body: item.body || '',
         faceDetail: item.faceDetail || '',
+        postureState: item.postureState || '',
         heightBaseline: item.box.h,
         velocity: { vx: 0, vy: 0, vh: 0 }
       };
