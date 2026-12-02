@@ -83,3 +83,9 @@ certs/
 
 # 功能文档（如果不需要的话）
 FUNCTIONALITY.md
+
+# 内部设计与交接文档（仅本地保留，不进入公开镜像）
+docs/
+.trae/documents/
+AGENTS.md
+AGENT_MAP.md
