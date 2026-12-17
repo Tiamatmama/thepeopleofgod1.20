@@ -1,0 +1,109 @@
+# 环境变量文件（包含敏感信息）
+.env
+.env.local
+.env.*.local
+
+# 代码签名文件（防止被提交）
+.code-signature
+
+# Node.js依赖
+node_modules/
+yarn.lock
+
+# 日志文件
+*.log
+logs/
+developer.log
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 视觉微调：数据集 / 权重 / 训练产物，体积大，不进版本库
+vision/.venv/
+vision/datasets/
+vision/weights/
+vision/runs/
+vision/checkpoints/
+
+# 微调导出的 ONNX 权重（体积大，由 vision/ 流水线生成）
+public/models/*.onnx
+
+# 浏览器端推理运行时（体积大，用 vision/fetch_onnxruntime.sh 拉取）
+public/vendor/onnxruntime/
+
+# 本地语音模型（体积大，由 voice/ 流水线下载生成）
+voice/models/
+voice/voices/*.bin
+voice/samples/
+voice/out/
+
+# 数据文件
+data/
+backups/
+*.db
+*.sqlite
+
+# 临时文件
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# 编辑器配置
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# 操作系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 构建输出
+dist/
+build/
+output/
+
+# 硬件建模产物（可由 specs 重建，体积大，不进版本库）
+hardware/model/out/
+
+# 测试覆盖率
+coverage/
+.nyc_output/
+
+# 敏感配置文件
+config/local.js
+config/secrets.js
+
+# TLS 证书与私钥（server.key 是私钥，不能进版本库）
+certs/
+
+# 功能文档（如果不需要的话）
+FUNCTIONALITY.md
+
+# 内部设计与交接文档（仅本地保留，不进入公开镜像）
+docs/
+.trae/documents/
+AGENTS.md
+AGENT_MAP.md
+.superpowers/
+
+# 运行痕迹（进程/托盘/临时快照，不进版本库）
+runtime/
+
+# 根级内部设计方案（仅本地保留）
+*-P1P6*.md
+类脑记忆生命周期设计方案.md
+编程Agent执行闭环方案-v2.md
+
+# 历史素材与私有音色样本、内部技能配置、散落杂项
+过往痕迹/
+桌面/
+2nexit
+.trae/skills/
+# 界面参考图（不参与运行，无代码引用）
+roleui/
+ui/
