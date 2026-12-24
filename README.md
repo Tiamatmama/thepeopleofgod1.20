@@ -264,6 +264,12 @@ ONEBOT_HTTP_URL=http://127.0.0.1:3000
 ONEBOT_ACCESS_TOKEN=
 QQ_ADMIN_IDS=
 QQ_BRIDGE_ROLE_NAME=香夜梨
+# 关系认定手动通道的白名单（逗号分隔；只在跑服务这台机器上可用，也可写 data/qq_manual_uins.json）
+QQ_MANUAL_UINS=
+
+# ---- 记忆 ----
+# 剧情集按「双方合计多少条」结一段，钳制 8~200，留空/非法走 28
+EPISODE_MESSAGE_SIZE=28
 
 # ---- B 站直播 ----
 BILI_ROOM_ID=
@@ -279,6 +285,8 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
 | [src/core/api.js](src/core/api.js) | `DOUBAO_*`、`DEEPSEEK_*`、`CURRENT_API`、`MAX_TOKENS` |
 | [src/core/globalConfig.js](src/core/globalConfig.js) | 统一读取默认 API / Embedding / Qdrant / TTS 配置 |
 | [src/core/tts.js](src/core/tts.js) | `TTS_API_KEY` |
+| [src/server/routes/qqRelation.js](src/server/routes/qqRelation.js) | `QQ_MANUAL_UINS`（或 `data/qq_manual_uins.json`；两处都空则该通道关闭） |
+| [src/core/episodeLog.js](src/core/episodeLog.js) | `EPISODE_MESSAGE_SIZE` |
 | [src/core/camera.js](src/core/camera.js) | `VISION_API_URL`、`VISION_BEARER_TOKEN`、`VISION_MODEL_ID` |
 | [src/core/screen.js](src/core/screen.js) | `VISION_API_URL`、`VISION_BEARER_TOKEN`、`VISION_MODEL_ID`（与摄像头共用，识屏固定走 `deepseek-flash`） |
 | [src/core/output.js](src/core/output.js) | `CHAT_THINKING`、`TOOL_MAX_ROUNDS`、`MEMORY_DEDUP_ENABLED` |
@@ -327,6 +335,9 @@ BILI_KEYWORDS=香夜梨,夜梨,小梨
   注入时用 `（他说）/（你说）` 标明归属；旧记忆没有 `speaker` 时按用户处理。AI 态与角色态共用同一条时间线（32 条与 5 条合并计算），不再拆成两个人格。控制台出现 `[OutputModule] 注入长期记忆 N 条` 表示召回生效。
 - **向量副本**：语义召回用的向量另存 Qdrant `user_memories` 集合；**本地 JSON 才是真相源**，向量库丢了不影响数据。
 - **对话归档（三层）**：会话消息常驻 300 条；超过 400 条时把最早 100 条归档，按「在场 → 余温 → 沉底」三层分区，每层 100 条。
+- **关系设定档（按人分）**：她对每个用户各有一份 `data/relation_profiles/<角色>/<用户>.json`，记「你们现在是什么关系、她怎么叫你、她自己在相处里认下的事」；**空档 = 陌生人，按原设定走**，所以 QQ 新号天然是初次见面。设定里与这些认定冲突的描写不再适用，没冲突的照旧。写入只有两条路：她在对话里自己调 `update_relation_profile`（工具未接存储时不暴露），或本机手动通道（见 §二 的 `QQ_MANUAL_UINS`）。设置页只读展示，可「清空重来」退回原设定。
+- **剧情集**：双方合计 `EPISODE_MESSAGE_SIZE`（默认 28）条落一段，由她自己写标题与第一人称正文，落 `data/episodes/<角色>/<用户>.json`；空消息与系统提示不占格，积压时只从最近一个完整边界往后补、不刷历史，写失败重试一次即跳过。每轮注入最近 3 段，另按当下话题召回更早的 1~2 段，总字数封顶；超过 200 段时把最老的压成一行「更早那些日子」，早年不会凭空消失。
+- **先放过去的未知**：一处「这次用不着展开、但还没弄明白」的连接，她可以用 `note_gap` 先记一笔再往前走，之后哪次自己说清了就用 `close` 划掉（保留首次放行到首次说清的时间差）。**她可以不写**，不写就一个字都不注入；注入只陈述事实，措辞是「想不想接着想、要不要提，随你」，不催不评价。
 - **时间感知**：每次请求都会把真实时间（精确到秒，含时区与 Unix 时间戳）注入系统提示词，角色不会用训练数据里的旧日期作答。
 - **好感度**：角色在回复开头返回 `{ "affection_change": -10~10, "thinking": "判定理由" }`，幅度由模型结合角色设定与关系阶段自主判断（不再用固定档位）。好感度只在正式回复中判定，自主发言不产生变化。
 - **人格态（role / ai）**：同一句话里同时命中「人格元词汇名词」（如 摄像头 / 镜头 / 抓拍 / 拍照 / 屏幕 / 桌面）与「动作动词」（如 抓 / 拍 / 开关 / 看）时，切换到 AI 态；连续 2 次（`PERSONA_AI_MISS_LIMIT`）没跟上就退回角色态。AI 态才拿得到系统工具与看图 / 看屏幕能力。
