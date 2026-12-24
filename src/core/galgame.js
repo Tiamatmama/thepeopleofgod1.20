@@ -8,6 +8,18 @@ const { writeJsonAtomicSync } = require('../storage/atomicWrite');
 // damping 落在 [0, 1] 之外或非数字时按默认 0.7 处理；入参非有限数时原样返回，不制造 NaN。
 const DEFAULT_RECOVERY_DAMPING = 0.7;
 
+// 建角时选的目标关系 → 新档案的初始分。只作用于「第一次建档」，
+// 已有关系不会被改写；不认识的取值一律按 0（陌生人）
+const RELATIONSHIP_BASELINE = {
+  STRANGER: 0,
+  ACQUAINTANCE: 25,
+  FRIEND: 45,
+  CLOSE_FRIEND: 65,
+  LOVER: 85,
+  DISLIKE: -20,
+  HATE: -60
+};
+
 // 修复迟疑的窗口：阻尼生效后 48 小时内，她都处在「这句还没完全接住」的状态。
 // 回到正区间就当修复落定，不追加旧账；窗口过了还没走回来，这条迟疑按失效处理，不无限挂着
 const DELAYED_REPAIR_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -141,13 +153,57 @@ class GalgameModule {
     return `${sid}|${uid}`;
   }
 
-  // 取得某个角色会话下、某个用户的好感度档位；不存在则初始化一份
-  getRelationshipState(sessionId, userId) {
+  // 取得某个角色会话下、某个用户的好感度档位；不存在则初始化一份。
+  // initialScore 只在首次建档时生效：建角选了 LOVER 就从恋人档起步，而不是一律从陌生人开始
+  getRelationshipState(sessionId, userId, initialScore = null) {
     const key = this.buildKey(sessionId, userId);
     if (!this.relationships[key]) {
-      this.relationships[key] = { currentScore: 0, relationshipHistory: [] };
+      const base = Number(initialScore);
+      this.relationships[key] = {
+        currentScore: Number.isFinite(base) ? Math.max(-100, Math.min(100, Math.round(base))) : 0,
+        relationshipHistory: []
+      };
     }
     return this.relationships[key];
+  }
+
+  // 用户建角时选的目标关系 → 初始分（只影响新档案，不动已有关系）
+  baselineFor(targetRelationship) {
+    const key = String(targetRelationship || '').trim().toUpperCase();
+    return Object.prototype.hasOwnProperty.call(RELATIONSHIP_BASELINE, key) ? RELATIONSHIP_BASELINE[key] : 0;
+  }
+
+  // 存量档案纠偏：建基线之前就存在的档，分数可能远低于建角时选的目标关系（LOVER 却停在 DISLIKE）。
+  // 只抬不降：已高于起点的档案一律不动，避免把用户真聊出来的关系拉回去。
+  // 只处理会话里真实存在的用户档；返回实际改动的档数
+  reconcileBaselines(sessions, { now = Date.now() } = {}) {
+    let changed = 0;
+    for (const session of Array.isArray(sessions) ? sessions : []) {
+      const cfg = (session && session.characterConfig) || {};
+      const baseline = this.baselineFor(cfg.targetRelationship);
+      if (!baseline) continue;
+      const sessionId = session.sessionId || session.id;
+      if (!sessionId) continue;
+      const users = session.users && typeof session.users === 'object' ? Object.keys(session.users) : [];
+      for (const userId of users) {
+        const state = this.relationships[this.buildKey(sessionId, userId)];
+        if (!state) continue;
+        const previous = Number(state.currentScore);
+        if (!Number.isFinite(previous) || previous >= baseline) continue;
+        state.currentScore = baseline;
+        state.relationshipHistory = Array.isArray(state.relationshipHistory) ? state.relationshipHistory : [];
+        state.relationshipHistory.push({
+          score: baseline,
+          stage: this.getRelationshipStageByScore(baseline),
+          timestamp: now,
+          change: baseline - previous,
+          reason: '按目标关系纠偏'
+        });
+        this.saveRelationship(sessionId, userId);
+        changed += 1;
+      }
+    }
+    return changed;
   }
 
   // 保存某个 key 的关系状态到文件（按会话×用户分档）
@@ -235,8 +291,8 @@ class GalgameModule {
   negativeRecoveryDamping = DEFAULT_RECOVERY_DAMPING;
 
   // 更新关系状态 - 支持API返回的好感度变化
-  updateRelationship(inputData, apiAffectionChange = null, apiThinking = '', sessionId = 'default', userId = 'default') {
-    const state = this.getRelationshipState(sessionId, userId);
+  updateRelationship(inputData, apiAffectionChange = null, apiThinking = '', sessionId = 'default', userId = 'default', options = {}) {
+    const state = this.getRelationshipState(sessionId, userId, options.initialScore);
     const value = inputData.value || 0;
     const previousScore = state.currentScore;
     

@@ -17,15 +17,28 @@ const EMOTIONS = ['happy', 'sad', 'shy', 'anxious', 'jealous', 'dependent', 'cal
 const DEFAULT_FAST = { happy: 0.2, sad: 0, shy: 0, anxious: 0, jealous: 0, dependent: 0, calm: 0.8 };
 // 慢层 / 基线初值：长期底色，平静为主
 const DEFAULT_BASELINE = { happy: 0.1, sad: 0, shy: 0, anxious: 0, jealous: 0, dependent: 0, calm: 0.35 };
+// 漂移噪声的零向量：OU 过程的噪声状态每维独立，初值全 0
+const ZERO_VECTOR = { happy: 0, sad: 0, shy: 0, anxious: 0, jealous: 0, dependent: 0, calm: 0 };
 
-const FAST_HALF_LIFE_MS = 8 * 60 * 1000;             // 快层半衰期：分钟级
-const SLOW_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;   // 慢层半衰期：周级
-const BASELINE_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000; // 基线漂移半衰期：月级
-
-const FILTER_GAIN = 0.4;              // 一阶滤波步长：一次事件朝目标走 40%
-const SLOW_WRITE_THRESHOLD = 0.2;     // 快层偏离慢层超过此值才回写慢层
-const SLOW_WRITE_GAIN = 0.12;         // 回写步长：慢层是周级底色，单次事件只轻推一点，避免忽冷忽热把底色带跑
-const NOISE_SIGMA = 0.008;            // 快层随机扰动幅度
+// 以下四个常量只是「代码默认值」：真实生效值一律先查 evolutionParams
+// （data/evolution/params.json 可覆盖，未覆盖才用这里的数）。改默认值请同步
+// PARAM_SPECS 的 default，否则面板显示与实际行为会对不上。
+// 半衰期已全部外置（fastHalfLifeMin / slowHalfLifeDays / baselineHalfLifeDays）：
+// 实测消息间隔中位 1.1 分钟、P75 8.6、P90 62.8，原来写死 8 分钟等于每四轮砍一半情绪。
+const FILTER_GAIN = 1;                // 快层滤波步长：1 = 直接取当轮目标值，不平滑（惯性交给慢层与冷却窗口）
+const SLOW_WRITE_THRESHOLD = 0.20;    // 快层偏离慢层超过此值才回写慢层
+const SLOW_WRITE_GAIN = 0.18;         // 回写步长：慢层是周级底色，单次事件只轻推一点，避免忽冷忽热把底色带跑
+const NOISE_SIGMA = 0.008;            // 快层随机扰动幅度（OU 关闭时的回退值）
+const OU_THETA = 0.15;                // OU 漂移回归速率：每轮把漂移量拉回 0 的比例
+const DRIFT_LIMIT = 0.03;             // 单维漂移上限，防止噪声累积跑飞
+const SLOW_STEP_CAP = 0.02;           // 慢层单轮最大变化量：防止几十轮就改写周级底色
+// 慢层封顶的余量上限：对象权重倍率可以把单轮回写抬高，但最多只给 1.25 倍，
+// 否则「几十轮改写底色」的事故防线会被倍率削掉一半。
+const SLOW_STEP_CAP_HEADROOM = 1.25;
+const OPPOSITE_COUPLING = 0.6;        // 对立维抵消系数：愉悦升则难过降（反之亦然）
+const OPPOSITE_EMOTION = { happy: 'sad', sad: 'happy' };
+// 负面情绪：推动长期底色时按 negativeBias 放大（人类对负面事件更敏感，权重约 2~3 倍）
+const NEGATIVE_EMOTIONS = new Set(['sad', 'anxious', 'jealous']);
 
 const HISTORY_LIMIT = 100;
 const STORAGE_PATH = path.join(__dirname, '../../data/emotion_state.json');
@@ -57,6 +70,15 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, num));
 }
 
+// 读进化参数：未登记返回 null，此时回落到代码默认值。
+// 注意 0 是合法值（如滞回 0 = 纯 argmax），不能用 `|| 默认值` 这种写法兜底。
+function paramOf(name, fallback) {
+  const raw = evolutionParams.get(name);
+  if (raw === null || raw === undefined) return fallback;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : fallback;
+}
+
 // 归一化一条 7 维向量：缺字段/非法值一律回落到 fallback
 function normalizeVector(raw, fallback) {
   const out = {};
@@ -73,7 +95,34 @@ class EmotionModule {
     this.states = {};
     // 内部信号节流：记录「某个来源 × 某档」上次写入的时间
     this.internalLastAt = {};
+    // 主导情绪滞回：记住上一轮的主角，避免 argmax 每轮翻面（阈值与冷却走 evolutionParams）
+    this.lastDominant = {};
+    // 自适应滞回的冷却计数：key → 还剩几轮锁定，切换后重置
+    this.switchCooldown = {};
+    // 对象权重提供者（自调权重表）：按对话对象 userId 返回 0~1 的关切权重
+    this.weightProvider = null;
     this.load();
+  }
+
+  // 接消费点：由宿主注入「按对象取权重」的函数；未注入或返回空按中性处理
+  setWeightProvider(provider) {
+    this.weightProvider = typeof provider === 'function' ? provider : null;
+  }
+
+  // 把对象权重换成快慢层倍率：默认权重 0.5 对应 1.0（完全不改旧行为），
+  // 权重 0.05~1 映射到倍率 0.55~1.5——越在意的人，快层被推得越满、慢层回写越深。
+  weightFactor(sessionId, userId) {
+    if (typeof this.weightProvider !== 'function') return 1;
+    try {
+      const raw = this.weightProvider(userId, sessionId);
+      if (raw === null || raw === undefined || raw === '') return 1;
+      const weight = Number(raw);
+      if (!Number.isFinite(weight)) return 1;
+      return 0.5 + Math.max(0, Math.min(1, weight));
+    } catch (error) {
+      console.warn('[情绪] 读取对象权重失败，按中性倍率处理:', error.message);
+      return 1;
+    }
   }
 
   // 情绪按「角色会话 × 用户」二维分档：同一角色下不同登录用户各存一份，互不影响
@@ -90,6 +139,15 @@ class EmotionModule {
     try {
       if (!fs.existsSync(STORAGE_PATH)) return;
       const parsed = JSON.parse(fs.readFileSync(STORAGE_PATH, 'utf8'));
+      // 滞回记忆一并恢复：否则重启后第一轮又退回纯 argmax，主导情绪会突然跳一次
+      const last = parsed && parsed.lastDominant && typeof parsed.lastDominant === 'object'
+        ? parsed.lastDominant
+        : null;
+      if (last) {
+        Object.entries(last).forEach(([key, value]) => {
+          if (typeof value === 'string' && EMOTIONS.includes(value)) this.lastDominant[key] = value;
+        });
+      }
       const stored = parsed && parsed.states && typeof parsed.states === 'object' ? parsed.states : null;
       if (!stored) return;
       Object.entries(stored).forEach(([key, raw]) => {
@@ -99,6 +157,7 @@ class EmotionModule {
           fast: normalizeVector(raw.fast, DEFAULT_FAST),
           slow: normalizeVector(raw.slow, DEFAULT_BASELINE),
           baseline: normalizeVector(raw.baseline, DEFAULT_BASELINE),
+          drift: normalizeVector(raw.drift, ZERO_VECTOR),
           history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_LIMIT) : [],
           fastAt: Number.isFinite(raw.fastAt) ? raw.fastAt : now,
           slowAt: Number.isFinite(raw.slowAt) ? raw.slowAt : now,
@@ -113,7 +172,8 @@ class EmotionModule {
   save() {
     try {
       // 原子写：先写临时文件再 rename，崩溃/断电时不会留下半截 JSON 导致下次读取失败
-      writeJsonAtomicSync(STORAGE_PATH, { version: 1, states: this.states });
+      // lastDominant 跟着一起落盘：重启后主导情绪才能接着上一轮，而不是重新 argmax 跳一次
+      writeJsonAtomicSync(STORAGE_PATH, { version: 1, states: this.states, lastDominant: this.lastDominant });
     } catch (error) {
       console.error('[情绪] 状态落盘失败:', error.message);
     }
@@ -128,6 +188,7 @@ class EmotionModule {
         fast: { ...DEFAULT_FAST },
         slow: { ...DEFAULT_BASELINE },
         baseline: { ...DEFAULT_BASELINE },
+        drift: { ...ZERO_VECTOR },
         history: [],
         fastAt: now,
         slowAt: now,
@@ -159,8 +220,8 @@ class EmotionModule {
   // 长时间后二者收敛到同一偏移平衡点 S0 − a·D0/(a+b)，该点通常不为 0 → 回不到原样成立。
   projectState(state, now) {
     const dt = Math.max(0, now - state.slowAt);
-    const a = Math.LN2 / SLOW_HALF_LIFE_MS;
-    const b = Math.LN2 / BASELINE_HALF_LIFE_MS;
+    const a = Math.LN2 / this.slowHalfLifeMs();
+    const b = Math.LN2 / this.baselineHalfLifeMs();
     const x = (a + b) * dt;
     const decay = Math.exp(-x);
     const u = (-Math.expm1(-x)) / (a + b); // 数值稳定的 (1−e^{-x})/(a+b)
@@ -175,7 +236,7 @@ class EmotionModule {
     });
     // 快层朝「慢层」回落（而非直接跳回长期基线）：此刻心情回落到最近心境，
     // 这样短时间多次同向互动能在快层累积，而不是每次都被打回基线。
-    const fast = this.projectLayer(state.fast, slow, FAST_HALF_LIFE_MS, state.fastAt, now);
+    const fast = this.projectLayer(state.fast, slow, this.fastHalfLifeMs(), state.fastAt, now);
     return { fast, slow, baseline };
   }
 
@@ -196,7 +257,10 @@ class EmotionModule {
     return this.projectState(this.getEmotionState(sessionId, userId), now).fast;
   }
 
-  dominantOf(vector) {
+  // 滞回式 argmax：只有在「刚切换过」的冷却窗口内，挑战者才必须领先 hysteresis。
+  // 纯 argmax 会让主导情绪每轮翻面（实测游程 3.8 轮）；但固定阈值又不分场合地锁死
+  // （实测游程被抬到 9.4，情绪不再响应输入）。所以改成冷却窗口：刚变过就稳住，窗口外放开。
+  dominantOf(vector, previous = null, hysteresis = 0, cooldownLeft = 0) {
     let maxEmotion = 'calm';
     let maxIntensity = vector.calm;
     EMOTIONS.forEach((emotion) => {
@@ -205,37 +269,87 @@ class EmotionModule {
         maxIntensity = vector[emotion];
       }
     });
+    if (previous && previous !== maxEmotion && hysteresis > 0 && cooldownLeft > 0) {
+      const current = Number(vector[previous]);
+      if (Number.isFinite(current) && current + hysteresis >= maxIntensity) {
+        return previous;
+      }
+    }
     return maxEmotion;
   }
 
-  // 获取主导情绪
-  getDominantEmotion(sessionId = 'default', userId = 'default') {
-    return this.dominantOf(this.projectEmotions(sessionId, userId));
+  // 冷却轮数：0 等于关掉滞回
+  cooldownTurns() {
+    return Math.max(0, Math.round(paramOf('hysteresisCooldown', 2)));
   }
 
-  // 由本次情绪倾向值推出一条「目标向量」（无 signals 时的回退路径）：
-  // 命中分支的情绪给目标值，其余保持基线。不再顺带抬高 calm，避免 calm 抢走主导。
-  targetFromInput(inputValue, baseline) {
-    const target = { ...baseline };
+  // 统一解析主导情绪并维护冷却窗口：切换发生后锁住 cooldown 轮，未切换则逐轮递减。
+  // calculateEmotion 与 getDominantEmotion 都走这里，避免两处逻辑分叉。
+  resolveDominant(vector, key) {
+    const previous = this.lastDominant[key] || null;
+    const left = this.switchCooldown[key] || 0;
+    const dominant = this.dominantOf(vector, previous, this.hysteresis(), left);
+    if (previous && dominant !== previous) {
+      this.switchCooldown[key] = this.cooldownTurns();
+    } else if (left > 0) {
+      this.switchCooldown[key] = left - 1;
+    }
+    this.lastDominant[key] = dominant;
+    return dominant;
+  }
+
+  // 当前生效的滞回阈值：进化参数未登记或非法时回落到 0.05
+  hysteresis() {
+    const value = Number(evolutionParams.get('emotionHysteresis'));
+    return Number.isFinite(value) ? value : 0.05;
+  }
+
+  // 三层时间常数走进化参数，运行时改 data/evolution/params.json 即可生效，无需改源码。
+  // 默认值取舍来自真实消息间隔：中位 1.1 分钟、P75 8.6、P90 62.8——
+  // 原来的 8 分钟半衰期会让四分之一的轮次情绪砍半、十分之一几乎重置。
+  fastHalfLifeMs() {
+    return paramOf('fastHalfLifeMin', 40) * 60 * 1000;
+  }
+
+  slowHalfLifeMs() {
+    return paramOf('slowHalfLifeDays', 5) * 86400000;
+  }
+
+  baselineHalfLifeMs() {
+    return paramOf('baselineHalfLifeDays', 21) * 86400000;
+  }
+
+  // 获取主导情绪：带上轮主角与冷却窗口，冷却中短暂的情绪抬升不会立刻抢走主导
+  getDominantEmotion(sessionId = 'default', userId = 'default') {
+    const key = this.buildKey(sessionId, userId);
+    return this.resolveDominant(this.projectEmotions(sessionId, userId), key);
+  }
+
+  // 返回**稀疏目标**：只含本轮被命中的维度，其余交给时间衰减。
+  // 不能以 baseline 为底——baseline 会被事件改写，用它作底等于让情绪「自己续命」：
+  // 负面事件抬高 baseline 后，下一轮的底也跟着高，悲伤不需要新刺激就能自维持
+  // （实测 20 轮纯正向之后 sad 反而从 0.256 涨到 0.451）。
+  targetFromInput(inputValue) {
+    const target = {};
     if (inputValue > 0.5) {
-      target.happy = Math.max(baseline.happy, 0.9);
+      target.happy = 0.9;
     } else if (inputValue < -0.3) {
-      target.sad = Math.max(baseline.sad, 0.8);
-      target.anxious = Math.max(baseline.anxious, 0.6);
+      target.sad = 0.8;
+      target.anxious = 0.6;
     } else if (inputValue > 0.3) {
-      target.happy = Math.max(baseline.happy, 0.6);
+      target.happy = 0.6;
     } else if (inputValue > 0) {
-      target.happy = Math.max(baseline.happy, 0.45);
+      target.happy = 0.45;
     }
     return target;
   }
 
-  // 由情绪信号列表推出「目标向量」：按语义类型映射到 7 维，取各维最大值（支持复合情绪）。
-  // 目标值 = 0.5 + 0.45×intensity×weight，强度越高越接近该维满值；不驱动未被信号命中的维。
+  // 由情绪信号列表推出稀疏目标向量：按语义类型映射到 7 维，取各维最大值（支持复合情绪）。
+  // 目标值 = 0.5 + 0.45×intensity×weight；未命中的维度不出现在结果里，由衰减负责。
   // 出现非 calm 信号时把 calm 目标压到 0：平静感当轮退位——否则残留的高位 calm（衰减后≈0.5+）
   // 会在单轮内压死任何新情绪（实测 43% 的强信号轮主导仍是 calm）。
-  targetFromSignal(signals, baseline) {
-    const target = { ...baseline };
+  targetFromSignal(signals) {
+    const target = {};
     if (!Array.isArray(signals) || signals.length === 0) return target;
     let hasNonCalm = false;
     signals.forEach((signal) => {
@@ -246,7 +360,7 @@ class EmotionModule {
       if (signal?.type !== 'calm') hasNonCalm = true;
       Object.entries(map).forEach(([emotion, weight]) => {
         const level = 0.5 + 0.45 * intensity * weight;
-        target[emotion] = Math.max(target[emotion], level);
+        target[emotion] = Math.max(target[emotion] || 0, level);
       });
     });
     if (hasNonCalm) target.calm = 0;
@@ -256,28 +370,69 @@ class EmotionModule {
   // 更新情绪
   updateEmotion(inputValue, sessionId = 'default', userId = 'default', signals = null) {
     const state = this.getEmotionState(sessionId, userId);
+    // 重逢判定必须在投影之前：advanceState 会把 fastAt 推到 now，间隔信息随后就没了
+    const gapMs = Date.now() - Number(state.fastAt || Date.now());
     // 先把旧情绪按真实经过时间落到此刻，再叠加本次的变化
     this.advanceState(state);
+    // 对象权重倍率（自调权重表）：中性 1.0；快层步长、慢层回写、重逢回弹都乘它
+    const factor = this.weightFactor(sessionId, userId);
+    // 久别重逢：间隔够长且关系分够高时，给快层一次正向回弹（只动快层）
+    this.applyReunion(state, gapMs, factor);
 
     const value = Number.isFinite(Number(inputValue)) ? Number(inputValue) : 0;
     // 有情绪信号则按类型驱动对应维度；否则回退到标量倾向值（向后兼容旧调用方）
     const target = Array.isArray(signals) && signals.length > 0
-      ? this.targetFromSignal(signals, state.baseline)
-      : this.targetFromInput(value, state.baseline);
+      ? this.targetFromSignal(signals)
+      : this.targetFromInput(value);
 
-    // 一阶滤波：只推进本次被激活的情绪（目标与基线不同的那几维），其余交给时间衰减
+    const gain = paramOf('emotionFilterGain', FILTER_GAIN);
+    const theta = paramOf('ouDriftTheta', OU_THETA);
+    const sigma = paramOf('ouDriftSigma', NOISE_SIGMA);
     EMOTIONS.forEach((emotion) => {
-      if (target[emotion] === state.baseline[emotion]) return;
-      const next = state.fast[emotion] + FILTER_GAIN * (target[emotion] - state.fast[emotion]);
-      // 随机扰动：防止纯平滑的状态长期收敛到极值
-      const noise = (Math.random() * 2 - 1) * NOISE_SIGMA;
-      state.fast[emotion] = clamp01(next + noise);
+      // 一阶滤波：只推进本轮被命中的维度，未命中的交给时间衰减
+      if (emotion in target) {
+        const diff = target[emotion] - state.fast[emotion];
+        // 倍率只加速收敛、不越过目标：factor > 1 时单轮步长可能超过 diff，
+        // 直接相加会跨过 target 被 clamp01 顶满，高权重对象反而失去梯度
+        const rawStep = gain * factor * diff;
+        const step = factor > 1
+          ? Math.max(-Math.abs(diff), Math.min(Math.abs(diff), rawStep))
+          : rawStep;
+        state.fast[emotion] = clamp01(state.fast[emotion] + step);
+      }
+      // OU 随机漂移：dx = −θ·x·dt + σ·dW，离散化为 x ← (1−θ)x + σ·N(0,1)
+      // 原来的 ±0.008 是独立白噪声，与轮次间隔无关，看起来是「原地抖」而不是「心情游走」；
+      // OU 的回归项让噪声不会累积跑飞，上限 DRIFT_LIMIT 再兜一层底。
+      const drift = (1 - theta) * (state.drift[emotion] || 0) + sigma * (Math.random() * 2 - 1);
+      state.drift[emotion] = Math.max(-DRIFT_LIMIT, Math.min(DRIFT_LIMIT, drift));
+      state.fast[emotion] = clamp01(state.fast[emotion] + state.drift[emotion]);
     });
 
-    // 快层偏离慢层超过阈值才回写慢层：小波动不惊动长期底色
+    // 快层偏离慢层超过阈值才回写慢层：小波动不惊动长期底色。
+    // 另加两条约束，都是慢层动力学诊断出来的真问题：
+    //   ① 单轮封顶：不封顶时 50 轮正向就把周级底色从 0.10 推到 0.70，等于二十句话改写关系；
+    //   ② 对立维抵消：原来 7 维各自独立回写，负面只抬高 sad、不压低 happy，
+    //      结果被伤过之后 happy 与 sad 同时高位，主导情绪随机跳。
+    const writeThreshold = paramOf('slowWriteThreshold', SLOW_WRITE_THRESHOLD);
+    const writeGain = paramOf('slowWriteGain', SLOW_WRITE_GAIN) * factor;
+    const slowStepCap = paramOf('slowStepCap', SLOW_STEP_CAP);
+    // 封顶乘倍率但只给 1.25 倍余量：权重越高刻得越深，同时保住「防改写」的天花板
+    const stepCap = Math.min(slowStepCap * factor, slowStepCap * SLOW_STEP_CAP_HEADROOM);
+    const coupling = paramOf('oppositeCoupling', OPPOSITE_COUPLING);
+    const negBias = paramOf('negativeBias', 2);
     EMOTIONS.forEach((emotion) => {
-      if (Math.abs(state.fast[emotion] - state.slow[emotion]) > SLOW_WRITE_THRESHOLD) {
-        state.slow[emotion] = clamp01(state.slow[emotion] + SLOW_WRITE_GAIN * (state.fast[emotion] - state.slow[emotion]));
+      // 只回写本轮真实发生的情绪：快层残留（衰减中的旧情绪）不得改写长期底色。
+      // 否则会出现「负面续命」——20 轮纯正向里，上一轮残留的 sad 仍在推动 slow.sad 上涨。
+      if (!(emotion in target)) return;
+      const diff = state.fast[emotion] - state.slow[emotion];
+      if (Math.abs(diff) <= writeThreshold) return;
+      let step = Math.max(-stepCap, Math.min(stepCap, writeGain * diff));
+      // 负面加权：难过/焦虑/吃醋往上推时放大，正向保持原速
+      if (step > 0 && NEGATIVE_EMOTIONS.has(emotion)) step *= Math.max(1, negBias);
+      state.slow[emotion] = clamp01(state.slow[emotion] + step);
+      const opposite = OPPOSITE_EMOTION[emotion];
+      if (opposite && step > 0) {
+        state.slow[opposite] = clamp01(state.slow[opposite] - step * coupling);
       }
     });
 
@@ -286,6 +441,23 @@ class EmotionModule {
       state.history.shift();
     }
     this.save();
+  }
+
+  // 久别重逢：久未开口后重新说话，气氛该往上提一点，而不是接着上次的余温继续冷。
+  // 关系分用慢层的愉悦 + 依赖做代理（长期越正向越强），回弹只动快层、绝不回写慢层——
+  // 重逢是一次短暂的心情上扬，不是长期底色改写。
+  applyReunion(state, gapMs, factor = 1) {
+    const gapHours = paramOf('reunionGapHours', 12);
+    const boostBase = paramOf('reunionBoost', 0.08);
+    if (!(boostBase > 0) || !(gapMs > gapHours * 3600000)) return { applied: false };
+    const relation = clamp01(state.slow.happy + state.slow.dependent * 0.5 + 0.3);
+    const scale = Number.isFinite(factor) ? factor : 1;
+    const boost = boostBase * relation * scale;
+    state.fast.happy = clamp01(state.fast.happy + boost);
+    state.fast.dependent = clamp01(state.fast.dependent + boost * 0.6);
+    state.fast.sad = clamp01(state.fast.sad - boost * 0.4);
+    state.fast.anxious = clamp01(state.fast.anxious - boost * 0.4);
+    return { applied: true, boost };
   }
 
   // 内部信号开关：默认关，须显式开启。每次调用实时读环境变量，便于运行时开关与测试。
@@ -318,10 +490,10 @@ class EmotionModule {
     const state = this.getEmotionState(sessionId, userId);
     this.advanceState(state);
 
-    const target = this.targetFromSignal([{ type, intensity }], state.baseline);
+    const target = this.targetFromSignal([{ type, intensity }]);
     const gain = evolutionParams.get('internalFilterGain');
     EMOTIONS.forEach((emotion) => {
-      if (target[emotion] === state.baseline[emotion]) return;
+      if (!(emotion in target)) return;
       const next = state.fast[emotion] + gain * (target[emotion] - state.fast[emotion]);
       const noise = (Math.random() * 2 - 1) * NOISE_SIGMA;
       state.fast[emotion] = clamp01(next + noise);
@@ -348,11 +520,14 @@ class EmotionModule {
     });
   }
 
-  // 计算情绪状态（纯读取：只看不改）
+  // 计算情绪状态（只读状态层，不改情绪数值；但会推进主导情绪的滞回记忆）
   calculateEmotion(sessionId = 'default', userId = 'default') {
     const now = Date.now();
+    const key = this.buildKey(sessionId, userId);
     const { fast, slow } = this.projectState(this.getEmotionState(sessionId, userId), now);
-    const dominantEmotion = this.dominantOf(fast);
+    // 快层主导走自适应滞回：这里是 output.js 注入提示词、网页状态接口的共同来源，
+    // 若仍用纯 argmax，滞回等于只挂在没人调用的 getDominantEmotion 上，注入的情绪照样每轮翻面。
+    const dominantEmotion = this.resolveDominant(fast, key);
     const slowEmotion = this.dominantOf(slow);
     return {
       type: dominantEmotion,

@@ -24,9 +24,19 @@ const DEFAULTS = {
   minMaturity: 0.2          // 成熟度下限：萎到「出厂设置」后不再注入
 };
 
+// 注入条数上限：调用方可能传 1e9 之类的越界值，入口统一钳制；0 合法（一条都不注入）
+const INJECT_LIMIT_MAX = 20;
+
 function clamp01(value) {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1, value));
+}
+
+// 把 limit 归一成 [0, max] 的整数；非法值回落 fallback（与记忆召回同款口径）
+function clampLimit(value, fallback, max) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(max, Math.floor(num)));
 }
 
 // 去掉标点/空白后数有效字符（与 memory.js / memoryConsolidation 同款判定）
@@ -180,7 +190,7 @@ function touchTrait(trait, now = Date.now()) {
 //   否则：保持既有 置信度→时间 降序（逐字节与旧行为一致）
 function selectForInjection(traits, limit = DEFAULTS.injectLimit, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
-  const max = Number.isFinite(limit) ? limit : cfg.injectLimit;
+  const max = clampLimit(limit, cfg.injectLimit, INJECT_LIMIT_MAX);
   const items = (Array.isArray(traits) ? traits : [])
     .map(normalizeTrait)
     .filter(Boolean)
@@ -258,6 +268,21 @@ function normalizePhraseList(raw, max) {
     .slice(0, max);
 }
 
+// 合并同一界线的触发词/禁止片段：新的在前、旧的补后，去重后截断。
+// 重点是不因「正文相近」把旧的可核对片段整段冲掉——那等于悄悄放宽了尺子。
+function unionPhrases(primary, secondary, max) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [...(Array.isArray(primary) ? primary : []), ...(Array.isArray(secondary) ? secondary : [])]) {
+    const text = String(raw == null ? '' : raw).trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 // 规范化一条界线：正文、触发词、禁止片段缺一不可——没有可核对的禁止片段就不算界线，
 // 那只是又一句自我描述（本文件上半部分的 traits 已经管这件事了）
 function normalizeBoundary(input) {
@@ -303,6 +328,9 @@ function mergeBoundary(boundaries, boundary, opts = {}) {
     const prev = list[index] || {};
     list[index] = {
       ...boundary,
+      // 重复反思同一条界线时，触发词/禁止片段取并集（新在前），不丢旧的可核对片段
+      trigger: unionPhrases(boundary.trigger, prev.trigger, cfg.maxTrigger),
+      avoid: unionPhrases(boundary.avoid, prev.avoid, cfg.maxAvoid),
       createdAt: Math.min(Number(prev.createdAt) || boundary.createdAt, boundary.createdAt),
       honoredCount: Math.max(Number(prev.honoredCount) || 0, boundary.honoredCount),
       violatedCount: Math.max(Number(prev.violatedCount) || 0, boundary.violatedCount),
@@ -390,6 +418,7 @@ function closeBoundary(boundaries, text, opts = {}) {
 function selectBoundariesForInjection(boundaries, { now = Date.now(), query = '', limit = BOUNDARY_DEFAULTS.injectLimit } = {}) {
   const q = String(query || '');
   const t = Number(now) || Date.now();
+  const max = clampLimit(limit, BOUNDARY_DEFAULTS.injectLimit, BOUNDARY_DEFAULTS.maxBoundaries);
   const items = (Array.isArray(boundaries) ? boundaries : [])
     .map(item => normalizeBoundary(item))
     .filter(Boolean)
@@ -409,7 +438,7 @@ function selectBoundariesForInjection(boundaries, { now = Date.now(), query = ''
       if (hon !== 0) return hon;
       return (b.item.createdAt || 0) - (a.item.createdAt || 0);
     });
-  return items.slice(0, Math.max(0, Number(limit) || 0)).map(entry => entry.item);
+  return items.slice(0, max).map(entry => entry.item);
 }
 
 // 解析结账行：`结账：<界线原文>｜结论：保留/收紧/撤销｜做到：<哪次没做到、怎么补救>`

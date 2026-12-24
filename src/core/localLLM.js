@@ -31,6 +31,33 @@ const DEFAULTS = {
 // 同一时刻只允许一个本地生成：0.6B 在 4 线程上跑满 CPU，排队只会让多条回复一起变慢
 let busy = false;
 
+// 提示词首行。抽成常量是为了把它的长度也算进 420 字预算——
+// 训练数据打包时就是这么算的，两边口径不一致会让「同构」变成一句空话。
+const HEADER = '请用简短自然的中文接着对话，只输出回复正文。';
+
+// 情绪标签 → 提示词里的中文名。必须与训练数据打包脚本（scripts/qwen_fallback/pack_sessions.js）
+// 保持一字不差，否则微调学到的「当前情绪：心情(强度)」这一行在线上对不上，等于没训。
+const EMOTION_LABELS = {
+  happy: '开心',
+  sad: '难过',
+  shy: '害羞',
+  anxious: '焦虑',
+  jealous: '吃醋',
+  dependent: '依赖',
+  calm: '平静'
+};
+
+// 把主导情绪拼成一行提示词；标签不认识就不注入，宁可不给也不给错
+function emotionLine(emotion) {
+  if (!emotion) return '';
+  const label = typeof emotion === 'string' ? emotion : emotion.label;
+  const name = EMOTION_LABELS[label];
+  if (!name) return '';
+  const raw = typeof emotion === 'object' ? Number(emotion.intensity) : NaN;
+  const intensity = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+  return `当前情绪：${name}(${intensity.toFixed(1)})`;
+}
+
 function readInt(raw, fallback, min, max) {
   const value = parseInt(raw, 10);
   if (!Number.isFinite(value)) return fallback;
@@ -102,7 +129,9 @@ function buildPrompt(messages, options = {}) {
   const maxChars = readInt(options.maxPromptChars, getConfig().maxPromptChars, 80, 4000);
   const list = Array.isArray(messages) ? messages : [];
   const turns = [];
-  let used = 0;
+  // 条件化情绪行与首行引导句都要占预算（与训练数据打包口径一致）
+  const emoLine = emotionLine(options.emotion);
+  let used = HEADER.length + 1 + (emoLine ? emoLine.length + 1 : 0);
 
   for (let i = list.length - 1; i >= 0 && turns.length < 6; i--) {
     const msg = list[i];
@@ -113,17 +142,43 @@ function buildPrompt(messages, options = {}) {
     if (room <= 10) break;
     // 最近一条用户消息优先给足空间，更早的轮次只留一点语气上下文
     const cap = turns.length === 0 ? Math.min(260, room) : Math.min(90, room);
-    turns.unshift({ role: msg.role, text: text.slice(0, cap) });
-    used += Math.min(text.length, cap);
+    const kept = text.slice(0, cap);
+    turns.unshift({ role: msg.role, text: kept });
+    // 「用户：」/「你：」与换行也占字符，原来漏算导致拼出来的提示词超预算
+    used += kept.length + (msg.role === 'user' ? 4 : 3);
   }
 
   if (turns.length === 0) return '';
-  const lines = ['请用简短自然的中文接着对话，只输出回复正文。'];
-  for (const turn of turns) {
-    lines.push(`${turn.role === 'user' ? '用户' : '你'}：${turn.text}`);
+
+  // 估算总有误差（中文标点、连接符、行尾），最后按真实拼接长度裁一次：
+  // 超预算就从最老的轮次开始丢，至少保留一轮，保证「实际长度 ≤ maxChars」这条硬约束成立
+  const render = () => {
+    const lines = [HEADER];
+    // 条件化：情绪状态行只出现在首行之后、对话之前，与训练数据同构。
+    // 没有情绪就不加这一行，行为与旧版完全一致。
+    if (emoLine) lines.push(emoLine);
+    for (const turn of turns) {
+      lines.push(`${turn.role === 'user' ? '用户' : '你'}：${turn.text}`);
+    }
+    if (turns[turns.length - 1].role === 'user') lines.push('你：');
+    return lines.join('\n');
+  };
+  let prompt = render();
+  while (prompt.length > maxChars && turns.length > 1) {
+    turns.shift();
+    prompt = render();
   }
-  if (turns[turns.length - 1].role === 'user') lines.push('你：');
-  return lines.join('\n');
+  // 只剩一轮仍超（预算被压得很小、或单条消息极长）：对最后一条做硬截断，
+  // 宁可少给几个字，也不能让提示词超预算——超了 prefill 时间会成倍涨
+  if (prompt.length > maxChars) {
+    const last = turns[turns.length - 1];
+    const over = prompt.length - maxChars;
+    if (over < last.text.length) {
+      last.text = last.text.slice(0, last.text.length - over);
+      prompt = render();
+    }
+  }
+  return prompt;
 }
 
 // 引擎的计时行会和正文混在 stdout 里（[asm-llm] prefill: … / decode: …）；

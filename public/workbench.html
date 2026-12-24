@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>工作台</title>
+<style>
+  :root { --bg: #08080a; --panel: #111114; --line: #26262b; --text: #e8e4de; --muted: #8b8b93; --accent: #f4785f; --ok: #67d49b; --bad: #ff8d8d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 20% 0%, rgba(244,120,95,.10), transparent 42%), var(--bg); color: var(--text); font: 13px/1.6 ui-monospace, Consolas, monospace; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 20px 28px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 18px; letter-spacing: .08em; }
+  #status { color: var(--muted); }
+  #status.ok { color: var(--ok); }
+  #status.bad { color: var(--bad); }
+  main { max-width: 1120px; margin: 0 auto; padding: 20px 28px 80px; }
+  h2 { font-size: 13px; letter-spacing: .06em; color: var(--muted); margin: 26px 0 10px; text-transform: uppercase; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  input, select, textarea { background: #0c0c0f; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font: inherit; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  button { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .card b { font-size: 14px; }
+  .card small { color: var(--muted); }
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tag { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); font-size: 11px; }
+  .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .acts button { padding: 4px 8px; font-size: 12px; }
+  .hint { color: var(--muted); }
+  .badge { border-radius: 4px; padding: 0 5px; font-size: 11px; border: 1px solid var(--line); }
+  .badge.pending_approval { color: #f6c177; border-color: #6b5320; }
+  .badge.published { color: var(--ok); border-color: #2f6b47; }
+  .badge.rejected, .badge.expired, .badge.approval_failed { color: var(--bad); border-color: #6b2f2f; }
+  .badge.ready { color: var(--muted); }
+  #forgeCode { width: 100%; min-height: 190px; margin-bottom: 12px; font-size: 12px; line-height: 1.5; resize: vertical; }
+  .out { margin: 0 0 12px; padding: 10px; min-height: 20px; background: #0c0c0f; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); white-space: pre-wrap; word-break: break-all; }
+  .out.bad { border-color: #6b2f2f; color: var(--bad); }
+  .out.ok { border-color: #2f6b47; color: var(--ok); }
+  #toast { position: fixed; right: 18px; bottom: 18px; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; display: none; white-space: pre-wrap; }
+  #toast.ok { border-color: #2f6b47; color: var(--ok); }
+  #toast.bad { border-color: #6b2f2f; color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>工作台</h1>
+  <span id="status">连接中…</span>
+  <span class="hint">桌面上的物件与摊开的面 · 摆到聊天 / 文件 / 语音 / 朋友圈</span>
+</header>
+<main>
+  <div class="row">
+    <span class="hint">角色会话</span>
+    <input id="sessionId" placeholder="未选择角色时会话为空" style="width: 260px" autocomplete="off">
+    <button onclick="applySession()">切换</button>
+    <button onclick="refreshAll()">刷新</button>
+  </div>
+  <div class="row">
+    <span class="hint">朋友圈文案</span>
+    <input id="feedText" placeholder="留空就用物件标题" style="flex: 1; min-width: 200px">
+    <input id="feedTag" placeholder="标签，留空用物件首个标签或「生活」" style="width: 240px">
+  </div>
+
+  <h2>放一件物件到桌上</h2>
+  <div class="row">
+    <input id="newTitle" placeholder="标题（必填）" style="flex: 1; min-width: 180px" onkeydown="if(event.key==='Enter')createObject()">
+    <select id="newKind">
+      <option value="text">文本</option>
+      <option value="image">图片</option>
+      <option value="file">文件</option>
+      <option value="page">页面</option>
+      <option value="draft">草稿</option>
+      <option value="tool">工具</option>
+      <option value="custom">其它</option>
+    </select>
+    <input id="newSource" placeholder="来源（如 privateLife）" style="width: 180px">
+    <input id="newTags" placeholder="标签，逗号分隔" style="width: 160px">
+  </div>
+  <div class="row">
+    <input id="newRef" placeholder="正文 / 备注（会作为朋友圈默认文案的来源）" style="flex: 1; min-width: 260px">
+    <button class="primary" onclick="createObject()">放到桌上</button>
+  </div>
+
+  <h2>手边物件</h2>
+  <div id="objects" class="grid"><div class="hint">正在读取…</div></div>
+
+  <h2>摊开的面</h2>
+  <div class="row">
+    <input id="surfaceTitle" placeholder="新面的标题（必填）" style="width: 240px">
+    <input id="surfaceSteps" placeholder="步骤，逗号分隔（可留空）" style="flex: 1; min-width: 200px">
+    <button onclick="createSurface()">开一个面</button>
+  </div>
+  <div id="surfaces" class="grid"><div class="hint">正在读取…</div></div>
+
+  <h2>造工具（写代码，落盘即生效）</h2>
+  <div class="hint">一个文件就是一个工具：module.exports = { name: 'forge_xxx', description, parameters, run }（写 export default { ... } 也认）。名字必须 forge_ 开头；只能做纯计算——require / process / fs / 网络 / eval 会被拦下，要读写文件请用系统自带工具。要跨次记住东西，用 run 的第二个参数：store.read() 取回自己的状态（JSON 字符串，默认 '{}'），store.write(JSON.stringify(...)) 写回 data/toolforge/state/&lt;工具名&gt;.json（64KB 上限）。</div>
+  <textarea id="forgeCode" spellcheck="false"></textarea>
+  <div class="row">
+    <button class="primary" onclick="saveForgeTool()">校验并生效</button>
+    <input id="forgeArgs" placeholder='试跑参数（JSON），例如 {"text":"你好"}' style="flex: 1; min-width: 220px">
+    <button onclick="runForgeTool()">试跑</button>
+  </div>
+  <pre id="forgeOut" class="out"></pre>
+  <div id="forged" class="grid"><div class="hint">正在读取…</div></div>
+
+  <h2>等待审批</h2>
+  <div id="approvals" class="grid"><div class="hint">正在读取…</div></div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+// 两个会话别混：登录会话（localStorage.sessionId）认接口身份，角色会话（sessionId）只作朋友圈出口的参数
+let charSessionId = '';
+function authSessionId() {
+  return localStorage.getItem('sessionId') || '';
+}
+let toastTimer = 0;
+const OUTLET_LABELS = { chat: '聊天', file: '文件', voice: '语音', feed: '朋友圈' };
+const STATUS_LABELS = { ready: '已摆好', pending_approval: '等审批', published: '已公开', rejected: '被驳回', expired: '已过期', approval_failed: '入审批失败' };
+const SURFACE_LABELS = { open: '进行中', waiting: '等确认/等材料', paused: '搁置', done: '已完成' };
+
+function toast(text, kind) {
+  const el = $('toast');
+  el.textContent = text;
+  el.className = kind || 'ok';
+  el.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
+}
+
+function loadSessionFromStorage() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('current-session') || 'null');
+    if (saved && saved.sessionId) {
+      charSessionId = String(saved.sessionId);
+      $('sessionId').value = charSessionId;
+    }
+  } catch {
+    // 档案坏了就当作没选角色，让用户手填
+  }
+}
+
+function applySession() {
+  charSessionId = $('sessionId').value.trim();
+  try { localStorage.setItem('profile-sessionId', charSessionId); } catch { /* 隐私模式下不持久化 */ }
+  refreshAll();
+}
+
+function headers(extra) {
+  const base = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
+  const auth = authSessionId();
+  if (auth) base['x-session-id'] = auth;
+  const csrf = localStorage.getItem('csrfToken');
+  if (csrf) base['x-csrf-token'] = csrf;
+  return base;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, Object.assign({}, options || {}, { headers: headers((options && options.headers) || {}) }));
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.success === false) {
+    throw new Error(data.message || data.error || ('HTTP ' + response.status));
+  }
+  return data;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+async function refreshAll() {
+  const status = $('status');
+  if (!authSessionId()) {
+    // 没有登录会话就不要发请求，直接说清楚怎么进来，免得看到一串 401
+    status.textContent = '未登录：请先在主控台登录，再打开这一页';
+    status.className = 'bad';
+    $('objects').innerHTML = '<div class="hint">未登录。先打开 <a href="/login.html" target="_blank" style="color:#f4785f">登录页</a> 登录，回来刷新本页即可。</div>';
+    $('surfaces').innerHTML = '';
+    $('approvals').innerHTML = '';
+    $('forged').innerHTML = '<div class="hint">未登录，看不到已造的工具。</div>';
+    return;
+  }
+  try {
+    const data = await api('/api/workbench');
+    status.textContent = `${data.roleId} · ${data.counts.objects} 件物件 · ${data.counts.surfaces} 个面 · ${data.counts.pendingApprovals} 条待批`;
+    status.className = 'ok';
+    renderObjects(data.objects || []);
+    renderSurfaces(data.surfaces || []);
+  } catch (error) {
+    status.textContent = '读不到工作台：' + error.message;
+    status.className = 'bad';
+  }
+  await refreshApprovals();
+  await refreshForge();
+}
+
+function renderObjects(objects) {
+  const box = $('objects');
+  box.innerHTML = '';
+  if (!objects.length) {
+    box.appendChild(el('div', 'hint', '桌面是空的。先放一件东西上去。'));
+    return;
+  }
+  for (const object of objects) {
+    const card = el('div', 'card');
+    card.appendChild(el('b', '', object.title));
+    card.appendChild(el('small', '', `${object.kind} · ${object.status === 'done' ? '成品' : object.status === 'shelved' ? '搁置' : '草稿'}${object.source ? ' · ' + object.source : ''}`));
+    if (object.ref) card.appendChild(el('small', '', object.ref.slice(0, 80) + (object.ref.length > 80 ? '…' : '')));
+    if (Array.isArray(object.tags) && object.tags.length) {
+      const tags = el('div', 'tags');
+      object.tags.forEach(tag => tags.appendChild(el('span', 'tag', tag)));
+      card.appendChild(tags);
+    }
+    for (const placement of object.placements || []) {
+      const line = el('div', '', `${OUTLET_LABELS[placement.outlet] || placement.outlet}：`);
+      line.appendChild(el('span', 'badge ' + placement.status, STATUS_LABELS[placement.status] || placement.status));
+      if (placement.postId) line.appendChild(el('small', '', ' #' + placement.postId));
+      card.appendChild(line);
+    }
+    const acts = el('div', 'acts');
+    ['chat', 'file', 'voice', 'feed'].forEach(outlet => {
+      const button = el('button', outlet === 'feed' ? 'primary' : '', OUTLET_LABELS[outlet]);
+      button.onclick = () => placeObject(object, outlet, button);
+      acts.appendChild(button);
+    });
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+}
+
+function renderSurfaces(surfaces) {
+  const box = $('surfaces');
+  box.innerHTML = '';
+  if (!surfaces.length) {
+    box.appendChild(el('div', 'hint', '还没有摊开的面。'));
+    return;
+  }
+  for (const surface of surfaces) {
+    const card = el('div', 'card');
+    card.appendChild(el('b', '', surface.title));
+    const done = (surface.steps || []).filter(step => step.status === 'done').length;
+    const total = (surface.steps || []).length;
+    card.appendChild(el('small', '', `${SURFACE_LABELS[surface.status] || surface.status}${total ? ` ${done}/${total}` : ''}`));
+    if (surface.goal) card.appendChild(el('small', '', surface.goal.slice(0, 80)));
+    for (const step of surface.steps || []) {
+      card.appendChild(el('small', '', `${step.status === 'done' ? '✓' : '·'} ${step.label}`));
+    }
+    const acts = el('div', 'acts');
+    const advance = el('button', '', '推进一步');
+    advance.onclick = () => stepSurface(surface.id, { action: 'advance' }, advance);
+    const addStep = el('button', '', '加一步');
+    addStep.onclick = () => {
+      const label = prompt('新步骤的名字');
+      if (label && label.trim()) stepSurface(surface.id, { action: 'add_step', label: label.trim() }, addStep);
+    };
+    const wait = el('button', '', '等材料');
+    wait.onclick = () => stepSurface(surface.id, { action: 'wait' }, wait);
+    const resume = el('button', '', '继续');
+    resume.onclick = () => stepSurface(surface.id, { action: 'resume' }, resume);
+    const finish = el('button', '', '收口');
+    finish.onclick = () => stepSurface(surface.id, { action: 'done' }, finish);
+    [advance, addStep, wait, resume, finish].forEach(button => acts.appendChild(button));
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+}
+
+async function refreshApprovals() {
+  const box = $('approvals');
+  try {
+    const data = await api('/api/initiative/approvals?limit=20');
+    // 接口给的是审批队列全量（含已批准/已驳回的历史），待批区只显示还没裁决的
+    const items = (data.approvals || []).filter(item => item.status === 'pending');
+    box.innerHTML = '';
+    if (!items.length) {
+      box.appendChild(el('div', 'hint', '没有待批的动静。'));
+      return;
+    }
+    for (const approval of items) {
+      const card = el('div', 'card');
+      card.appendChild(el('b', '', approval.tool === 'place_object' ? '摆到朋友圈' : approval.tool));
+      card.appendChild(el('small', '', approval.note || approval.reason || ''));
+      const args = approval.args || {};
+      if (args.text) card.appendChild(el('small', '', '文案：' + args.text));
+      if (args.tag) card.appendChild(el('small', '', '标签：' + args.tag));
+      const acts = el('div', 'acts');
+      const ok = el('button', 'primary', '批准');
+      ok.onclick = () => decideApproval(approval.id, 'approve', ok);
+      const no = el('button', '', '驳回');
+      no.onclick = () => decideApproval(approval.id, 'reject', no);
+      acts.appendChild(ok);
+      acts.appendChild(no);
+      card.appendChild(acts);
+      box.appendChild(card);
+    }
+  } catch (error) {
+    box.innerHTML = '';
+    box.appendChild(el('div', 'hint', '读不到审批队列：' + error.message));
+  }
+}
+
+async function createObject() {
+  const title = $('newTitle').value.trim();
+  if (!title) { $('newTitle').focus(); return; }
+  const tags = $('newTags').value.split(/[,，]/).map(item => item.trim()).filter(Boolean);
+  try {
+    const data = await api('/api/workbench/objects', {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        kind: $('newKind').value,
+        source: $('newSource').value.trim(),
+        ref: $('newRef').value.trim(),
+        tags
+      })
+    });
+    $('newTitle').value = '';
+    $('newRef').value = '';
+    $('newTags').value = '';
+    toast(data.duplicated ? '桌上已经有同名同来源的物件了' : '已放到桌上', 'ok');
+    await refreshAll();
+  } catch (error) {
+    toast('放不上去：' + error.message, 'bad');
+  }
+}
+
+async function createSurface() {
+  const title = $('surfaceTitle').value.trim();
+  if (!title) { $('surfaceTitle').focus(); return; }
+  const steps = $('surfaceSteps').value.split(/[,，]/).map(item => item.trim()).filter(Boolean).map(label => ({ label }));
+  try {
+    const data = await api('/api/workbench/surfaces', {
+      method: 'POST',
+      body: JSON.stringify({ title, steps })
+    });
+    $('surfaceTitle').value = '';
+    $('surfaceSteps').value = '';
+    toast(data.duplicated ? '这个面已经摊着了' : '已开一个新面', 'ok');
+    await refreshAll();
+  } catch (error) {
+    toast('开不了这个面：' + error.message, 'bad');
+  }
+}
+
+async function stepSurface(id, patch, button) {
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/workbench/surfaces/${encodeURIComponent(id)}/step`, {
+      method: 'POST',
+      body: JSON.stringify(patch)
+    });
+    await refreshAll();
+  } catch (error) {
+    toast('这一步没走成：' + error.message, 'bad');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function placeObject(object, outlet, button) {
+  if (outlet === 'feed' && !charSessionId) {
+    toast('朋友圈出口需要先选一个角色会话', 'bad');
+    return;
+  }
+  let payload = { outlet };
+  if (outlet === 'feed') {
+    // 文案与标签走页面上方的输入框，不用 prompt（否则自动化与手机浏览器都会被挡）
+    payload = {
+      outlet,
+      sessionId: charSessionId,
+      text: $('feedText').value.trim(),
+      tag: $('feedTag').value.trim()
+    };
+  }
+  if (button) button.disabled = true;
+  try {
+    const data = await api(`/api/workbench/objects/${encodeURIComponent(object.id)}/place`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    if (data.needsApproval) {
+      toast(data.duplicated ? '已经在等审批了，没有重复入队' : '已送审批：批准后才会公开', 'ok');
+    } else if (data.published) {
+      toast('已经发过了，直接回到那条动态', 'ok');
+    } else {
+      toast('已摆到' + (OUTLET_LABELS[outlet] || outlet), 'ok');
+    }
+    await refreshAll();
+  } catch (error) {
+    toast('摆不出去：' + error.message, 'bad');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function decideApproval(id, action, button) {
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/initiative/approvals/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ id })
+    });
+    toast(action === 'approve' ? '已批准，公开动作已执行' : '已驳回，不会公开', 'ok');
+    await refreshAll();
+  } catch (error) {
+    toast('审批没走成：' + error.message, 'bad');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+// —— 造工具：贴代码 → 校验 → 试跑 → 生效。落盘即接进模型可调的工具清单 ——
+const FORGE_TEMPLATE = `module.exports = {
+  name: 'forge_word_count',
+  description: '数一段文字有多少个字（含中英文），返回总字数与去空白后的字数',
+  parameters: {
+    type: 'object',
+    properties: { text: { type: 'string', description: '要数的文字' } },
+    required: ['text']
+  },
+  run: function (args) {
+    var text = String(args.text || '');
+    return {
+      chars: Array.from(text).length,
+      compact: Array.from(text.replace(/\\s+/g, '')).length
+    };
+  }
+};
+`;
+let lastForgedName = '';
+
+function forgeNameFromCode() {
+  const match = $('forgeCode').value.match(/name\s*:\s*['"]([^'"]+)['"]/);
+  return match ? match[1] : lastForgedName;
+}
+
+function writeForgeOut(text, kind) {
+  const out = $('forgeOut');
+  out.textContent = text;
+  out.className = 'out ' + (kind || '');
+}
+
+async function refreshForge() {
+  const box = $('forged');
+  try {
+    const data = await api('/api/toolforge');
+    renderForged(data.tools || [], data.warnings || []);
+  } catch (error) {
+    box.innerHTML = '';
+    box.appendChild(el('div', 'hint', '读不到锻造工具：' + error.message));
+  }
+}
+
+function renderForged(tools, warnings) {
+  const box = $('forged');
+  box.innerHTML = '';
+  if (!tools.length) {
+    box.appendChild(el('div', 'hint', '还没有工具。把上面那段模板改完，点「校验并生效」就会出现在这里。'));
+  }
+  for (const tool of tools) {
+    const card = el('div', 'card');
+    card.appendChild(el('b', '', tool.name));
+    card.appendChild(el('small', '', tool.description));
+    const props = Object.keys((tool.parameters && tool.parameters.properties) || {});
+    card.appendChild(el('small', '', `参数：${props.length ? props.join(' / ') : '无'} · ${Math.max(1, Math.round((tool.size || 0) / 102.4) / 10)}KB`));
+    const usage = [`调用 ${tool.uses || 0} 次`];
+    if (!tool.uses) usage.push('还没用过');
+    if (tool.versions) usage.push(`${tool.versions} 个旧版`);
+    card.appendChild(el('small', 'hint', usage.join(' · ')));
+    const acts = el('div', 'acts');
+    const runBtn = el('button', 'primary', '试跑');
+    runBtn.onclick = () => runForgeTool(tool.name, runBtn);
+    if (tool.versions) {
+      const historyBtn = el('button', '', '历史');
+      historyBtn.onclick = () => showForgeVersions(tool.name);
+      acts.appendChild(historyBtn);
+    }
+    const delBtn = el('button', '', '删除');
+    delBtn.onclick = () => deleteForgeTool(tool.name, delBtn);
+    acts.appendChild(runBtn);
+    acts.appendChild(delBtn);
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+  for (const warning of warnings) {
+    box.appendChild(el('div', 'hint', '注意：' + warning));
+  }
+}
+
+// 历史版本：覆盖保存前的每一版都在，改坏了点一下就退回去
+async function showForgeVersions(name) {
+  try {
+    const data = await api(`/api/toolforge/${encodeURIComponent(name)}/versions`);
+    if (!data.versions.length) {
+      writeForgeOut(`${name} 还没有旧版。每次覆盖保存都会先归档一版，留最近 5 版。`, 'ok');
+      return;
+    }
+    const lines = data.versions.map((item) => `- ${item.version}（${Math.max(1, Math.round(item.size / 102.4) / 10)}KB）`);
+    writeForgeOut(`${name} 的历史版本（新到旧）：\n${lines.join('\n')}\n\n要退回哪一版，就在下面点对应按钮。`, 'ok');
+    const box = $('forgeOut');
+    const acts = el('div', 'acts');
+    data.versions.forEach((item) => {
+      const stamp = item.version.replace(/\.js$/, '');
+      const btn = el('button', '', '恢复 ' + stamp);
+      btn.onclick = () => restoreForgeVersion(name, item.version);
+      acts.appendChild(btn);
+    });
+    box.appendChild(acts);
+  } catch (error) {
+    writeForgeOut('读历史失败：' + error.message, 'bad');
+  }
+}
+
+async function restoreForgeVersion(name, version) {
+  if (!confirm(`把 ${name} 退回到 ${version}？当前这版也会先归档，随时能再切回来。`)) return;
+  try {
+    const data = await api(`/api/toolforge/${encodeURIComponent(name)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ version })
+    });
+    writeForgeOut(`已把 ${data.name} 恢复到 ${data.restoredFrom}。`, 'ok');
+    toast('已回滚：' + data.name, 'ok');
+    await refreshForge();
+  } catch (error) {
+    writeForgeOut('回滚失败：' + error.message, 'bad');
+  }
+}
+
+async function saveForgeTool() {  const code = $('forgeCode').value;
+  if (!code.trim()) {
+    toast('先写点代码', 'bad');
+    return;
+  }
+  try {
+    const data = await api('/api/toolforge/save', {
+      method: 'POST',
+      body: JSON.stringify({ code })
+    });
+    lastForgedName = data.tool.name;
+    writeForgeOut(`已${data.created ? '登记新工具' : '更新'} ${data.tool.name}，下一轮对话就能直接调用。`, 'ok');
+    toast('工具已生效：' + data.tool.name, 'ok');
+    await refreshForge();
+  } catch (error) {
+    writeForgeOut('没通过校验：' + error.message, 'bad');
+  }
+}
+
+function parseForgeArgs() {
+  const raw = $('forgeArgs').value.trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw new Error('试跑参数不是合法 JSON');
+  }
+}
+
+async function runForgeTool(name, button) {
+  const target = name || forgeNameFromCode();
+  if (!target) {
+    writeForgeOut('还不知道要跑哪个工具：先把它保存生效，或在代码里写清 name', 'bad');
+    return;
+  }
+  let args;
+  try {
+    args = parseForgeArgs();
+  } catch (error) {
+    writeForgeOut(error.message, 'bad');
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    const data = await api(`/api/toolforge/${encodeURIComponent(target)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ args })
+    });
+    const value = typeof data.value === 'string' ? data.value : JSON.stringify(data.value, null, 2);
+    const logs = (data.logs || []).length ? '\n\n控制台输出：\n' + data.logs.join('\n') : '';
+    writeForgeOut(`${data.name} 返回：\n${value}${logs}`, 'ok');
+  } catch (error) {
+    const logs = (error.logs || []).length ? '\n' + error.logs.join('\n') : '';
+    writeForgeOut('跑失败了：' + error.message + logs, 'bad');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function deleteForgeTool(name, button) {
+  if (!window.confirm(`删掉 ${name}？源码文件也会一起删。`)) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/toolforge/${encodeURIComponent(name)}/delete`, { method: 'POST', body: '{}' });
+    toast('已删除 ' + name, 'ok');
+    await refreshForge();
+  } catch (error) {
+    toast('删不掉：' + error.message, 'bad');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+$('forgeCode').value = FORGE_TEMPLATE;
+loadSessionFromStorage();
+if (!charSessionId) {
+  try {
+    const saved = localStorage.getItem('profile-sessionId');
+    if (saved) { charSessionId = saved; $('sessionId').value = saved; }
+  } catch {
+    // 忽略：没有会话也能看桌面与审批
+  }
+}
+refreshAll();
+</script>
+</body>
+</html>

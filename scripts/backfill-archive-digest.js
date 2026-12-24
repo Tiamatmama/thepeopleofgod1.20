@@ -67,7 +67,7 @@ function readMessages(file) {
     // 防呆：目标记忆库必须已经存在，否则会凭空造出一个没名没姓的新用户
     const storeFile = path.join(__dirname, '..', 'data', 'user_memories', `${scopedKey}.json`);
     if (!fs.existsSync(storeFile)) {
-        console.error(`记忆库不存在：${storeFile}\n请用 --user 指定「QQ号_角色名」（如 "qq_1000000000_大肥鱼（deepseek）"），别只给 QQ 号`);
+        console.error(`记忆库不存在：${storeFile}\n请用 --user 指定「QQ号_角色名」（如 "qq_1000000000_大肥鱼"），别只给 QQ 号`);
         process.exit(1);
     }
     const totalBatches = Math.ceil(picked.length / batchSize);

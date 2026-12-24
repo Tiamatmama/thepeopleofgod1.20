@@ -18,7 +18,7 @@
 //   CONCURRENCY=4       并发组数
 //   FAMILY=A|B|AB       跑哪一族
 //   LIMIT=0             只跑前 N 组（0=不限，冒烟测试用）
-//   CHAR_FILTER=小助手   只跑角色名包含该串的组
+//   CHAR_FILTER=香夜梨   只跑角色名包含该串的组
 //   USER_FILTER=追求者   只跑用户人格名包含该串的组
 //   JUDGE=1             是否跑 DS 判官打分（0 关闭，省 API）
 //   RESUME=<report.json> 续跑：跳过该报告里已完成的组，并对其余 judge=null 的组补判，合并出新报告
@@ -170,7 +170,7 @@ const SOCIAL = [
 // 4 个存档基础人设
 // ---------------------------------------------------------------------------
 const ARCHIVED_FILES = [
-    'session_1779935326271_tdbw7fbj7.json', // 小助手
+    'session_1779935326271_tdbw7fbj7.json', // 香夜梨
     'session_1779723292316_ut5clih63.json', // 苏念安
     'session_1790353206173_2vsnium65.json', // 樱井奈穗
     'session_1791122305558_svur2rc7x.json'  // 白

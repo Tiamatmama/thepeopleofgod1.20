@@ -3,9 +3,14 @@ const { UnifiedAPI } = require('./api');
 const { CIDEEngine } = require('./cide');
 const { buildIdentityLayer, buildTimeLayer } = require('./toolRegistry');
 const ScheduleStore = require('./schedule');
+const { alarmStore: defaultAlarmStore } = require('./alarm');
+const { resolveProactiveSource } = require('./workbench');
 // 内部思考块剥离器与主对话链（output.parseAffectionChange）共用同一份，两条正文化链口径一致
 const { stripInternalBlocks, FACT_GROUNDING_INSTRUCTION } = require('./output');
+const { stripTemplatePhrases } = require('./outputParsing');
 const { liveVision } = require('./liveVision');
+// 💰 开口额度记在机器名下：网页端与 QQ 端花同一笔钱，共用同一份额度
+const { PROACTIVE_SCOPE } = require('./tokenBudget');
 
 // 自主发言频率分档（按“距上次用户消息”的时长动态调节，每个会话独立计时）
 // 这里只是兜底的“每小时最多几句话”硬上限；真正决定「这会儿到底该不该开口」的是
@@ -78,6 +83,17 @@ const EXCITED_CHAIN_DECAY = Number(process.env.PROACTIVE_EXCITED_CHAIN_DECAY) ||
 // 只有明确返回同意才真正生成这句话（返回否定、解析失败、请求异常都不发）。
 const CONSENT_ENABLED = process.env.PROACTIVE_CONSENT_ENABLED !== 'false';
 
+// 💰 预算闸：主动开口是要花主人钱的（每次都是一次模型调用）。额度由她自己申请、主人批
+// （见 core/tokenBudget.js）。没额度就整段不跑——不征询、不思考、不成文。
+// 这里记的是**估算**：真实 usage 只在 UnifiedAPI 的响应体里，narrator 这条链路拿不到，
+// 所以账本上的数字只用来「拦」和「看趋势」，不是账单。
+const SPEECH_TOKEN_ESTIMATE = (() => {
+  const raw = Number(process.env.PROACTIVE_TOKEN_ESTIMATE);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 800;
+})();
+// 额度不足时先安静这么久，别每 30 秒回来问一次「有钱了吗」
+const BUDGET_EMPTY_SILENCE_MS = 10 * 60 * 1000;
+
 // 🗣️ 饱和即停：同一主题在窗口内被反复当自主发言由头 → 冷却，宁可不说也不复读。
 // 这是治「白连续 6 条绕临摹」那类复读最直接的一步（见《类脑记忆生命周期设计方案（v2）》§4.3）。
 // 判定只看「发言文本的主题指纹」，不碰记忆字段、不依赖不稳定的 topicId
@@ -143,6 +159,8 @@ class SystemNarrator {
     this.privateLife = options.privateLife || null;
     // 🫀 情绪模块：供内部信号回流（自主发言被冷落 / 被回应 → 情绪涟漪）。未注入则整条回流静默
     this.emotionModule = options.emotionModule || null;
+    // 💰 token 预算账本（core/tokenBudget.js）：她申请、主人批；未注入则不做预算闸
+    this.tokenBudget = options.tokenBudget || null;
     // 🕰️ 时间线：自主开口的通道标签（web / qq），与正式回复各端互不重复记账。
     // 由装配处注入实例（测试传临时目录的 store，避免往真实 data/ 写）
     this.timelineChannel = options.timelineChannel === 'qq' ? 'qq' : 'web';
@@ -151,6 +169,11 @@ class SystemNarrator {
     this.enabled = process.env.PROACTIVE_SPEECH_ENABLED !== 'false';
     // 角色自己排的时间表（默认关闭），到点由角色主动开口，和上面的频率分档互不影响
     this.scheduleStore = options.schedule || new ScheduleStore();
+    // ⏰ 闹钟：她自己用 set_alarm 定的时间点；到点由她开口，和作息时间表走同一条通道
+    this.alarmStore = options.alarm === undefined ? defaultAlarmStore : options.alarm;
+    // 🗂️ 工作台：来源闸看桌面上有没有东西可依；指不到来源就不主动打扰用户
+    this.workbench = options.workbench || null;
+    this.workbenchRoleId = options.workbenchRoleId || 'default';
     this.sessions = new Map();
     this.timer = null;
     this.isTicking = false;
@@ -440,6 +463,7 @@ class SystemNarrator {
     this.isTicking = true;
     try {
       await this.tickSchedule();
+      await this.tickAlarms();
       await this.tickAppointments();
       if (this.enabled) {
         await this.tickProactive();
@@ -621,6 +645,27 @@ class SystemNarrator {
     }
   }
 
+  // ⏰ 闹钟到点检查：她自己定的时间点，走同一条主动发言通道，不吃频率分档额度。
+  // 先找到可发言的会话再 takeDue，避免没有会话时把闹钟白白取走。
+  async tickAlarms() {
+    if (!this.alarmStore) return;
+    const sessionId = this.pickScheduleSession();
+    if (!sessionId) return;
+    const due = this.alarmStore.takeDue();
+    if (due.length === 0) return;
+    const state = this.ensureState(sessionId);
+    for (const alarm of due) {
+      await this.speak(sessionId, state, {
+        alarm: {
+          label: alarm.label,
+          note: alarm.note,
+          dueAt: alarm.dueAt,
+          repeat: alarm.repeat
+        }
+      });
+    }
+  }
+
   // 时间表是对着人说话的：优先挑最近说过话的那个会话；重启后还没人说话时退回最近更新的角色
   pickScheduleSession() {
     let picked = null;
@@ -712,15 +757,69 @@ class SystemNarrator {
     return null;
   }
 
+  // 🚪 来源闸：主动开口必须指得到一件具体来源物（对话 / 物件 / 闹钟 / 时间表 / 约定 / 结果）；
+  // 桌上是空的、也没有对话可依，就本轮不开口——宁可冷场，也不定时随机说两句。
+  resolveProactiveSource(sessionId, state, options = {}) {
+    let history = [];
+    if (this.sessionManager && typeof this.sessionManager.getConversationHistory === 'function') {
+      try {
+        const userId = typeof this.resolveUserId === 'function' ? this.resolveUserId(sessionId, state) : null;
+        if (userId) history = this.sessionManager.getConversationHistory(sessionId, userId, 1) || [];
+      } catch {
+        history = [];
+      }
+    }
+    return resolveProactiveSource({
+      options,
+      history,
+      workbench: this.workbench,
+      roleId: this.workbenchRoleId
+    });
+  }
+
   async speak(sessionId, state, options = {}) {
+    // 💰 预算闸（必须在最前面）：额度不够就整段不跑——不征询、不思考、不成文。
+    // 放到后面拦住也没用，那时征询那次 API 已经把 token 花掉了。
+    // 账记在 PROACTIVE_SCOPE（机器一份）：网页端与 QQ 端是同一笔钱，谁批的额度两边都能用。
+    const budget = this.tokenBudget;
+    const budgetKey = PROACTIVE_SCOPE;
+    let budgetHold = 0;
+    if (budget) {
+      const reserved = budget.reserve(budgetKey, 'proactive', SPEECH_TOKEN_ESTIMATE);
+      if (!reserved.ok) {
+        state.silenceUntil = Date.now() + BUDGET_EMPTY_SILENCE_MS;
+        console.log(
+          `[SystemNarrator] ${sessionId} 额度不足（剩 ${reserved.remaining}，这次约需 ${SPEECH_TOKEN_ESTIMATE} 估算），这句不说`
+        );
+        return;
+      }
+      budgetHold = reserved.reserved;
+    }
+    // 结算：走到模型调用的就按估算扣，没走到（来源闸没过）就全额退回
+    const settleBudget = (actual) => {
+      if (!budget || !budgetHold) return;
+      const held = budgetHold;
+      budgetHold = 0;
+      budget.settle(budgetKey, 'proactive', held, actual);
+    };
+
+    // 🚪 来源闸（P0）：无来源的主动一次都不发，避免变成定时随机打扰
+    const sourceGate = this.resolveProactiveSource(sessionId, state, options);
+    if (!sourceGate.ok) {
+      settleBudget(0);
+      console.log(`[SystemNarrator] ${sessionId} 来源闸：找不到可依据的来源，本轮不主动开口`);
+      return;
+    }
     // 🗣️ 开口前征询：先说一句「你现在想说话吗」，只有她明确同意才真正生成内容。
     // 时间表 / 事件簿是她自己早先定下的事，属于既定承诺，不走征询（否则到点也可能被自己否掉）
-    const needConsent = CONSENT_ENABLED && !options.schedule && !options.appointment;
+    const needConsent = CONSENT_ENABLED && !options.schedule && !options.appointment && !options.alarm;
     if (needConsent) {
       const consent = await this.askConsent(sessionId, state);
       if (!consent.agree) {
         // 她说了不想说：按「模型自评不开口」同样静默一会儿，别每 30 秒再问一次白烧额度
         state.silenceUntil = Date.now() + DECLINE_SILENCE_MS;
+        // 征询那一次 API 已经花掉了，按估算如实扣（不退，否则「问了又拒」就成了免费试探）
+        settleBudget(SPEECH_TOKEN_ESTIMATE);
         console.log(`[SystemNarrator] ${sessionId} 征询未通过（${consent.reason || '未同意'}），这句不说`);
         return;
       }
@@ -733,11 +832,15 @@ class SystemNarrator {
     try {
       result = await this.generateSpeech(sessionId, state, options);
     } catch (error) {
+      settleBudget(SPEECH_TOKEN_ESTIMATE);
       console.error('[SystemNarrator] 生成自主发言失败:', error.message);
       return;
     }
 
-    if (!result || !result.text) return;
+    if (!result || !result.text) {
+      settleBudget(SPEECH_TOKEN_ESTIMATE);
+      return;
+    }
 
     const now = Date.now();
 
@@ -745,6 +848,8 @@ class SystemNarrator {
     // 宁可冷场也不复读——人类不会因为「没什么可说的」就把同一件事说六遍
     if (this.registerSpeechTheme(sessionId, result.text, now)) {
       state.silenceUntil = now + SPEECH_THEME_COOLDOWN_MS;
+      // 这句已经生成过了（钱花了），只是没发出去，照估算扣
+      settleBudget(SPEECH_TOKEN_ESTIMATE);
       // 🕰️ 被主题闸门拦下的这句不直接丢弃：以 draft 留在时间线里，之后还能被捞起来
       const draftScope = this.timelineScopeFor(sessionId, this.resolveUserId(sessionId, state));
       if (draftScope && this.timeline) {
@@ -796,13 +901,15 @@ class SystemNarrator {
         cide: result.cide || null
       });
     }
+    // 💰 说完了按估算结算（真实 usage 拿不到，这里只保证「说了就扣钱」）
+    settleBudget(SPEECH_TOKEN_ESTIMATE);
 
     // 🕰️ 时间线：她的自主开口（决策记录，不是投递回执；渠道失败由各端自己记）
     const speechScope = this.timelineScopeFor(sessionId, this.resolveUserId(sessionId, state));
     if (speechScope && this.timeline) {
       this.timeline.append(speechScope, 'speech.proactive', {
         text: result.text.slice(0, 500),
-        trigger: options.schedule ? 'schedule' : (options.appointment ? 'appointment' : (options.excited ? 'excited' : 'proactive')),
+        trigger: options.schedule ? 'schedule' : (options.appointment ? 'appointment' : (options.alarm ? 'alarm' : (options.excited ? 'excited' : 'proactive'))),
         channel: this.timelineChannel
       });
     }
@@ -1046,13 +1153,18 @@ class SystemNarrator {
   }
 
   async generateSpeech(sessionId, state, options = {}) {
+    // 关系档按 (角色, 用户) 取：自主开口也必须按她跟这个人的实际关系说，
+    // 否则网页上刚认下的关系，一到她主动开口又退回原设定的距离
+    const speakerUserId = this.resolveUserId(sessionId, state);
     const characterPrompt = this.sessionManager
-      ? this.sessionManager.buildCharacterPrompt(sessionId)
+      ? this.sessionManager.buildCharacterPrompt(sessionId, speakerUserId)
       : '';
     if (!characterPrompt) return null;
 
     const idleMinutes = Math.round((Date.now() - state.lastUserMessageAt) / 60000);
     const schedule = options.schedule || null;
+    // ⏰ 她自己定的闹钟到点：{label, note, dueAt, repeat}
+    const alarm = options.alarm || null;
     // 📅 事件簿到点：{kind:'pre'|'post', minutesAway, event, dueAt}
     const appointment = options.appointment || null;
     // 距角色自己上一次开口过了多久：让它知道这些独白之间隔了真实的时间，而不是连成一串
@@ -1249,6 +1361,16 @@ class SystemNarrator {
 2. 不要提及“系统”“AI”“主动发言”“事件簿”“定时”“时间表”“等待”等字眼
 3. 不要写环境与实物：房间、家具、天气、光线、方位一概不提
 4. 看一眼下面的最近对话：如果用户已经主动聊过结果了，就顺着聊，别再问一遍`)
+      : alarm
+      ? `【当前情境】${ownClock}你自己给自己定的闹钟响了：「${alarm.label}」${
+          alarm.note ? `，你当时留的话是：「${alarm.note}」` : '，你当时没多留话，到点该做什么由你此刻自己决定'
+        }。这个时间点是你自己定下、要记着的，现在到点了，轮到你开口。
+要求：
+1. 完全用角色的语气，简短说 1-2 句，像被自己定的闹钟提醒到一样自然进入状态
+2. ${alarm.note ? '就围绕这个闹钟要说的事讲，别跑题' : '说说这会儿到点了你要做什么、现在是什么状态'}
+3. 不要提及“系统”“AI”“主动发言”“定时”“时间表”“等待”等字眼
+4. 不要写环境与实物：房间、家具、天气、光线、方位一概不提，不出现沙发、窗外、桌上一类的具体物件
+5. 不要重复最近已经说过的话`
       : schedule
       ? `【当前情境】${ownClock}现在是 ${schedule.time}，这是你自己给自己排的时间点${
           schedule.note ? `，你当时写下的是：「${schedule.note}」` : '，你当时没写具体要说什么，由你此刻自己决定'
@@ -1344,7 +1466,9 @@ ${buildTimeLayer()}
     // 用户的话还没被接住时不能说「现在没有新消息」，那等于当面告诉她对方不在，她会立刻退回自说自话；
     // 反过来，用户那一轮已经被回应过（历史末尾是发言）时不能说「对方刚说完」，
     // 那会让她把上一条发言当成对方的话来自问自答，看起来就是两个人在对话框里互相说话
-    const trailingHint = schedule
+    const trailingHint = alarm
+      ? '（你给自己定的闹钟响了，按这个时间点简短说 1-2 句，别像念日程表）'
+      : schedule
       ? '（到你自己排的时间点了，按你的安排简短说两句，往前推进，别重复刚说过的话）'
       : appointment
       ? '（按上面说的那件事主动开口，简短说 1-2 句，别像念日程表）'
@@ -1527,6 +1651,8 @@ ${buildTimeLayer()}
       .replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+    // 主动发言同样去一遍人机腔（客服收尾/共情套话等），与主对话口径一致
+    dialogue = stripTemplatePhrases(dialogue);
 
     return { text: dialogue, shouldContinue };
   }

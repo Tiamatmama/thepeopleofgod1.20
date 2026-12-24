@@ -64,6 +64,27 @@ function redirectionFailure(stderr) {
   return match ? match[0] : null;
 }
 
+// 输出截断保留「头 2/3 + 尾 1/3」：编译/测试的最终报错通常在末尾，
+// 只留头部会把最有用的信息丢掉。中间用一行标记说明省略了多少字符。
+function truncateOutput(raw, max) {
+  const text = String(raw == null ? '' : raw);
+  const cap = Math.max(1, parseInt(max, 10) || 0);
+  if (text.length <= cap) return text;
+  const marker = `\n…（中间省略 ${text.length - cap} 字符）…\n`;
+  const keep = cap - marker.length;
+  if (keep <= 0) return text.slice(0, cap);
+  const head = Math.ceil(keep * 2 / 3);
+  const tail = keep - head;
+  return text.slice(0, head) + marker + (tail > 0 ? text.slice(-tail) : '');
+}
+
+// 宿主直跑通道的硬边界：沙箱通道的同类参数走 getConfig() 的 SANDBOX_* 配置，
+// 这里只服务「沙箱不可用时的降级执行」，抽成常量避免散落的神秘数字
+const HOST_TIMEOUT_MIN_MS = 1000;
+const HOST_TIMEOUT_MAX_MS = 1800000;
+const HOST_TIMEOUT_DEFAULT_MS = 30000;
+const HOST_MAX_BUFFER_BYTES = 1024 * 1024;
+
 // 长驻进程（Claude Code）只允许带进白名单里的配置：中转站地址与模型名必须有，
 // 宿主其余环境（API Key、代理、覆盖式 PATH）一律不带进去
 const AGENT_ENV_KEY = /^(ANTHROPIC_|CLAUDE_CODE_)/;
@@ -333,17 +354,17 @@ class SandboxExec {
 
   // 沙箱不可用（非 Windows / 脚本缺失 / 显式关闭）时退回原有 exec，行为与改造前一致
   execOnHost(command, workDir, options, config, hostReason) {
-    const timeout = Math.max(1000, Math.min(1800000, parseInt(options.timeoutMs, 10) || 30000));
+    const timeout = Math.max(HOST_TIMEOUT_MIN_MS, Math.min(HOST_TIMEOUT_MAX_MS, parseInt(options.timeoutMs, 10) || HOST_TIMEOUT_DEFAULT_MS));
     return new Promise((resolve) => {
-      exec(command, { cwd: workDir, timeout, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      exec(command, { cwd: workDir, timeout, maxBuffer: HOST_MAX_BUFFER_BYTES, windowsHide: true }, (error, stdout, stderr) => {
         const redirect = error ? null : redirectionFailure(stderr);
         resolve({
           success: !error && !redirect,
           command,
           cwd: workDir,
           exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
-          stdout: (stdout || '').slice(0, config.maxOutputChars),
-          stderr: (stderr || '').slice(0, config.maxOutputChars),
+          stdout: truncateOutput(stdout, config.maxOutputChars),
+          stderr: truncateOutput(stderr, config.maxOutputChars),
           ...(options.full ? { rawStdout: stdout || '', rawStderr: stderr || '' } : {}),
           error: error ? error.message : (redirect ? `指定路径写入被拒绝，命令未真正执行：${redirect}` : undefined),
           sandbox: {
@@ -433,8 +454,8 @@ class SandboxExec {
           command,
           cwd: workDir,
           exitCode,
-          stdout: stdout.slice(0, config.maxOutputChars),
-          stderr: stderr.slice(0, config.maxOutputChars),
+          stdout: truncateOutput(stdout, config.maxOutputChars),
+          stderr: truncateOutput(stderr, config.maxOutputChars),
           ...(options.full ? { rawStdout: stdout, rawStderr: stderr } : {}),
           error: ok ? undefined : (meta.error || (redirect ? `指定路径写入被拒绝，命令未真正执行：${redirect}` : this.reasonText(meta.reason, config))),
           sandbox: {
@@ -849,6 +870,7 @@ class SandboxExec {
 
 module.exports = SandboxExec;
 module.exports.DANGEROUS_PATTERNS = DANGEROUS_PATTERNS;
+module.exports.truncateOutput = truncateOutput;
 module.exports.dangerousReason = dangerousReason;
 module.exports.redirectionFailure = redirectionFailure;
 module.exports.sanitizeAgentEnv = sanitizeAgentEnv;

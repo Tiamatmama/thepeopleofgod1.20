@@ -13,6 +13,7 @@ const { getTimeline, dayKey } = require('../../core/timeline');
 // 📮 物件投递：策略是纯函数，这里只负责「读时间线 → 选一件 → 发 → 记 delivery.sent」
 const { resolveOptions, collectArtifacts, selectDeliverable, countUnanswered } = require('../../core/artifactDelivery');
 const qqChatRules = require('../../core/qqChatRules');
+const personaProfile = require('../../core/personaProfile');
 const {
     idText,
     readMention,
@@ -35,7 +36,7 @@ function registerQqBridge(app, ctx) {
     const {
         oneBotClient, memoryModule, sessionManager, cideEngine, toolRegistry,
         appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule,
-        qqRuntime
+        tokenBudget, qqRuntime
     } = ctx;
     // QQ 运行时由 server/index.js 统一装配：会话库 / 输出实例 / 私生活都在那层建好，
     // 本文件只消费。这样 QQ 链路不再在路由文件里隐式 new 一套内核。
@@ -83,7 +84,7 @@ function maskQQ(id) {
 // 当前角色名 + 管理员改过的人设落在 data/qq_bridge_state.json：
 // 群里下指令能当场切换、重启后依然生效，网页端那份原始角色始终不动
 const QQ_BRIDGE_STATE_PATH = path.join(__dirname, '../../../data/qq_bridge_state.json');
-const QQ_BRIDGE_DEFAULT_ROLE = (process.env.QQ_BRIDGE_ROLE_NAME || '小助手').trim();
+const QQ_BRIDGE_DEFAULT_ROLE = (process.env.QQ_BRIDGE_ROLE_NAME || '香夜梨').trim();
 
 function loadQQBridgeState() {
     const fallback = {
@@ -141,8 +142,9 @@ migrateRenamedRoleMemories();
 // 这里原先的隐式装配已删除，避免「路由文件自己 new 内核」。QQ 侧私生活与网页端分开。
 // QQ 聊天照旧不下发 61 个框架工具（每次上万 token），但记忆这条要与网页端对齐：
 // 只放行 pin_memory / unpin_memory——「这条别忘」在 QQ 里一样会发生，钉住是长期记忆唯一的人工保险；
-// 再加一个 schedule_diary，让 QQ 里也能和她约定几点写日记（只改时间，不代写正文）
-const QQ_ALLOWED_TOOLS = new Set(['pin_memory', 'unpin_memory', 'schedule_diary']);
+// 再加一个 schedule_diary，让 QQ 里也能和她约定几点写日记（只改时间，不代写正文）；
+// 以及 update_relation_profile：QQ 里关系同样会长出来，不给她写档的口子，提示词里就永远只有原设定
+const QQ_ALLOWED_TOOLS = new Set(['pin_memory', 'unpin_memory', 'schedule_diary', 'update_relation_profile', 'note_gap']);
 const qqToolFilter = (def) => QQ_ALLOWED_TOOLS.has(String((def && def.function && def.function.name) || ''));
 
 // QQ 侧自主发言：判定逻辑与网页端同一套 SystemNarrator（CIDE 驱动力闸门、
@@ -164,6 +166,9 @@ const qqNarrator = new SystemNarrator(memoryModule, {
     // 📅 事件簿与网页端共用同一份数据：QQ 里聊定的约定，到点也得有人叮嘱/追问。
     // 只投管理员：非管理员的会话不会被登记成可主动私聊的对象，投进去没人接还会被标成「已提醒」
     appointmentBook,
+    // 💰 预算账本：与网页端共用同一个实例（额度记在机器名下），
+    // 网页批的额度 QQ 也能用、QQ 花掉的网页也知道——不然就成两个钱包了
+    tokenBudget,
     appointmentSessionFilter: (sessionId) => [...QQ_ADMIN_IDS]
         .some(id => qqSessionIdentity(id).sessionId === sessionId),
     // 🏠 私生活：QQ 与她自己的日子共用一份档案，私聊里开口也能是从自己的生活起头
@@ -195,7 +200,7 @@ function isLoopbackRequest(req) {
     return raw === '::1' || raw === '127.0.0.1' || raw === '::ffff:127.0.0.1';
 }
 
-// 网页端角色名可能带后缀（如「大肥鱼（deepseek）」），QQ 状态里只记「大肥鱼」。
+// 网页端角色名可能带后缀（如「大肥鱼」），QQ 状态里只记「大肥鱼」。
 // 先精确匹配，再按括号后缀互相匹配，避免拿不到人设时退化成空壳角色
 function findWebRoleSession(roleName) {
     const target = String(roleName || '').trim();
@@ -277,6 +282,45 @@ function qqSessionIdentity(qqNumber) {
     };
 }
 
+// 人格剖面：QQ 会话不经网页建角路由，按「这个 QQ 真的说话了」懒补一次。
+// 失败冷却 10 分钟，缺剖面时提示词自动退回原始设定，不影响对话
+const qqProfileRetryAt = new Map();
+const qqProfileInFlight = new Map();
+const QQ_PROFILE_RETRY_MS = 10 * 60 * 1000;
+
+function refreshQQPsychProfile(sessionId) {
+    try {
+        if (!qqSessionManager.needsPsychProfile(sessionId)) return null;
+        if (qqProfileInFlight.has(sessionId)) return qqProfileInFlight.get(sessionId);
+        if (Date.now() < (qqProfileRetryAt.get(sessionId) || 0)) return null;
+        const unifiedAPI = qqOutputModule && qqOutputModule.unifiedAPI;
+        if (!unifiedAPI) return null;
+        const session = qqSessionManager.getSession(sessionId);
+        if (!session) return null;
+        const task = Promise.resolve()
+            .then(() => personaProfile.buildProfile({ unifiedAPI, characterConfig: session.characterConfig }))
+            .then((built) => {
+                if (!built) {
+                    qqProfileRetryAt.set(sessionId, Date.now() + QQ_PROFILE_RETRY_MS);
+                    return false;
+                }
+                qqProfileRetryAt.delete(sessionId);
+                return qqSessionManager.setPsychProfile(sessionId, built.profile, built.meta);
+            })
+            .catch((error) => {
+                qqProfileRetryAt.set(sessionId, Date.now() + QQ_PROFILE_RETRY_MS);
+                console.warn('[QQ桥接] 人格剖面生成失败（不影响对话）:', error.message);
+                return false;
+            })
+            .finally(() => qqProfileInFlight.delete(sessionId));
+        qqProfileInFlight.set(sessionId, task);
+        return task;
+    } catch (error) {
+        console.warn('[QQ桥接] 人格剖面触发失败:', error.message);
+        return null;
+    }
+}
+
 function ensureQQSession(qqNumber) {
     const { sessionId, userId } = qqSessionIdentity(qqNumber);
     const existing = qqSessionManager.getSession(sessionId);
@@ -287,10 +331,13 @@ function ensureQQSession(qqNumber) {
         existing.characterConfig = { ...existing.characterConfig, ...bridgeCharacterConfig() };
         qqSessionManager.saveSession(sessionId);
     }
+    refreshQQPsychProfile(sessionId);
     return { sessionId, userId };
 }
 
-// 切角色 / 改人设后，把新设定刷到每个 QQ 的已有会话上，免得历史会话还留着旧人设
+// 切角色 / 改人设后，把新设定刷到每个 QQ 的已有会话上，免得历史会话还留着旧人设。
+// 只改内存不立刻落盘：这些会话下次真的被写（有人说话、改分、建档）时自然写回，
+// 不必为一次改卡把上百份 QQ 存档全部重写一遍（写坏窗口也小）
 function applyRoleToQQSessions() {
     const cfg = bridgeCharacterConfig();
     const fields = {
@@ -309,8 +356,8 @@ function applyRoleToQQSessions() {
             const id = String(session.sessionId || '');
             return id.startsWith(QQ_BRIDGE_SESSION_PREFIX) && id.endsWith(`_${qqRoleKey()}`);
         });
-    sessions.forEach(session => qqSessionManager.updateSession(session.sessionId, fields));
-    console.log(`[QQ桥接] 角色「${fields.name}」已刷新到 ${sessions.length} 个 QQ 会话`);
+    sessions.forEach(session => qqSessionManager.updateSession(session.sessionId, fields, { persist: false }));
+    console.log(`[QQ桥接] 角色「${fields.name}」已刷到 ${sessions.length} 个 QQ 会话（懒落盘：各自下次触达时写回）`);
     // 换人格会换 sessionId：自主发言的登记跟着重播一遍，否则新会话永远轮不到开口
     if (qqProactiveStarted) seedQQProactiveSessions();
 }
@@ -415,7 +462,7 @@ async function distillGroupMember(groupId, senderId, targetIds, replyId) {
     return `已把 ${targetId} 蒸馏成角色「${persona.name}」（用了 ${samples.length} 条发言），现在能在网页端角色库看到、也能「切换角色」过去。`;
 }
 
-// 正则只认「切换角色 小助手」这种死格式，管理员口语化地说（「管理员/切换角色/小助手」）就会漏。
+// 正则只认「切换角色 香夜梨」这种死格式，管理员口语化地说（「管理员/切换角色/香夜梨」）就会漏。
 // 这里让模型把整句话翻成上面那几种动作，再由本地代码执行——模型只负责听懂，改数据的仍是本地白名单逻辑
 const qqIntentAPI = new UnifiedAPI();
 
@@ -1037,7 +1084,9 @@ async function generateGroupReply(senderId, inputText, scene = {}) {
     }
 
     const apiAffectionChange = typeof output.apiAffectionChange === 'number' ? output.apiAffectionChange : null;
-    galgameModule.updateRelationship(processedInput, apiAffectionChange, output.apiThinking || '', sessionId, userId);
+    galgameModule.updateRelationship(processedInput, apiAffectionChange, output.apiThinking || '', sessionId, userId, {
+        initialScore: galgameModule.baselineFor((qqSessionManager.getSession(sessionId)?.characterConfig || {}).targetRelationship)
+    });
 
     const currentUser = qqSessionManager.getUser(sessionId, userId);
     if (currentUser) {
@@ -1059,7 +1108,7 @@ function readTextAtNames(text) {
     return [...stripped.matchAll(re)].map(match => match[1].trim()).filter(Boolean);
 }
 
-// 正文里的这个 @ 是不是在叫我。三种叫法都算：全名、全名的前缀（「大肥鱼」对「大肥鱼（deepseek）」）、
+// 正文里的这个 @ 是不是在叫我。三种叫法都算：全名、全名的前缀（「大肥鱼」对「大肥鱼」）、
 // 带尾巴的连写（「@大肥鱼在吗」会整段被抓成名字，只要它以我的名字开头也算）
 function isSelfAtName(name, config) {
     const target = String(name || '').trim();
@@ -1067,7 +1116,7 @@ function isSelfAtName(name, config) {
     const mine = [config && config.name, qqBridgeState.roleName]
         .filter(Boolean)
         .map(item => String(item).trim())
-        // 「大肥鱼（deepseek）」这种带括号后缀的角色名，比对时只用括号前的部分
+        // 「大肥鱼」这种带括号后缀的角色名，比对时只用括号前的部分
         .map(item => item.replace(/[（(].*$/, '').trim())
         .filter(Boolean);
     return mine.some(item => item && (item === target || item.startsWith(target) || target.startsWith(item)));
@@ -1299,7 +1348,7 @@ async function handleQQAdminText(text, senderId, context = {}) {
 
     const isAdmin = QQ_ADMIN_IDS.has(senderId);
     let command = parseAdminCommand(text);
-    // 正则认不出的口语写法（「管理员/切换角色/小助手」）交给模型再识一次意图。
+    // 正则认不出的口语写法（「管理员/切换角色/香夜梨」）交给模型再识一次意图。
     // 只对管理员调，别人发什么都落普通聊天，不替外人白烧 token
     if (!command && isAdmin) {
         command = await inferAdminCommand(text);
@@ -1410,7 +1459,9 @@ async function replyToPrivateMessage(event) {
     }
 
     const apiAffectionChange = typeof output.apiAffectionChange === 'number' ? output.apiAffectionChange : null;
-    galgameModule.updateRelationship(processedInput, apiAffectionChange, output.apiThinking || '', sessionId, userId);
+    galgameModule.updateRelationship(processedInput, apiAffectionChange, output.apiThinking || '', sessionId, userId, {
+        initialScore: galgameModule.baselineFor((qqSessionManager.getSession(sessionId)?.characterConfig || {}).targetRelationship)
+    });
 
     const currentUser = qqSessionManager.getUser(sessionId, userId);
     if (currentUser) {

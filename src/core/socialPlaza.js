@@ -21,6 +21,10 @@ const MAX_REPLY_CHARS = 160;   // 单条发言硬上限
 const MIN_INTERVAL = 8000;
 const MAX_INTERVAL = 300000;
 const DEFAULT_INTERVAL = 30000;
+// 角色间记忆：每轮说话给每个在场者各留一条（speaker='other'），单房间总量封顶，
+// 免得长跑群聊把谁的记忆档案刷满。显著性给低值，让它们按遗忘曲线自然淡出
+const MAX_INTER_ROLE_MEMORY = 40;
+const INTER_ROLE_VALUE = 1;
 
 function clampInterval(value) {
   const n = Number(value);
@@ -56,11 +60,14 @@ function isEcho(text, recentTexts) {
 }
 
 class SocialPlaza {
-  constructor({ api, sessionManager, onMessage, impression } = {}) {
+  constructor({ api, sessionManager, onMessage, impression, memory } = {}) {
     this.api = api;
     this.sessionManager = sessionManager;
     this.onMessage = typeof onMessage === 'function' ? onMessage : () => {};
     this.impression = impression || new ImpressionStore();
+    // 长期记忆：接上之后群聊发言会以 speaker='other' 写进在场者的档案（不接就只留房间消息）
+    this.memory = memory || null;
+    this.interRoleWrites = 0;
     this.timer = null;
     this.busy = false;
     this.silentStreak = 0;
@@ -168,6 +175,7 @@ class SocialPlaza {
 
   clear() {
     this.room.messages = [];
+    this.interRoleWrites = 0;
     this.impression.clearRoom();
     this.save();
     this.emit({ type: 'reset' });
@@ -197,6 +205,42 @@ class SocialPlaza {
         text
       });
     });
+    this.rememberForListeners(speaker, participants, text);
+  }
+
+  // 角色间记忆：把这句话写进**听众**自己的长期记忆（speaker='other' + 说话者名字），
+  // 这样她下次独立对话时会想起来「阿澈说过这句」，而不是散场即忘。
+  // 说话者自己不写（那是她说的，不是她听到的）；没接记忆模块、没有归属、超出配额都直接跳过。
+  rememberForListeners(speaker, participants, text) {
+    const memory = this.memory;
+    if (!memory || typeof memory.storeMemory !== 'function') return 0;
+    const content = String(text || '').trim().slice(0, MAX_REPLY_CHARS);
+    if (!content) return 0;
+    let written = 0;
+    participants.forEach((p) => {
+      if (!p || p.sessionId === speaker.sessionId) return;
+      if (this.interRoleWrites >= MAX_INTER_ROLE_MEMORY) return;
+      // 记忆档案按 userId 分档，房间里的参与者只有 sessionId，从会话取它的归属
+      const session = this.sessionManager && typeof this.sessionManager.getSession === 'function'
+        ? this.sessionManager.getSession(p.sessionId)
+        : null;
+      const ownerId = session && session.creatorId ? String(session.creatorId) : '';
+      if (!ownerId) return;
+      try {
+        memory.storeMemory(
+          { value: INTER_ROLE_VALUE, scene: content },
+          ownerId,
+          content,
+          { speaker: 'other', speakerName: speaker.name, source: 'social_plaza' }
+        );
+        this.interRoleWrites += 1;
+        written += 1;
+      } catch (error) {
+        // 单条写失败只记日志，不中断这一轮群聊
+        console.warn(`[社交平台] 写 ${p.name || p.sessionId} 的记忆失败: ${error.message}`);
+      }
+    });
+    return written;
   }
 
   append(message) {
@@ -336,3 +380,4 @@ ${FACT_GROUNDING_INSTRUCTION}`;
 module.exports = SocialPlaza;
 module.exports.ROOM_ID = ROOM_ID;
 module.exports.cleanSpeech = cleanSpeech;
+module.exports.MAX_INTER_ROLE_MEMORY = MAX_INTER_ROLE_MEMORY;

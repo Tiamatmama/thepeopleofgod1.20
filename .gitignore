@@ -89,21 +89,10 @@ docs/
 .trae/documents/
 AGENTS.md
 AGENT_MAP.md
-.superpowers/
+historyfortraework/
+tools/doubao-screener/**/out/
+tools/**/out/
 
-# 运行痕迹（进程/托盘/临时快照，不进版本库）
-runtime/
-
-# 根级内部设计方案（仅本地保留）
-*-P1P6*.md
-类脑记忆生命周期设计方案.md
-编程Agent执行闭环方案-v2.md
-
-# 历史素材与私有音色样本、内部技能配置、散落杂项
+# 私人素材与内部设计稿：只留本地
 过往痕迹/
-桌面/
-2nexit
-.trae/skills/
-# 界面参考图（不参与运行，无代码引用）
-roleui/
-ui/
+assets/*.m4a

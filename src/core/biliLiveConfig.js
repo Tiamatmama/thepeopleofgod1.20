@@ -55,7 +55,7 @@ const NUMBER_ENV_KEY = {
 };
 
 // 没配关键词时用来判定「弹幕是不是在叫角色」
-const DEFAULT_KEYWORDS = '小助手,助手,小助';
+const DEFAULT_KEYWORDS = '香夜梨,夜梨,小梨';
 const DEFAULT_SOURCE = 'mock';
 const SOURCE_TYPES = ['mock', 'unofficial', 'official'];
 
@@ -139,7 +139,7 @@ function getConfig() {
         openAccessKeyId: text.openAccessKeyId,
         openAccessKeySecret: text.openAccessKeySecret,
         openCode: text.openCode,
-        roleName: text.roleName || '小助手',
+        roleName: text.roleName || '香夜梨',
         autoSpeak: readBoolean(store.autoSpeak, ENV_KEY.autoSpeak, true),
         keywords: keywordsRaw.split(/[,，\s]+/).map((word) => word.trim()).filter(Boolean),
         openLiveApi: OPEN_LIVE_API

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>创作项目</title>
+<style>
+  :root { --bg: #08080a; --panel: #111114; --line: #26262b; --text: #e8e4de; --muted: #8b8b93; --accent: #f4785f; --ok: #67d49b; --bad: #ff8d8d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 20% 0%, rgba(244,120,95,.10), transparent 42%), var(--bg); color: var(--text); font: 13px/1.6 ui-monospace, Consolas, monospace; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 20px 28px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 18px; letter-spacing: .08em; }
+  #status { color: var(--muted); }
+  #status.ok { color: var(--ok); }
+  #status.bad { color: var(--bad); }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 28px 80px; }
+  h2 { font-size: 13px; letter-spacing: .06em; color: var(--muted); margin: 26px 0 10px; text-transform: uppercase; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  input { background: #0c0c0f; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font: inherit; }
+  input:focus { outline: none; border-color: var(--accent); }
+  button { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .grid { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+  .card:hover { border-color: var(--accent); }
+  .card.active { border-color: var(--accent); }
+  .card b { font-size: 13px; }
+  .card small { color: var(--muted); font-size: 11px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  canvas { width: 100%; height: auto; background: #f7f3ea; border: 1px solid var(--line); border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: normal; }
+  .hint { color: var(--muted); }
+  .badge { border-radius: 4px; padding: 0 5px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.head { color: var(--ok); border-color: #2f6b47; }
+  .badge.back { color: #f6c177; border-color: #6b5320; }
+  #toast { position: fixed; right: 18px; bottom: 18px; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; display: none; white-space: pre-wrap; }
+  #toast.ok { border-color: #2f6b47; color: var(--ok); }
+  #toast.bad { border-color: #6b2f2f; color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>创作项目</h1>
+  <span id="status">连接中…</span>
+  <span class="hint">每一版都留着 · 看历史、对比、回到旧版</span>
+</header>
+<main>
+  <div class="row">
+    <span class="hint">归属</span>
+    <input id="userId" placeholder="角色 id（与聊天页一致）" style="width: 280px" autocomplete="off">
+    <span class="hint">人格</span>
+    <input id="scope" placeholder="role 或 ai" style="width: 90px" autocomplete="off">
+    <input id="keyword" placeholder="按名字搜，留空列最近" style="width: 200px">
+    <button onclick="refreshList()">刷新</button>
+  </div>
+
+  <div class="grid">
+    <div>
+      <h2>项目</h2>
+      <div id="list" class="list"></div>
+      <p class="hint" id="listEmpty">还没有项目。</p>
+    </div>
+    <div>
+      <h2>当前选中</h2>
+      <div id="detail" class="panel"><span class="hint">从左边选一个项目。</span></div>
+      <h2>版本历史</h2>
+      <div id="history" class="panel"><span class="hint">选中项目后显示。</span></div>
+    </div>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentProject = null;
+let currentHead = 0;
+let currentRevision = 0;
+let toastTimer = 0;
+
+function toast(text, kind) {
+  const el = $('toast');
+  el.textContent = text;
+  el.className = kind || 'ok';
+  el.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3600);
+}
+
+function headers(extra) {
+  const base = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
+  const auth = localStorage.getItem('sessionId') || '';
+  if (auth) base['x-session-id'] = auth;
+  const csrf = localStorage.getItem('csrfToken');
+  if (csrf) base['x-csrf-token'] = csrf;
+  return base;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, Object.assign({}, options || {}, { headers: headers((options && options.headers) || {}) }));
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.success === false) {
+    throw new Error(data.error || data.message || ('HTTP ' + response.status));
+  }
+  return data;
+}
+
+function identityQuery() {
+  const params = new URLSearchParams();
+  const userId = $('userId').value.trim();
+  const scope = $('scope').value.trim();
+  if (userId) params.set('userId', userId);
+  if (scope) params.set('scope', scope);
+  return params;
+}
+
+function restoreIdentity() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('current-session') || 'null');
+    if (saved && saved.userId) $('userId').value = String(saved.userId);
+  } catch {
+    // 档案坏了就手填
+  }
+  if (!$('scope').value) $('scope').value = 'role';
+}
+
+async function refreshList() {
+  const params = identityQuery();
+  const keyword = $('keyword').value.trim();
+  if (keyword) params.set('title', keyword);
+  try {
+    const data = await api('/api/projects?' + params.toString());
+    const list = $('list');
+    list.innerHTML = '';
+    $('listEmpty').style.display = data.projects.length ? 'none' : 'block';
+    data.projects.forEach((item) => {
+      const card = document.createElement('div');
+      card.className = 'card' + (currentProject === item.projectId ? ' active' : '');
+      const next = item.next ? '<small>下次从这接：' + escapeHtml(item.next) + '</small>' : '';
+      card.innerHTML = '<b>' + escapeHtml(item.title) + '</b>'
+        + '<small>修订 ' + item.revision + ' · ' + item.strokeCount + ' 笔</small>'
+        + next;
+      card.onclick = () => openProject(item.projectId);
+      list.appendChild(card);
+    });
+    $('status').textContent = '已连上 · ' + data.count + ' 个项目';
+    $('status').className = 'ok';
+  } catch (error) {
+    $('status').textContent = '读取失败：' + error.message;
+    $('status').className = 'bad';
+  }
+}
+
+async function openProject(projectId) {
+  currentProject = projectId;
+  await Promise.all([loadSummary(projectId), loadHistory(projectId), loadGeometry(projectId)]);
+  refreshList();
+}
+
+async function loadSummary(projectId) {
+  const params = identityQuery();
+  params.set('view', 'summary');
+  try {
+    const data = await api('/api/projects/' + encodeURIComponent(projectId) + '?' + params.toString());
+    const project = data.project;
+    currentHead = project.currentRevision;
+    currentRevision = project.requestedRevision;
+    const checkpoint = project.checkpoint || {};
+    const endpoint = project.finalEndpoint
+      ? '最后一笔落在 (' + project.finalEndpoint.x + ', ' + project.finalEndpoint.y + ')'
+      : '还没有笔迹';
+    const pending = project.openQuestions || { count: 0, items: [], more: 0 };
+    const pendingHtml = pending.count
+      ? '<div style="margin-top:8px">还挂着 ' + pending.count + ' 个没想透的问题：'
+        + pending.items.map((item) => '<div class="hint">· ' + escapeHtml(item.text) + '（第 ' + item.times + ' 次）</div>').join('')
+        + (pending.more ? '<div class="hint">还有 ' + pending.more + ' 条，让她用 project_question 列</div>' : '')
+        + '</div>'
+      : '';
+    $('detail').innerHTML = [
+      '<b>' + escapeHtml(project.title) + '</b>',
+      '<div class="hint">' + project.projectId + '</div>',
+      '<div>修订 ' + project.requestedRevision + ' / 当前 ' + project.currentRevision + ' · ' + project.strokeCount + ' 笔 · ' + endpoint + '</div>',
+      checkpoint.stoppingPoint ? '<div>停在：' + escapeHtml(checkpoint.stoppingPoint) + '</div>' : '',
+      checkpoint.stuckAt ? '<div>卡在：' + escapeHtml(checkpoint.stuckAt) + '</div>' : '',
+      checkpoint.next ? '<div>下次从这接：' + escapeHtml(checkpoint.next) + '</div>' : '',
+      checkpoint.note ? '<div class="hint">留话：' + escapeHtml(checkpoint.note) + '</div>' : '',
+      pendingHtml
+    ].filter(Boolean).join('');
+  } catch (error) {
+    $('detail').innerHTML = '<span class="hint">打不开：' + escapeHtml(error.message) + '</span>';
+  }
+}
+
+async function loadHistory(projectId) {
+  const params = identityQuery();
+  params.set('view', 'history');
+  params.set('limit', '50');
+  try {
+    const data = await api('/api/projects/' + encodeURIComponent(projectId) + '?' + params.toString());
+    const project = data.project;
+    const rows = project.revisions.map((item) => {
+      const when = item.at ? new Date(item.at).toLocaleString('zh-CN', { hour12: false }) : '';
+      const head = item.revision === project.currentRevision ? '<span class="badge head">当前</span>' : '';
+      const back = item.source ? ' <span class="badge back">恢复自修订 ' + item.source + '</span>' : '';
+      return '<tr><td>' + item.revision + ' ' + head + back + '</td>'
+        + '<td>' + when + '</td>'
+        + '<td>' + item.strokeCount + ' 笔</td>'
+        + '<td>' + escapeHtml(item.next || item.stuckAt || '') + '</td>'
+        + '<td>' + (item.revision === project.currentRevision
+          ? ''
+          : '<button onclick="restoreRevision(' + item.revision + ')">恢复到这一版</button>') + '</td></tr>';
+    });
+    $('history').innerHTML = '<table><thead><tr><th>修订</th><th>时间</th><th>笔数</th><th>断点</th><th></th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+  } catch (error) {
+    $('history').innerHTML = '<span class="hint">历史读不出来：' + escapeHtml(error.message) + '</span>';
+  }
+}
+
+async function loadGeometry(projectId) {
+  const params = identityQuery();
+  params.set('view', 'geometry');
+  params.set('limit', '20000');
+  try {
+    const data = await api('/api/projects/' + encodeURIComponent(projectId) + '?' + params.toString());
+    drawPreview(data.project);
+  } catch (error) {
+    $('detail').innerHTML += '<div class="hint">预览读不出来：' + escapeHtml(error.message) + '</div>';
+  }
+}
+
+function drawPreview(project) {
+  const width = project.width || 1200;
+  const height = project.height || 750;
+  let canvas = $('preview');
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.id = 'preview';
+    $('detail').appendChild(canvas);
+  }
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#f7f3ea';
+  ctx.fillRect(0, 0, width, height);
+  (project.strokes || []).forEach((stroke) => {
+    const points = stroke.points || [];
+    if (!points.length) return;
+    ctx.strokeStyle = stroke.color || '#1a202c';
+    ctx.fillStyle = stroke.color || '#1a202c';
+    ctx.lineWidth = stroke.baseWidth || 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (stroke.text) {
+      ctx.font = (stroke.fontSize || 32) + 'px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.fillText(stroke.text, points[0].x, points[0].y);
+      return;
+    }
+    if (points.length === 1) {
+      ctx.beginPath();
+      ctx.arc(points[0].x, points[0].y, (stroke.baseWidth || 3) / 2, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    ctx.stroke();
+  });
+}
+
+async function restoreRevision(sourceRevision) {
+  if (!currentProject) return;
+  if (!confirm('把修订 ' + sourceRevision + ' 的内容恢复成新的当前版？旧版本都会留着。')) return;
+  try {
+    const query = identityQuery().toString();
+    const data = await api('/api/projects/' + encodeURIComponent(currentProject) + '/restore?' + query, {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceRevision,
+        expectedRevision: currentHead,
+        requestId: 'page-' + Date.now(),
+        userId: $('userId').value.trim(),
+        scope: $('scope').value.trim()
+      })
+    });
+    toast('已恢复到修订 ' + data.result.revision + '（内容取自修订 ' + sourceRevision + '）');
+    await openProject(currentProject);
+  } catch (error) {
+    toast('恢复失败：' + error.message, 'bad');
+  }
+}
+
+function escapeHtml(value) {
+  return String(value === null || value === undefined ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+restoreIdentity();
+refreshList();
+</script>
+</body>
+</html>

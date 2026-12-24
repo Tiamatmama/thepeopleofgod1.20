@@ -32,6 +32,11 @@
   #result .stat { color: var(--accent); }
   .downloads { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .hint { color: var(--muted); }
+  .chat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; max-height: 260px; overflow-y: auto; }
+  .chat p { margin: 0 0 8px; white-space: pre-wrap; }
+  .chat p.me { color: var(--accent); }
+  .chat p.ok { color: #7ce0a3; }
+  .chat p.bad { color: #ff8d8d; }
 </style>
 </head>
 <body>
@@ -49,6 +54,13 @@
 
   <h2>已有模型</h2>
   <div id="parts" class="grid"><div class="hint">正在读取…</div></div>
+
+  <h2>用一句话建模</h2>
+  <div id="chatLog" class="chat"><div class="hint">例如：做一个能斜放手机的支架，宽 80mm；或者做一个 18 齿、外径 60mm 的齿轮。</div></div>
+  <div class="row" style="margin-top:10px">
+    <input id="chatInput" placeholder="说一句你想做什么（≤300 字）" style="flex:1" onkeydown="if(event.key==='Enter')designFromText()">
+    <button class="primary" onclick="designFromText()">生成并构建</button>
+  </div>
 
   <h2>自定义参数</h2>
   <textarea id="spec" spellcheck="false">{
@@ -113,6 +125,42 @@ async function refresh() {
     status.textContent = '通道未启动或 token 不正确';
     status.className = 'bad';
     $('parts').innerHTML = '<div class="hint">先运行 npm run hw:serve 或 scripts\\windows\\start_hardware.bat</div>';
+  }
+}
+
+function appendChat(kind, text) {
+  const log = $('chatLog');
+  if (log.querySelector('.hint') && !log.querySelector('p')) log.innerHTML = '';
+  const line = document.createElement('p');
+  line.className = kind;
+  line.textContent = (kind === 'me' ? '你：' : kind === 'pending' ? '' : '建模通道：') + text;
+  log.appendChild(line);
+  log.scrollTop = log.scrollHeight;
+  return line;
+}
+
+async function designFromText() {
+  const input = $('chatInput');
+  const goal = input.value.trim();
+  if (!goal) { input.focus(); return; }
+  appendChat('me', goal);
+  input.value = '';
+  const pending = appendChat('pending', '正在按你的话算参数并构建…');
+  try {
+    const response = await fetch('/api/hardware/design', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: goal })
+    });
+    const data = await response.json().catch(() => ({}));
+    pending.remove();
+    if (!response.ok || !data.success) throw new Error(data.message || ('HTTP ' + response.status));
+    appendChat('ok', data.reply);
+    if (data.rationale) appendChat('hint', '理由：' + data.rationale);
+    renderResult(data.receipt);
+  } catch (error) {
+    pending.remove();
+    appendChat('bad', '没做成：' + error.message);
   }
 }
 

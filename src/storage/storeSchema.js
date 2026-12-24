@@ -7,7 +7,17 @@
 // 各结构的当前版本。**改动结构时递增这里，并在对应 store 的加载路径补一次迁移**。
 const CURRENT_VERSIONS = Object.freeze({
   userMemory: 1,  // data/user_memories/{key}.json
-  selfModel: 1    // data/self_model/{key}.json
+  selfModel: 1,   // data/self_model/{key}.json
+  creativeProject: 1, // data/creative_projects/<owner>/<project>/{project.json, rev_*.json}
+  curiosity: 1,   // data/curiosity/<owner>/{config.json, ledger-YYYY-MM-DD.json, methods.json}
+  selfDirection: 1, // data/self_direction/<owner>/ledger.json
+  weightTune: 1,   // data/weight_tune/<owner>/{weights.json, ledger.json}
+  selfRequest: 1,  // data/self_requests/<owner>/{requests.json, ledger.json, config.json}
+  roleMail: 1,     // data/role_mail/mail.json
+  tokenBudget: 1,  // data/token_budget/<owner>/budget.json
+  relationProfile: 1, // data/relation_profiles/<roleKey>/<userKey>.json
+  episodeLog: 1,   // data/episodes/<roleKey>/<userKey>.json
+  gapNote: 1       // data/gaps/<roleKey>/<userKey>.json
 });
 
 // 历史文件都没有版本号，一律按最早格式 v1 处理

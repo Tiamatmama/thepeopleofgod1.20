@@ -6,7 +6,7 @@
 //   node scripts/ask-characters.js
 // 可选：
 //   SCOPE=role|ai|both   只问某一态（默认为 both）
-//   CHAR_FILTER=小助手     只问名字包含该串的角色
+//   CHAR_FILTER=香夜梨     只问名字包含该串的角色
 //   ASK_QUESTION_FILE=路径  用该文件全文替换默认咨询语（问新方案用）
 
 const fs = require('fs');
@@ -25,7 +25,7 @@ const MODEL = process.env.DEEPSEEK_MODEL_ID || 'deepseek-flash';
 
 const SESSION_DIR = path.join(__dirname, '..', 'data', 'sessions');
 const ARCHIVED_FILES = [
-    'session_1779935326271_tdbw7fbj7.json', // 小助手
+    'session_1779935326271_tdbw7fbj7.json', // 香夜梨
     'session_1779723292316_ut5clih63.json', // 苏念安
     'session_1790353206173_2vsnium65.json', // 樱井奈穗
     'session_1791122305558_svur2rc7x.json'  // 白

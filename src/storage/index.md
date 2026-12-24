@@ -9,6 +9,8 @@
 | 文件 | 行 | 职责 | 主要导出 | 相关测试 |
 |---|---:|---|---|---|
 | `atomicWrite.js` | 33 | 原子写文件（临时文件 + rename） | writeFileAtomicSync / writeJsonAtomicSync | atomicWrite |
+| `creativeProjectStore.js` | 236 | 创作项目物理存储：项目目录 / 快照 / 清单，坏档隔离、ownerKey 归一、占用统计、跨进程锁包装 | CreativeProjectStore / ownerKey / safeProjectId / revisionFileName | creativeProjects |
+| `logRotate.js` | 141 | 运行日志轮转（超 5MB 换档、留 3 份、失败只报错不动主档）+ 目录占盘统计（深度/条目有上限，不跟符号链接）+ 按前缀找目录 | DEFAULT_MAX_BYTES / DEFAULT_KEEP / clampInt / fileSize / rotateLogFile / sumTreeBytes / findDirsByPrefix | logRotate |
 | `storeGuard.js` | 75 | 启动自检：清临时文件 + 隔离坏 JSON | isTempFile / cleanTempFiles / validateJsonFile / quarantineCorruptFiles | storeGuard |
 | `storeSchema.js` | 39 | 持久化结构版本号与兼容守卫 | CURRENT_VERSIONS / LEGACY_VERSION / readVersion / isFutureVersion | storeSchema |
 | `writeLock.js` | 162 | 跨进程写保护（文件锁 / 服务锁） | isProcessAlive / isLockStale / serverLockPath / writeServerLock | writeLock |

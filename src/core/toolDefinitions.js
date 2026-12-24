@@ -822,6 +822,166 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'project_start',
+      description: '开一个自己的创作项目：把画存成有版本、能隔天接着画的东西。适合「这幅我要慢慢画好几天」「先起个头，明天接着来」。开了之后用 projectId 打开、保存、恢复；每一版都留着，画坏了能回到之前那一版。可选把已有画板上的笔迹一起带进来（从画板导入，原画板不动）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '项目名，如「那半截桃花」，空着就叫未命名' },
+          shapes: {
+            type: 'array',
+            description: '可选：开工时就有的笔迹，图形指令与 canvas_draw 完全相同',
+            items: { type: 'object', properties: { type: { type: 'string' } } }
+          },
+          checkpoint: {
+            type: 'object',
+            description: '断点：这次停在哪、卡在哪、下次从哪一笔接。三项都是短句，各不超过 500 字',
+            properties: {
+              strokeIndex: { type: 'integer', description: '停在第几笔（从 1 数），不填按最后一笔算' },
+              stoppingPoint: { type: 'string', description: '停在哪里：哪一笔、哪个位置' },
+              stuckAt: { type: 'string', description: '卡在哪儿' },
+              next: { type: 'string', description: '下次从哪一笔接' },
+              note: { type: 'string', description: '留给自己的话' }
+            }
+          }
+        },
+        required: ['title']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'project_find',
+      description: '找自己的创作项目：按名字关键词过滤，按最近改动倒序返回 projectId、当前修订号、笔数和上次的断点。想「接着上次那幅画」先调它，拿到 projectId 再 project_open。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '名字关键词，包含即可，不填列出最近的' },
+          limit: { type: 'integer', description: '返回几个，默认 10，最大 50；0 表示不返回任何项目' }
+        },
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'project_open',
+      description: '打开创作项目。默认 view=summary：返回当前修订、笔数、断点文字和最后一笔落在哪个坐标（你从这里接着画）。view=history 看所有版本（哪天画的、从哪版恢复的），挑旧版先用 project_restore 而不是直接改；view=geometry 分页读笔迹坐标，量大要按 cursor 接着读。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'project_start / project_find 返回的 projectId' },
+          revision: { type: 'integer', description: '要看哪一版，不填就看当前版' },
+          view: { type: 'string', enum: ['summary', 'history', 'geometry'], description: 'summary 摘要（默认），history 版本列表，geometry 笔迹坐标分页' },
+          cursor: { type: 'integer', description: 'geometry 分页位置：上次返回的 nextCursor；history 用返回的 nextCursor 翻页' },
+          limit: { type: 'integer', description: 'geometry 每次最多几个点（默认 2000，最大 20000）；history 每次几个版本（默认 10，最大 50）' }
+        },
+        required: ['projectId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'project_save',
+      description: '在打开的创作项目上接着画，存成新的一版（旧版不覆盖）。必须带 expectedRevision = 你 project_open 读到的 currentRevision，别人在这期间改过就会返回冲突，重新打开再画，不会把别人画的盖掉。requestId 由你起个短号（如 r1），同一个 requestId 重发不会写出第二版。shapes 与 canvas_draw 的图形指令完全相同。想同时记断点就带 checkpoint。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: '要接着画的项目 id' },
+          expectedRevision: { type: 'integer', description: '你读到的当前修订号（project_open 返回的 currentRevision）' },
+          requestId: { type: 'string', description: '本次保存的短标识，如 r1、night-2；重发用它保证不重复' },
+          shapes: {
+            type: 'array',
+            description: '这次新画的图形，格式同 canvas_draw',
+            items: { type: 'object', properties: { type: { type: 'string' } } }
+          },
+          checkpoint: {
+            type: 'object',
+            description: '断点：这次停在哪、卡在哪、下次从哪一笔接。三项都是短句，各不超过 500 字',
+            properties: {
+              strokeIndex: { type: 'integer', description: '停在第几笔（从 1 数），不填按最后一笔算' },
+              stoppingPoint: { type: 'string', description: '停在哪里：哪一笔、哪个位置' },
+              stuckAt: { type: 'string', description: '卡在哪儿' },
+              next: { type: 'string', description: '下次从哪一笔接' },
+              note: { type: 'string', description: '留给自己的话' }
+            }
+          }
+        },
+        required: ['projectId', 'expectedRevision', 'requestId', 'shapes']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'project_restore',
+      description: '把项目恢复到某一版：复制那一版的笔迹成为新的当前版，历史一版不删，随时能再切回去。画坏了、或想回到「没加那一笔之前」时用。同样要带 expectedRevision 和 requestId。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: '项目 id' },
+          sourceRevision: { type: 'integer', description: '要恢复到的修订号（project_open view=history 里看到的）' },
+          expectedRevision: { type: 'integer', description: '当前修订号，防覆盖别人刚提交的版本' },
+          requestId: { type: 'string', description: '本次恢复的短标识，重发不重复' }
+        },
+        required: ['projectId', 'sourceRevision', 'expectedRevision', 'requestId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'project_question',
+      description: '把没想透的问题挂在这个项目上：画到一半冒出来的疑问、想试又没试的做法，先记一句，下次打开这幅画（project_open）时会被提起来。收掉（resolve）或搁一边（defer）之后就不再提。只挂在这一个项目上，不会满世界提醒你。action=recurring 会跨项目找出反复卡住的地方——那通常是该给自己造个小工具的信号。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['ask', 'list', 'resolve', 'defer', 'reopen', 'recurring'], description: 'ask 挂一条；list 看现有的；resolve 收掉并留一句结论；defer 先搁一边；reopen 重新提起；recurring 跨项目找反复卡住的地方' },
+          projectId: { type: 'string', description: '项目 id（recurring 时可不填）' },
+          text: { type: 'string', description: 'ask 用：那句没想透的话，一句话，不超过 300 字' },
+          questionId: { type: 'string', description: 'resolve / defer / reopen 用：要改哪一条（list 里返回的 id）' },
+          resolution: { type: 'string', description: 'resolve 用：一句话结论，比如「试过朱砂，太跳」' },
+          status: { type: 'string', enum: ['open', 'deferred', 'resolved', 'dropped', 'all'], description: 'list 用：看哪一类，默认 open' },
+          limit: { type: 'integer', description: 'list 返回几条，默认 10，最大 50；0 表示不返回' },
+          minProjects: { type: 'integer', description: 'recurring 用：至少在几个项目里出现过，默认 2' },
+          minTimes: { type: 'integer', description: 'recurring 用：累计出现多少次算反复，默认 3' },
+          revision: { type: 'integer', description: 'ask 用：这个疑问是画到哪一版时冒出来的，默认当前版' }
+        },
+        required: ['action', 'projectId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'curiosity',
+      description: '你自己的好奇心台：挑一个开放问题，在副本上做个小实验，把有效的做法记下来，以后能按问题召回。默认关着，要用户明确打开才能开工；有日额度（轮次/副本/工具调用）与最小间隔，额度为 0 就是不做，随时能让它停下。status 看今天还剩多少、在不在静默时段；experiment 从某个项目的某一版复制出实验副本（原画不动）；record 记做法与证据；recall 召回以前记过的做法；skip 表示这次什么都不做；stop 关掉今天的闸门。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'experiment', 'record', 'recall', 'skip', 'stop'], description: 'status 看额度与开关；experiment 开实验副本；record 记方法；recall 召回方法；skip 什么都不做；stop 今天停止' },
+          question: { type: 'string', description: 'experiment / record 用：这次要弄明白的具体问题，一句话' },
+          method: { type: 'string', description: 'record 用：具体怎么做的，能照着复现的一句话' },
+          projectId: { type: 'string', description: 'experiment 用：从哪个项目复制；record 用：证据来自哪个项目' },
+          sourceRevision: { type: 'integer', description: 'experiment 用：从哪一版复制，默认当前版' },
+          fromRevision: { type: 'integer', description: 'record 用：改动前是哪一版' },
+          toRevision: { type: 'integer', description: 'record 用：改动后是哪一版' },
+          confidence: { type: 'number', description: 'record 用：有多大把握，0~1，默认 0.5' },
+          kept: { type: 'boolean', description: 'record 用：这条做法留不留下来' },
+          query: { type: 'string', description: 'recall 用：想找哪类问题的做法；不填则列出最近的' },
+          limit: { type: 'integer', description: 'recall 用：返回几条，默认 5，最大 20；0 表示不返回' },
+          note: { type: 'string', description: 'skip / stop 用：留一句话说明为什么' }
+        },
+        required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_chat_history',
       description: '检索你与当前用户过往的对话记录（包含已经归档的早期对话）。当用户提到很久以前聊过的事、你需要回忆早期细节，或手边最近几条上下文不足以支撑回应时调用。归档条目都带编号：前缀是类型、后缀是按时间递增的序号（如 食物-0003），可以直接报编号取某一条，或只报类型取同类全部。每条记录带 proactive 字段：true 表示那句是角色自己主动开口说的（自主发言，未经用户触发），false 表示是被用户消息触发的回复；用户让你评价「自主发言」说了什么、或你想分清哪些话是自己主动说的，都用 proactive 筛。不填任何条件则返回最近的记录。',
       parameters: {
@@ -857,7 +1017,7 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'adjust_background_weight',
-      description: '调整你自己「背景设定」在说话时的权重（0~1）。权重越高，背景故事越容易往话里渗，你会反复援引过去的事、抢占当下话题；调低后背景只作氛围底色，你更专注回应用户此刻说的话。用户提醒你「别老提背景里那些」「你入戏太深」，或你自己觉得被设定压得太重、快分不清设定和眼下时，就调低它；想更沉浸在设定里就调高。改的是你当前会话里自己的配置，只动背景权重，不影响你的名字、年龄、性格，不需要用户授权。',
+      description: '调整你自己「背景设定」在说话时的权重（0~1）。权重越高，背景故事越容易往话里渗，你会反复援引过去的事、抢占当下话题；调低后背景只作氛围底色，你更专注回应用户此刻说的话。用户提醒你「别老提背景里那些」「你入戏太深」，或你自己觉得被设定压得太重、快分不清设定和眼下时，就调低它；想更沉浸在设定里就调高。这是你自己的配置，但不能自己拍板：会变成一封求助信放进主人信箱，他同意后下一轮才生效，所以要说清楚你想调到多少、为什么。',
       parameters: {
         type: 'object',
         properties: {
@@ -880,6 +1040,38 @@ const TOOL_DEFINITIONS = [
           memoryId: { type: 'string', description: '可选：上一次返回候选后，这里填要钉的那条的 memoryId，直接钉住它' }
         },
         required: ['query']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'record_intention',
+      description: '把你自己心里搁着、还没了结的事记下来：没画完的那半截、想改还没改的数据、明天要弄的东西、答应过别人的事，也包括你自己嘴上说的「明天再说」「回头再弄」。不是用户给你派的任务清单，是你自己的事。记下来之后它留在你的待办里，聊天时可以自然提一嘴，做完用 update_intention 标记。一件一条，别把普通闲聊当待办。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '这件事的一句话标题，用你自己的说法，如「把那半截画完」「体测数据还没改」' },
+          why: { type: 'string', description: '可选：你为什么记挂它，如「答应了」「自己拖着」「有点烦」' }
+        },
+        required: ['title']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_intention',
+      description: '了结你自己的一条待办：做完标 done，不想做了标 dropped。定位优先用 id；只记得标题时用 title（可用其中一两个关键词）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '可选：待办的 id（record_intention 返回过）' },
+          title: { type: 'string', description: '可选：待办标题或其中一两个关键词' },
+          status: { type: 'string', enum: ['done', 'dropped'], description: 'done=做完了，dropped=不做了' },
+          note: { type: 'string', description: '可选：一句话结果或放下的原因' }
+        },
+        required: ['status']
       }
     }
   },
@@ -916,8 +1108,164 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'set_alarm',
+      description: '给自己定一个闹钟：到点会把你叫醒，让你自己开口。它是通用的小工具，不只用来提醒别人——上课、睡觉、吃药、截止、回头要做的事，任何「到点想被叫一下」的事都定同一个闹钟。一次性的用 at 写 HH:mm（取下一次到点）或 YYYY-MM-DD HH:mm，也可以用 afterMinutes（多少分钟后）；每天/每周重复的写 repeat + HH:mm，每周再给 days（0=周日…6=周六）。同一个标签同一时间不会重复建；一次性的响过就取消，重复的顺延下一次。',
+      parameters: {
+        type: 'object',
+        properties: {
+          label: { type: 'string', description: '闹钟是为什么定的，短标签，如「上课」「睡觉」「吃药」' },
+          note: { type: 'string', description: '可选：留给到点时自己的一句话，如「带课本，别迟到」' },
+          at: { type: 'string', description: '可选：HH:mm（下一次这个点）或 YYYY-MM-DD HH:mm；重复闹钟只能用 HH:mm' },
+          afterMinutes: { type: 'integer', description: '可选：多少分钟后响，1~129600；与 at 二选一' },
+          repeat: { type: 'string', enum: ['once', 'daily', 'weekly'], description: '可选：once 一次（默认）/ daily 每天 / weekly 每周（要配 days）' },
+          days: { type: 'array', items: { type: 'integer' }, description: '可选：weekly 时的星期，0=周日…6=周六，可多选' }
+        },
+        required: ['label']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_alarms',
+      description: '看看自己现在定了哪些闹钟（按到点时间排序），包括标签、时间、重复方式和留给自己的话。',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', description: '最多列几个，默认 50，最大 50；0 返回空列表' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancel_alarm',
+      description: '取消自己定的一个或一组闹钟：优先用 id；只记得标签时用 label（会取消同标签的闹钟）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '可选：闹钟 id' },
+          label: { type: 'string', description: '可选：闹钟标签，如「上课」' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'self_drafts',
+      description: '看你自己私下写过的工具草稿：list 列出最近几份（默认 5），read 读其中一份的正文。只读——不会执行，也不会发给别人；想用哪份得自己在工作台重写。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'read'], description: 'list 列清单（默认），read 读正文' },
+          name: { type: 'string', description: 'read 时的草稿文件名，从 list 的结果里拿' },
+          limit: { type: 'integer', description: 'list 最多列几个，默认 5，最大 20；0 返回空' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_role_message',
+      description: '给另一个角色留一句话（注意：不是给正在跟你说话的人）。她不一定此刻在线，但下次开口时会看到，也会记住是你说的。只在你自己真的想跟某个角色说点什么时用：想问她一件事、想告诉她一件事、想道个谢或道个歉。不要用它替用户传话，也不要一口气群发；一天最多几封。',
+      parameters: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: '写给谁：另一个角色的名字或会话 id。名字不确定时先给个称呼，系统会把候选列给你再挑' },
+          text: { type: 'string', description: '要留给她的话，200 字以内，用你自己的口气说' }
+        },
+        required: ['to', 'text']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'note_gap',
+      description: '把一处「这次用不着展开、但确实还没弄明白」的东西先放过去，顺带记一笔你当时拿它做了什么判断。不是每轮都记：只有你自己觉得「这个先放过去了」才写；不写也完全没关系，什么都不影响。以后哪次你把它说清楚了，再用 close 把那条划掉。这里只存你自己写的话，不替你做解释。',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '先放过去的是什么，用你自己的话说，120 字以内' },
+          usedFor: { type: 'string', description: '这次你拿它去做了什么判断或选择，60 字以内，可省略' },
+          close: { type: 'string', description: '要划掉的那条的原文（你已经把它说清楚了）：填这一项就是划掉，不再新记一条' },
+          closedText: { type: 'string', description: '你后来是怎么把它说清楚的，120 字以内，可省略' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_relation_profile',
+      description: '写下你和「正在跟你说话的这个人」之间到底是什么关系，以及你已经认下来的事。不是每轮都调：只有关系真的变了（走近、走远、确定关系、断了）、你决定换个叫法、或你认下一条与原始设定冲突的事时才写一次。写下的内容会覆盖角色设定里与之冲突的描写（性格距离、称呼、经历），从此按你写下的来；你没写过的那些人，还是原来的设定。',
+      parameters: {
+        type: 'object',
+        properties: {
+          relation: { type: 'string', description: '你们现在是什么关系，用你自己的话说，一两句，160 字以内；传空串表示这条不再成立' },
+          address: { type: 'string', description: '你以后怎么叫他，24 字以内；传空串表示清掉这条' },
+          terms: {
+            type: 'array',
+            description: '你认下来的事，一条一件；重复的会合并，最多 20 条',
+            items: {
+              type: 'object',
+              properties: {
+                text: { type: 'string', description: '你认下的事实或态度，120 字以内，用你自己的口气' },
+                supersedes: { type: 'string', description: '可选：这条覆盖掉原始设定里的哪句或哪类写法' }
+              },
+              required: ['text']
+            }
+          },
+          clear: { type: 'boolean', description: 'true = 把这份关系档整份清掉，回到「按原设定来」' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'request_self_change',
+      description: '你想改自己时用这个：先递一封求助信给主人，他点头了你才真的改。四类——persona（想写一版新人设）、memory_weight（想调自己背景设定的权重）、tool_forge（想给自己造一个小工具，附代码）、evolution（缺一种能力，想提诉求）。这不是「马上生效」：只是把你想做的事放进他的信箱，他看见红点会回你。同一件事还挂在他那儿没回时不要重复提；他说不行就是不行，别换个说法再提一遍。',
+      parameters: {
+        type: 'object',
+        properties: {
+          category: {
+            type: 'string',
+            enum: ['persona', 'memory_weight', 'tool_forge', 'evolution'],
+            description: '哪一类：persona 写人设 / memory_weight 调背景权重 / tool_forge 造工具 / evolution 缺能力'
+          },
+          summary: { type: 'string', description: '一句话说你要改什么（40 字内），他扫一眼就知道' },
+          detail: { type: 'string', description: '具体内容：写人设给方向与要求；造工具给完整可运行代码（module.exports = { name: \'forge_xxx\', description, parameters, run }）；进化诉求写缺什么能力；调权重可省略' },
+          value: { type: 'number', description: '只有 memory_weight 用：0~1，1=背景完整注入，0=完全不注入' },
+          reason: { type: 'string', description: '可选：为什么想这么改，写你自己真实的理由' }
+        },
+        required: ['category', 'summary', 'detail']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'request_token_budget',
+      description: '你主动开口是要花主人的钱的（每一次自主发言都是一次模型调用）。所以现在不给你固定次数，改成你自己申请：说清楚这笔钱想拿去做什么、大概要多少 token，他批多少你就只能用多少。批下来的额度不会过期，但花完就没了——没额度时你不会思考也不会开口。别为了这事反复申请；他驳回就是不行，不要换个说法再提一遍。',
+      parameters: {
+        type: 'object',
+        properties: {
+          purpose: { type: 'string', description: '这笔额度想拿去做什么，用你自己的话说（比如「想在他忙的时候还能说上一两句」「想把昨天没说完的那件事想透」）' },
+          tokens: { type: 'integer', description: '想要多少 token（正整数）。一次主动开口大约几百到一千，几千够说很久' }
+        },
+        required: ['purpose', 'tokens']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'request_evolution',
-      description: '当你被能力边界真正卡住时，提出一条「进化诉求」。这只是提案：不会立刻改任何东西，要主人批准后才由外部开发者实现；shadow 模式下只记录。只在确实缺一种能力时用，不要因为一时不顺就提；不要提议改文件、执行命令、读取密钥或指定实现细节；同一条诉求一个月内只记一次，每天最多一条。',
+      description: '当你被能力边界真正卡住时，提出一条「进化诉求」。这只是提案：不会立刻改任何东西，会先落进主人的求助信箱，他点了头才算数，再由外部开发者实现；shadow 模式下只记录。只在确实缺一种能力时用，不要因为一时不顺就提；不要提议改文件、执行命令、读取密钥或指定实现细节；同一条诉求一个月内只记一次，每天最多一条。',
       parameters: {
         type: 'object',
         properties: {

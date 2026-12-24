@@ -80,7 +80,11 @@ module.exports = function registerGameRoutes(app, ctx) {
   async function herLine({ sessionId, userId, game, result, detail }) {
     let characterPrompt;
     try {
-      characterPrompt = sessionManager.buildCharacterPrompt(sessionId) || '';
+      // 带上这个人：陪玩时的语气也按她跟他实际的关系来（关系档空档 = 还是原设定的距离）
+      const memoryUserId = typeof sessionManager.getScopedUserId === 'function'
+        ? sessionManager.getScopedUserId(sessionId, userId)
+        : userId;
+      characterPrompt = sessionManager.buildCharacterPrompt(sessionId, memoryUserId) || '';
     } catch {
       characterPrompt = '';
     }

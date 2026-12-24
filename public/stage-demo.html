@@ -51,14 +51,14 @@
 
 <script src="/stage.js"></script>
 <script>
-  const NAME = '小助手';
+  const NAME = '香夜梨';
 
   // 演示用：真实页面里这是主界面的发送函数；这里模拟 1.2 秒后
   // 往聊天流里追加一条她的回复，让舞台走和真实页面一样的监听路径
   window.sendUserMessage = function () {
     setTimeout(() => {
       document.getElementById('user-chat-messages').innerHTML +=
-        '<div class="chat-msg"><div class="chat-line"><span class="chat-name">小助手:</span><span class="chat-text">嗯，我听到了。</span></div></div>';
+        '<div class="chat-msg"><div class="chat-line"><span class="chat-name">香夜梨:</span><span class="chat-text">嗯，我听到了。</span></div></div>';
     }, 1200);
   };
 

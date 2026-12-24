@@ -67,7 +67,7 @@ function createRuntime({
 // 所有运行时共用同一批器官：这里只负责 new 输出层，不 new 器官
 function buildOutputModule(deps, sessionManager, privateLife) {
   const { memoryModule, cideEngine, toolRegistry, appointmentBook, emotionModule } = deps;
-  return new OutputModule(
+  const outputModule = new OutputModule(
     memoryModule,
     sessionManager,
     cideEngine,
@@ -76,6 +76,11 @@ function buildOutputModule(deps, sessionManager, privateLife) {
     emotionModule,
     privateLife
   );
+  // 🗂️ 工作台：桌面摘要默认 shadow（只观测不注入）；WORKBENCH_PROMPT_MODE=live 才进提示词
+  if (deps.workbenchStore) outputModule.workbench = deps.workbenchStore;
+  // 🌱 自由探索：让她在对话里记得自己私下写过什么（无近期草稿时该段为空串）
+  if (toolRegistry && toolRegistry.selfDirection) outputModule.selfDirection = toolRegistry.selfDirection;
+  return outputModule;
 }
 
 // 归档串行链：溢出旧对话 → 滚动摘要 → 语义巩固 → 巩固期去重 → 自我模型。
@@ -85,6 +90,8 @@ function wireArchivePipeline(sessionManager, outputModule) {
     .then(() => outputModule.consolidateUserMemories({ userId: payload && payload.userId }))
     .then(() => outputModule.dedupUserMemories({ userId: payload && payload.userId }))
     .then(() => outputModule.refreshSelfModel({ userId: payload && payload.userId, sessionId: payload && payload.sessionId })));
+  // 🎬 剧情集写手：每段凑够条数时由会话库喊一声，这里用她自己的口吻写一集（存储由 caller 注入）
+  sessionManager.setEpisodeWriter((payload) => outputModule.writeEpisodeSummary(payload));
 }
 
 // 角色运行时：角色自己的那条线（自主发言 / 私生活 / 日程 / 人设资产）
@@ -137,7 +144,7 @@ function createQQRuntime(deps) {
   });
   const privateLife = new PrivateLife({
     timeline: getTimeline(),
-    timelineScope: (userId) => deps.memoryModule.normalizeScopeKey(userId, 'role')
+    timelineScope: (userId, scope = 'role') => deps.memoryModule.normalizeScopeKey(userId, scope)
   });
   const outputModule = buildOutputModule(deps, sessionManager, privateLife);
   wireArchivePipeline(sessionManager, outputModule);

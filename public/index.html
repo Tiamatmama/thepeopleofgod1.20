@@ -1033,6 +1033,180 @@
             30%, 78% { stroke-dashoffset: 0; }
             100% { stroke-dashoffset: -70; }
         }
+        /* 右上角信封：她说要改自己时会先递一封求助信到这里，红点是有几条没看 */
+        .chat-inbox-btn {
+            position: absolute;
+            top: 10px;
+            right: 62px;
+            width: 32px;
+            height: 32px;
+            display: grid;
+            place-items: center;
+            padding: 0;
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 8px;
+            color: #b7b2aa;
+            cursor: pointer;
+            transition: color 0.18s, border-color 0.18s, background 0.18s;
+        }
+        .chat-inbox-btn:hover { color: #f4785f; border-color: rgba(244, 120, 95, 0.5); background: rgba(244, 120, 95, 0.08); }
+        .chat-inbox-btn svg { width: 20px; height: 20px; }
+        .chat-inbox-badge {
+            position: absolute;
+            top: -6px;
+            right: -7px;
+            min-width: 17px;
+            height: 17px;
+            padding: 0 4px;
+            border-radius: 9px;
+            background: #e5484d;
+            color: #fff;
+            font-size: 11px;
+            line-height: 17px;
+            text-align: center;
+            font-weight: 600;
+            box-shadow: 0 0 0 2px #0c0c0e;
+        }
+        .chat-inbox-badge[hidden] { display: none; }
+        .selfrequest-panel {
+            position: absolute;
+            top: 50px;
+            right: 24px;
+            width: min(380px, calc(100vw - 48px));
+            max-height: min(560px, calc(100vh - 140px));
+            display: flex;
+            flex-direction: column;
+            background: #111113;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+            z-index: 60;
+            overflow: hidden;
+        }
+        .selfrequest-panel.hidden { display: none; }
+        .selfrequest-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0.7rem 0.9rem;
+            font-size: 0.9rem;
+            color: #e6e1da;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .selfrequest-close {
+            background: transparent;
+            border: none;
+            color: #8a857d;
+            font-size: 1.1rem;
+            cursor: pointer;
+            line-height: 1;
+        }
+        .selfrequest-close:hover { color: #f4785f; }
+        .selfrequest-tabs { display: flex; gap: 0.35rem; padding: 0.5rem 0.9rem; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+        .selfrequest-tab {
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 999px;
+            color: #9a958d;
+            font-size: 0.75rem;
+            padding: 0.2rem 0.6rem;
+            cursor: pointer;
+        }
+        .selfrequest-tab.active { color: #f4785f; border-color: rgba(244, 120, 95, 0.55); background: rgba(244, 120, 95, 0.1); }
+        .selfrequest-list { flex: 1; overflow-y: auto; padding: 0.6rem 0.9rem; }
+        .selfrequest-empty { color: #8a857d; font-size: 0.82rem; padding: 1rem 0; text-align: center; }
+        .selfrequest-item {
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 10px;
+            padding: 0.6rem 0.7rem;
+            margin-bottom: 0.6rem;
+            background: rgba(255, 255, 255, 0.02);
+        }
+        .selfrequest-item-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem; color: #8a857d; margin-bottom: 0.3rem; }
+        .selfrequest-item-cat { color: #f4785f; }
+        .selfrequest-item-summary { font-size: 0.86rem; color: #e6e1da; line-height: 1.5; word-break: break-word; }
+        .selfrequest-item-reason { font-size: 0.76rem; color: #9a958d; margin-top: 0.35rem; line-height: 1.5; word-break: break-word; }
+        .selfrequest-item-detail { margin-top: 0.4rem; }
+        .selfrequest-item-detail summary { font-size: 0.75rem; color: #7fb4ff; cursor: pointer; }
+        .selfrequest-item-detail pre {
+            margin: 0.35rem 0 0;
+            padding: 0.5rem;
+            max-height: 200px;
+            overflow: auto;
+            background: #08080a;
+            border-radius: 6px;
+            color: #cfcabf;
+            font-size: 0.72rem;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .selfrequest-item-actions { display: flex; gap: 0.4rem; margin-top: 0.55rem; }
+        .selfrequest-item-actions button {
+            flex: 1;
+            padding: 0.3rem 0.5rem;
+            border-radius: 7px;
+            font-size: 0.78rem;
+            cursor: pointer;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: transparent;
+            color: #cfcabf;
+        }
+        .selfrequest-item-actions .approve { color: #6fd08c; border-color: rgba(111, 208, 140, 0.5); }
+        .selfrequest-item-actions .reject { color: #e5484d; border-color: rgba(229, 72, 77, 0.45); }
+        .selfrequest-item-actions button:disabled { opacity: 0.5; cursor: default; }
+        .selfrequest-item-status { font-size: 0.76rem; color: #8a857d; margin-top: 0.45rem; }
+        /* 开口额度：批之前先给个数（她申请多少不必照批，改完再点批准） */
+        .selfrequest-budget {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 0.35rem;
+            margin-top: 0.5rem;
+            font-size: 0.76rem;
+            color: #9a958d;
+        }
+        .selfrequest-budget input {
+            width: 6.4rem;
+            padding: 0.22rem 0.4rem;
+            border-radius: 6px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.04);
+            color: #cfcabf;
+            font-size: 0.76rem;
+        }
+        .selfrequest-settings { border-top: 1px solid rgba(255, 255, 255, 0.08); padding: 0.5rem 0.9rem; }
+        .selfrequest-settings summary { font-size: 0.78rem; color: #9a958d; cursor: pointer; }
+        .selfrequest-settings-body { padding-top: 0.5rem; }
+        .selfrequest-setting-row {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.78rem;
+            color: #cfcabf;
+            margin-bottom: 0.45rem;
+        }
+        .selfrequest-setting-row label { flex: 1; }
+        .selfrequest-setting-row input[type="number"] {
+            width: 62px;
+            padding: 0.2rem 0.35rem;
+            background: #08080a;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 6px;
+            color: #e6e1da;
+            font-size: 0.78rem;
+        }
+        .selfrequest-settings-save {
+            margin-top: 0.35rem;
+            padding: 0.3rem 0.7rem;
+            border-radius: 7px;
+            border: 1px solid rgba(244, 120, 95, 0.5);
+            background: rgba(244, 120, 95, 0.12);
+            color: #f4785f;
+            font-size: 0.78rem;
+            cursor: pointer;
+        }
+        .selfrequest-settings-hint { font-size: 0.72rem; color: #8a857d; margin-top: 0.35rem; line-height: 1.5; }
         .chat-log {
             flex: 1;
             overflow-y: auto;
@@ -1211,7 +1385,7 @@
         <div class="nav-group" id="nav-group-research">
             <button class="nav-group-head" onclick="toggleNavGroup('research')">科研<span class="nav-group-arrow">›</span></button>
             <div class="nav-group-body">
-                <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="小助手的免授权自留地（仅限本机）">科研平台</button>
+                <button class="nav-tab" onclick="window.open('/research.html', '_blank')" title="香夜梨的免授权自留地（仅限本机）">科研平台</button>
                 <button class="nav-tab" onclick="window.open('/coding.html', '_blank')" title="编程沙箱 + 多人格编程团队（仅限本机）">编程沙箱</button>
                 <button class="nav-tab" onclick="window.open('/experts.html', '_blank')" title="联网蒸馏各领域大神人格，开多人圆桌">大神圆桌</button>
                 <button class="nav-tab" onclick="window.open('/expressive.html', '_blank')" title="口语语料学习：她自己审核，只影响表达（仅限本机）">表达学习</button>
@@ -1224,6 +1398,7 @@
                 <button class="nav-tab" onclick="showTab('feed')" id="feed-tab">朋友圈</button>
                 <button class="nav-tab" onclick="showTab('canvas')" id="canvas-tab">画板</button>
                 <button class="nav-tab" onclick="window.open('/creative.html', '_blank')" title="沙盒世界：等距酒馆、两个角色、钱包结算（仅限本机）">沙盒世界</button>
+                <button class="nav-tab" onclick="window.open('/workbench.html', '_blank')" title="桌面上的物件与摊开的面：摆到聊天 / 文件 / 语音 / 朋友圈（不可逆出口先进审批）">工作台</button>
                 <button class="nav-tab" onclick="window.open('/social.html', '_blank')" title="网页端限定：让不同角色在一起闲聊">社交平台</button>
             </div>
         </div>
@@ -1389,7 +1564,7 @@
                 <div class="form-group">
                     <label class="form-label">音色</label>
                     <select class="form-input" id="tts-voice">
-                        <option value="persona">小助手·软萌萝莉（默认）</option>
+                        <option value="xiangye">香夜梨·软萌萝莉（默认）</option>
                         <option value="chuichui">吹吹·日系幼萝莉</option>
                         <option value="tongtong">童童·萝莉声线</option>
                         <option value="xiaochen">小晨·女声</option>
@@ -1416,7 +1591,7 @@
             <div class="btn-group">
                 <button class="btn btn-primary" onclick="synthesizeSpeech()">生成语音</button>
                 <button class="btn btn-secondary" onclick="stopAudio()">停止播放</button>
-                <button class="btn btn-warning" onclick="clonePersonaVoice()">复刻音色</button>
+                <button class="btn btn-warning" onclick="cloneXiangyeVoice()">复刻音色</button>
                 <div id="fileid-input-section" style="margin-top:10px; display:none;">
                     <input type="text" id="manual-fileid" placeholder="手动输入智谱AI file_id" style="width:200px; padding:5px; border-radius:4px; border:1px solid #ccc;">
                     <button class="btn btn-primary" onclick="cloneWithManualFileId()">使用此ID复刻</button>
@@ -1551,6 +1726,37 @@
                 <button class="btn btn-primary" onclick="saveAddress()">保存称呼</button>
                 <button class="btn btn-secondary" onclick="loadAddress()">刷新</button>
                 <span id="address-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">关系认定（她自己写的）</div>
+            <div class="guide-box" style="margin-bottom: 1rem;">
+                这份是她在相处里自己写下来的：你们现在算什么、她怎么叫你、她认下了哪些事。
+                没有写就是<b>还是陌生人，一切按角色设定来</b>；写和改都靠她在对话里自己动手，这里只能看。
+            </div>
+            <div id="relation-profile-box" style="background: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1rem;">
+                <div style="color: #a0aec0;">还没有载入</div>
+            </div>
+            <div class="btn-group" style="margin-top: 1rem;">
+                <button class="btn btn-secondary" onclick="loadRelationProfile()">刷新</button>
+                <button class="btn btn-danger" onclick="clearRelationProfile()">清空重来</button>
+                <span id="relation-profile-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-title">先放过去的未知（她自己记的）</div>
+            <div class="guide-box" style="margin-bottom: 1rem;">
+                这些是她当时没弄明白、先放过去的东西：记一笔就往前走，等哪次真说清楚了再自己划掉。
+                这里只能看；写和划掉都由她在对话里自己动手，一条都没有就是没有。
+            </div>
+            <div id="gap-note-box" style="background: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1rem; max-height: 320px; overflow-y: auto;">
+                <div style="color: #a0aec0;">还没有载入</div>
+            </div>
+            <div class="btn-group" style="margin-top: 1rem;">
+                <button class="btn btn-secondary" onclick="loadGapNotes()">刷新</button>
+                <span id="gap-note-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
             </div>
         </div>
 
@@ -1696,7 +1902,7 @@
                         <div class="form-group">
                             <label class="form-label">音色</label>
                             <select class="form-input" id="user-tts-voice">
-                                <option value="persona" selected>小助手·软萌萝莉（默认）</option>
+                                <option value="xiangye" selected>香夜梨·软萌萝莉（默认）</option>
                                 <option value="chuichui">吹吹·日系幼萝莉</option>
                                 <option value="tongtong">童童·萝莉声线</option>
                                 <option value="xiaochen">小晨·女声</option>
@@ -2059,6 +2265,43 @@
                 <div id="qq-rule-available" style="margin-bottom: 1rem;"></div>
                 <div id="qq-rule-list" class="ob-list" style="max-height: 420px;"></div>
             </div>
+
+            <div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #2d3748;">
+                <div style="font-weight: 600; color: #667eea; margin-bottom: 0.5rem;">关系认定手动通道（仅本机 · 白名单 QQ 号）</div>
+                <div style="color: #a0aec0; font-size: 0.85rem; line-height: 1.6; margin-bottom: 0.75rem;">
+                    平时这份认定由她在对话里自己写（她认下的关系才会真正压过原设定）。这里是你替她写的口子，只对白名单里的号开放。
+                    留空的项不改动；想退回原设定用「清空重来」。
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                    <div class="form-group">
+                        <label class="form-label">QQ 号</label>
+                        <input type="text" class="form-input" id="qq-rel-uin" value="" placeholder="纯数字 QQ 号">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">她怎么叫他</label>
+                        <input type="text" class="form-input" id="qq-rel-address" placeholder="例如：主人">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">角色段（留空 = 桥接当前角色；切过角色后要改旧那一段，就填它的名字）</label>
+                    <input type="text" class="form-input" id="qq-rel-role" placeholder="留空即当前角色">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">你们现在是什么关系</label>
+                    <input type="text" class="form-input" id="qq-rel-relation" placeholder="例如：我们是恋人，在一起三个月了">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">她认下的事（一行一条；想覆盖设定就写「正文｜被覆盖的设定片段」）</label>
+                    <textarea class="form-textarea" id="qq-rel-terms" placeholder="我不再拿冷淡当借口推开他｜性格冷淡、有距离感"></textarea>
+                </div>
+                <div class="btn-group">
+                    <button class="btn btn-secondary" onclick="loadQQRelationProfile()">读取当前认定</button>
+                    <button class="btn btn-primary" onclick="saveQQRelationProfile()">写入</button>
+                    <button class="btn btn-danger" onclick="clearQQRelationProfile()">清空重来</button>
+                    <span id="qq-rel-status" style="margin-left: 0.5rem; color: #a0aec0;"></span>
+                </div>
+                <div id="qq-rel-current" style="margin-top: 0.75rem; font-size: 0.85rem; color: #a0aec0;"></div>
+            </div>
         </div>
         </div>
     </div>
@@ -2121,6 +2364,31 @@
                 </svg>
             </div>
             <audio id="ambient-audio" src="/audio/ambient-rest-now.mp3" preload="none"></audio>
+            <!-- 📮 她的求助信：她做了什么「改自己」的决定先放这里，红点是有几条没看（QQ 那种） -->
+            <button class="chat-inbox-btn" id="chat-inbox-btn" type="button" onclick="toggleSelfRequestPanel()" title="她给你的求助信">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 6.5h18v11H3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                    <path d="M3.4 7.3 12 13.3l8.6-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span class="chat-inbox-badge" id="chat-inbox-badge" hidden>0</span>
+            </button>
+            <div class="selfrequest-panel hidden" id="selfrequest-panel">
+                <div class="selfrequest-head">
+                    <span>她的求助</span>
+                    <button class="selfrequest-close" type="button" onclick="toggleSelfRequestPanel(false)" title="收起">×</button>
+                </div>
+                <div class="selfrequest-tabs">
+                    <button class="selfrequest-tab active" type="button" data-status="pending" onclick="switchSelfRequestTab('pending')">待回</button>
+                    <button class="selfrequest-tab" type="button" data-status="approved" onclick="switchSelfRequestTab('approved')">已批准</button>
+                    <button class="selfrequest-tab" type="button" data-status="rejected" onclick="switchSelfRequestTab('rejected')">已驳回</button>
+                    <button class="selfrequest-tab" type="button" data-status="" onclick="switchSelfRequestTab('')">全部</button>
+                </div>
+                <div class="selfrequest-list" id="selfrequest-list"></div>
+                <details class="selfrequest-settings">
+                    <summary>频率与权限</summary>
+                    <div class="selfrequest-settings-body" id="selfrequest-settings-body"></div>
+                </details>
+            </div>
             <div class="chat-log" id="user-chat-messages"></div>
             <div id="user-image-preview" class="chat-image-preview">
                 <img id="user-image-thumb" alt="待发送图片">
@@ -2355,6 +2623,8 @@
                 loadMemoryAssociations();
                 loadMemoryMergedGroups();
                 loadAddress();
+                loadRelationProfile();
+                loadGapNotes();
                 loadCameraConfig();
                 loadScreenConfig();
                 loadSessionsList();
@@ -4194,6 +4464,9 @@
                     document.getElementById('character-form-title').textContent = `编辑角色: ${config.name}`;
                     document.getElementById('delete-char-btn').style.display = 'inline-block';
                     document.getElementById('evolve-char-btn').style.display = 'inline-block';
+                    // 切角色后关系档跟人走：这个人跟这个角色认成了什么样，重新读一份
+                    loadRelationProfile();
+                    loadGapNotes();
                 } else {
                     alert('加载角色失败: ' + (result.message || '未知错误'));
                 }
@@ -5210,8 +5483,140 @@
         }
     }
 
-    async function loadQQChatRules() {
-        const box = document.getElementById('qq-rule-list');
+    // 🛠️ QQ 关系认定的手动通道（仅本机、仅白名单号）：读 / 写 / 清空
+    function qqRelationTarget() {
+        const uin = (document.getElementById('qq-rel-uin').value || '').trim();
+        if (!/^\d+$/.test(uin)) {
+            alert('请填纯数字 QQ 号');
+            return '';
+        }
+        return uin;
+    }
+
+    function renderQQRelationProfile(profile) {
+        const box = document.getElementById('qq-rel-current');
+        if (!box) return;
+        if (!profile) {
+            box.innerHTML = '当前：还是陌生人（没有额外认定，一切按原设定来）。';
+            return;
+        }
+        const parts = [];
+        if (profile.relation) parts.push(`关系：${sanitizeHTML(profile.relation)}`);
+        if (profile.address) parts.push(`她怎么叫他：${sanitizeHTML(profile.address)}`);
+        if (profile.terms && profile.terms.length) {
+            const items = profile.terms.map(term => {
+                const over = term.supersedes && term.supersedes.length
+                    ? `（覆盖「${term.supersedes.map(s => sanitizeHTML(s)).join('」「')}」）`
+                    : '';
+                return `<li>${sanitizeHTML(term.text)}${over}</li>`;
+            }).join('');
+            parts.push(`她认下的：<ul style="margin: 0.35rem 0 0 1.2rem; padding: 0;">${items}</ul>`);
+        }
+        if (profile.updatedAt) parts.push(`最近一次认定：${new Date(profile.updatedAt).toLocaleString()}`);
+        box.innerHTML = parts.join('<br>');
+    }
+
+    // 角色段：留空就交给服务端用桥接当前角色，填了就只动那一段
+    function qqRelationRole() {
+        const el = document.getElementById('qq-rel-role');
+        return el ? el.value.trim() : '';
+    }
+
+    async function loadQQRelationProfile() {
+        const uin = qqRelationTarget();
+        if (!uin) return;
+        const statusEl = document.getElementById('qq-rel-status');
+        if (statusEl) statusEl.textContent = '读取中...';
+        try {
+            const role = qqRelationRole();
+            const response = await secureFetch(`/api/qq/relation-profile?uin=${encodeURIComponent(uin)}${role ? `&role=${encodeURIComponent(role)}` : ''}`);
+            const result = await response.json();
+            if (!result.success) {
+                if (statusEl) statusEl.textContent = result.message || '读取失败';
+                return;
+            }
+            if (statusEl) statusEl.textContent = `角色：${result.roleName || '未知'}${role ? '' : '（当前）'}`;
+            renderQQRelationProfile(result.profile);
+            if (result.profile) {
+                document.getElementById('qq-rel-relation').value = result.profile.relation || '';
+                document.getElementById('qq-rel-address').value = result.profile.address || '';
+                document.getElementById('qq-rel-terms').value = (result.profile.terms || [])
+                    .map(term => (term.supersedes && term.supersedes.length
+                        ? `${term.text}｜${term.supersedes.join('、')}`
+                        : term.text))
+                    .join('\n');
+            }
+        } catch (error) {
+            console.error('读取 QQ 关系档失败:', error);
+            if (statusEl) statusEl.textContent = '读取失败';
+        }
+    }
+
+    async function saveQQRelationProfile() {
+        const uin = qqRelationTarget();
+        if (!uin) return;
+        const statusEl = document.getElementById('qq-rel-status');
+        // 留空的项不发：发了空串等于把那一项清掉
+        const body = { uin };
+        const role = qqRelationRole();
+        if (role) body.role = role;
+        const relation = document.getElementById('qq-rel-relation').value.trim();
+        const address = document.getElementById('qq-rel-address').value.trim();
+        const terms = document.getElementById('qq-rel-terms').value.split('\n').map(line => line.trim()).filter(Boolean);
+        if (relation) body.relation = relation;
+        if (address) body.address = address;
+        if (terms.length) body.terms = terms;
+        if (!relation && !address && !terms.length) {
+            if (statusEl) statusEl.textContent = '什么都没填，不改';
+            return;
+        }
+        if (statusEl) statusEl.textContent = '写入中...';
+        try {
+            const response = await secureFetch('/api/qq/relation-profile', {
+                method: 'POST',
+                body: JSON.stringify(body)
+            });
+            const result = await response.json();
+            if (!result.success) {
+                if (statusEl) statusEl.textContent = result.message || '写入失败';
+                return;
+            }
+            if (statusEl) statusEl.textContent = result.cleared ? '已清空' : '已写入';
+            renderQQRelationProfile(result.profile);
+        } catch (error) {
+            console.error('写入 QQ 关系档失败:', error);
+            if (statusEl) statusEl.textContent = '写入失败';
+        }
+    }
+
+    async function clearQQRelationProfile() {
+        const uin = qqRelationTarget();
+        if (!uin) return;
+        if (!confirm(`清掉 ${uin} 这份关系认定？之后她对这个号退回按原设定来。`)) return;
+        const statusEl = document.getElementById('qq-rel-status');
+        const role = qqRelationRole();
+        try {
+            const response = await secureFetch('/api/qq/relation-profile', {
+                method: 'POST',
+                body: JSON.stringify(role ? { uin, role, clear: true } : { uin, clear: true })
+            });
+            const result = await response.json();
+            if (!result.success) {
+                if (statusEl) statusEl.textContent = result.message || '清档失败';
+                return;
+            }
+            if (statusEl) statusEl.textContent = result.existed ? '已清掉' : '本来就没有';
+            document.getElementById('qq-rel-relation').value = '';
+            document.getElementById('qq-rel-address').value = '';
+            document.getElementById('qq-rel-terms').value = '';
+            renderQQRelationProfile(null);
+        } catch (error) {
+            console.error('清空 QQ 关系档失败:', error);
+            if (statusEl) statusEl.textContent = '清档失败';
+        }
+    }
+
+    async function loadQQChatRules() {        const box = document.getElementById('qq-rule-list');
         if (!box) return;
         box.innerHTML = '<div style="color: #a0aec0; font-size: 0.85rem;">加载中...</div>';
         try {
@@ -5661,6 +6066,137 @@
             }
         }
 
+        // 💞 关系档：她自己写下的「你们之间」，这里只读。写档的入口是她在对话里调 update_relation_profile
+        function currentRelationTarget() {
+            const sessionId = document.getElementById('char-session-id').value;
+            if (!sessionId) return null;
+            const userId = currentUser && currentUser.userId ? currentUser.userId : '';
+            return { sessionId, query: userId ? `?userId=${encodeURIComponent(userId)}` : '' };
+        }
+
+        async function loadRelationProfile() {
+            const box = document.getElementById('relation-profile-box');
+            if (!box) return;
+            const target = currentRelationTarget();
+            if (!target) {
+                box.innerHTML = '<div style="color: #a0aec0;">先在上面选一个角色</div>';
+                return;
+            }
+            try {
+                const response = await secureFetch(`/api/session/${target.sessionId}/relation-profile${target.query}`);
+                const data = await response.json();
+                if (!data || !data.success) {
+                    box.innerHTML = `<div style="color: #fc8181;">${sanitizeHTML((data && data.message) || '读取失败')}</div>`;
+                    return;
+                }
+                renderRelationProfile(data.profile);
+            } catch (error) {
+                console.error('加载关系档失败:', error);
+                box.innerHTML = '<div style="color: #fc8181;">读取失败</div>';
+            }
+        }
+
+        function renderRelationProfile(profile) {
+            const box = document.getElementById('relation-profile-box');
+            if (!box) return;
+            if (!profile) {
+                box.innerHTML = '<div style="color: #a0aec0;">还是陌生人：她对你没有任何额外认定，一切按原设定来。</div>';
+                return;
+            }
+            const parts = [];
+            if (profile.relation) {
+                parts.push(`<div style="margin-bottom: 0.5rem;"><b style="color: #f6ad55;">关系</b>：${sanitizeHTML(profile.relation)}</div>`);
+            }
+            if (profile.address) {
+                parts.push(`<div style="margin-bottom: 0.5rem;"><b style="color: #f6ad55;">她怎么叫你</b>：${sanitizeHTML(profile.address)}</div>`);
+            }
+            if (profile.terms && profile.terms.length) {
+                const items = profile.terms.map(term => {
+                    const over = term.supersedes && term.supersedes.length
+                        ? ` <span style="color: #718096;">（覆盖设定里的「${term.supersedes.map(s => sanitizeHTML(s)).join('」「')}」）</span>`
+                        : '';
+                    return `<li style="margin-bottom: 0.25rem;">${sanitizeHTML(term.text)}${over}</li>`;
+                }).join('');
+                parts.push(`<div style="margin-bottom: 0.5rem;"><b style="color: #f6ad55;">她认下的</b><ul style="margin: 0.35rem 0 0 1.2rem; padding: 0;">${items}</ul></div>`);
+            }
+            if (profile.updatedAt) {
+                parts.push(`<div style="font-size: 0.75rem; color: #718096;">最近一次认定：${new Date(profile.updatedAt).toLocaleString()}</div>`);
+            }
+            box.innerHTML = parts.join('') || '<div style="color: #a0aec0;">还是陌生人。</div>';
+        }
+
+        // 🕳️ 先放过去的未知：她自己记下的那几条，这里只读。
+        // 写入入口只有她在对话里调 note_gap（划掉同理），页面不提供任何写操作
+        async function loadGapNotes() {
+            const box = document.getElementById('gap-note-box');
+            if (!box) return;
+            const target = currentRelationTarget();
+            if (!target) {
+                box.innerHTML = '<div style="color: #a0aec0;">先在上面选一个角色</div>';
+                return;
+            }
+            try {
+                const response = await secureFetch(`/api/session/${target.sessionId}/gaps${target.query}`);
+                const data = await response.json();
+                if (!data || !data.success) {
+                    box.innerHTML = `<div style="color: #fc8181;">${sanitizeHTML((data && data.message) || '读取失败')}</div>`;
+                    return;
+                }
+                renderGapNotes(data.gaps);
+            } catch (error) {
+                console.error('加载未知记录失败:', error);
+                box.innerHTML = '<div style="color: #fc8181;">读取失败</div>';
+            }
+        }
+
+        function renderGapNotes(gaps) {
+            const box = document.getElementById('gap-note-box');
+            if (!box) return;
+            const list = Array.isArray(gaps) ? gaps : [];
+            if (!list.length) {
+                box.innerHTML = '<div style="color: #a0aec0;">一条都没有。</div>';
+                return;
+            }
+            const items = list.map(gap => {
+                const used = gap.usedFor
+                    ? ` <span style="color: #718096;">（当时拿它去判断：${sanitizeHTML(gap.usedFor)}）</span>`
+                    : '';
+                const state = gap.closedAt
+                    ? `<span style="color: #68d391;">后来她说：${sanitizeHTML(gap.closedText || '')}</span>`
+                    : '<span style="color: #f6ad55;">还挂着</span>';
+                const opened = gap.openedAt ? ` · 放行于 ${new Date(gap.openedAt).toLocaleString()}` : '';
+                return `<li style="margin-bottom: 0.5rem;">${sanitizeHTML(gap.text)}${used}`
+                    + `<div style="font-size: 0.75rem; color: #718096; margin-top: 0.15rem;">${state}${opened}</div></li>`;
+            }).join('');
+            box.innerHTML = `<ul style="margin: 0 0 0 1.2rem; padding: 0;">${items}</ul>`;
+        }
+
+        async function clearRelationProfile() {
+            const statusEl = document.getElementById('relation-profile-status');
+            const target = currentRelationTarget();
+            if (!target) {
+                if (statusEl) statusEl.textContent = '请先选择角色';
+                return;
+            }
+            if (!confirm('清掉她写下的这份关系认定？之后她会退回按原设定待你，这段相处里认下的东西不再注入。')) return;
+            try {
+                const response = await secureFetch(`/api/session/${target.sessionId}/relation-profile/clear`, {
+                    method: 'POST',
+                    body: JSON.stringify({ userId: (currentUser && currentUser.userId) || '' })
+                });
+                const data = await response.json();
+                if (data && data.success) {
+                    if (statusEl) statusEl.textContent = data.existed ? '已清掉' : '本来就没有';
+                    loadRelationProfile();
+                } else if (statusEl) {
+                    statusEl.textContent = (data && data.message) || '清档失败';
+                }
+            } catch (error) {
+                console.error('清空关系档失败:', error);
+                if (statusEl) statusEl.textContent = '清档失败';
+            }
+        }
+
         // 摄像头面板：读回开关、最小间隔与上次抓拍时间
         async function loadCameraConfig() {
             const statusEl = document.getElementById('camera-status');
@@ -5981,6 +6517,30 @@
             return (session && session.characterConfig && session.characterConfig.name) || '她';
         }
 
+        // 摆法：时间线（纯按时间倒序）/ 置顶（置顶帖在前，其余按时间倒序）；改完立刻生效
+        let feedDisplay = { mode: 'timeline', pinned: [] };
+
+        function feedPinnedIds() {
+            return Array.isArray(feedDisplay.pinned) ? feedDisplay.pinned : [];
+        }
+
+        async function setFeedDisplay(patch) {
+            const sessionId = feedSessionId();
+            if (!sessionId) return;
+            try {
+                const response = await secureFetch(`/api/feed/${encodeURIComponent(sessionId)}/display`, {
+                    method: 'POST',
+                    body: JSON.stringify(patch)
+                });
+                const result = await response.json();
+                if (!result.success) throw new Error(result.message || '改摆法失败');
+                feedDisplay = result.display || feedDisplay;
+                renderFeed(result.posts || []);
+            } catch (error) {
+                alert('改摆法失败：' + (error.message || '未知错误'));
+            }
+        }
+
         function feedTime(ts) {
             const d = new Date(Number(ts) || Date.now());
             return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -6004,6 +6564,7 @@
                 const response = await secureFetch(`/api/feed/${encodeURIComponent(sessionId)}`);
                 const result = await response.json();
                 if (!result.success) throw new Error(result.message || '加载失败');
+                feedDisplay = result.display || { mode: 'timeline', pinned: [] };
                 renderFeed(result.posts || []);
             } catch (error) {
                 if (list) list.innerHTML = `<div style="color: #fc8181; font-size: 0.9rem;">${sanitizeHTML(error.message || '加载失败')}</div>`;
@@ -6024,6 +6585,9 @@
                     <div style="font-size: 0.82rem; color: ${c.role === 'assistant' ? '#90cdf4' : '#cbd5e0'}; margin-top: 0.35rem;">
                         <b>${sanitizeHTML(c.role === 'assistant' ? feedWho() : '我')}</b>：${sanitizeHTML(c.text)}
                     </div>`).join('');
+                const pinnedIds = feedPinnedIds();
+                const isPinned = pinnedIds.includes(post.id);
+                const pinAction = isPinned ? `unpin: '${post.id}'` : `pin: '${post.id}'`;
 
                 return `
                 <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 1rem;">
@@ -6034,6 +6598,7 @@
                     <div style="margin-top: 0.6rem; font-size: 0.95rem; line-height: 1.65; color: #e2e8f0;">${sanitizeHTML(post.text)}</div>
                     <div style="margin-top: 0.7rem; display: flex; gap: 0.75rem; align-items: center;">
                         <button class="btn btn-secondary" style="padding: 0.2rem 0.6rem; font-size: 0.8rem;" onclick="toggleFeedLike('${post.id}')">${post.liked ? '♥ 已赞' : '♡ 点赞'}</button>
+                        <button class="btn btn-secondary" style="padding: 0.2rem 0.6rem; font-size: 0.8rem;" onclick="setFeedDisplay({ ${pinAction} })">${isPinned ? '📌 取消置顶' : '📌 置顶'}</button>
                         <span style="font-size: 0.78rem; color: #718096;">${(post.comments || []).length} 条评论</span>
                     </div>
                     ${comments}
@@ -6043,6 +6608,16 @@
                     </div>
                 </div>`;
             }).join('');
+
+            // 摆法工具条：点一下立刻重排，不用刷新页面
+            const pinnedCount = feedPinnedIds().length;
+            list.innerHTML = `
+                <div style="display: flex; gap: 0.5rem; align-items: center; font-size: 0.78rem; color: #a0aec0; margin-bottom: 0.15rem;">
+                    <span>摆法</span>
+                    <button class="btn ${feedDisplay.mode === 'timeline' ? 'btn-primary' : 'btn-secondary'}" style="padding: 0.15rem 0.6rem; font-size: 0.75rem;" onclick="setFeedDisplay({ mode: 'timeline' })">时间线</button>
+                    <button class="btn ${feedDisplay.mode === 'pinned' ? 'btn-primary' : 'btn-secondary'}" style="padding: 0.15rem 0.6rem; font-size: 0.75rem;" onclick="setFeedDisplay({ mode: 'pinned' })">置顶优先</button>
+                    <span style="margin-left: auto;">已置顶 ${pinnedCount} 条</span>
+                </div>` + list.innerHTML;
         }
 
         async function toggleFeedLike(postId) {
@@ -6446,6 +7021,295 @@
             }
         }
 
+        // ===== 📮 她的求助信（她改自己之前先问你）=====
+        const SELF_REQUEST_LABELS = {
+            persona: '写人设',
+            memory_weight: '调背景权重',
+            tool_forge: '造工具',
+            evolution: '提进化诉求',
+            budget: '要开口额度'
+        };
+        const SELF_REQUEST_STATUS_LABELS = { pending: '待回', approved: '已批准', rejected: '已驳回', expired: '已过期' };
+        let selfRequestStatus = 'pending';
+        let selfRequestTimer = null;
+        let selfRequestBusy = false;
+
+        function selfRequestOwnerId() {
+            return (currentUser && currentUser.userId) ? currentUser.userId : '';
+        }
+
+        function selfRequestQuery(extra = {}) {
+            const params = new URLSearchParams();
+            const owner = selfRequestOwnerId();
+            if (owner) params.set('userId', owner);
+            Object.keys(extra).forEach((key) => {
+                if (extra[key] !== undefined && extra[key] !== null && extra[key] !== '') params.set(key, extra[key]);
+            });
+            const text = params.toString();
+            return text ? `?${text}` : '';
+        }
+
+        function renderSelfRequestBadge(count) {
+            const badge = document.getElementById('chat-inbox-badge');
+            if (!badge) return;
+            const value = Number(count) || 0;
+            if (value > 0) {
+                badge.hidden = false;
+                badge.textContent = value > 99 ? '99+' : String(value);
+            } else {
+                badge.hidden = true;
+                badge.textContent = '0';
+            }
+        }
+
+        // 红点：只问一个数，30 秒一次，不打断对话
+        async function loadSelfRequestCount() {
+            if (!currentSessionId || !selfRequestOwnerId()) return;
+            try {
+                const res = await fetch('/api/self-requests/count' + selfRequestQuery(), {
+                    headers: { 'x-session-id': currentSessionId }
+                });
+                const data = await res.json();
+                if (data && data.success) renderSelfRequestBadge(data.unread);
+            } catch (error) {
+                console.warn('读取求助红点失败:', error.message);
+            }
+        }
+
+        function initSelfRequestPolling() {
+            if (selfRequestTimer) return;
+            loadSelfRequestCount();
+            selfRequestTimer = setInterval(loadSelfRequestCount, 30000);
+        }
+
+        async function toggleSelfRequestPanel(force) {
+            const panel = document.getElementById('selfrequest-panel');
+            if (!panel) return;
+            const open = typeof force === 'boolean' ? force : panel.classList.contains('hidden');
+            panel.classList.toggle('hidden', !open);
+            if (!open) return;
+            await loadSelfRequests();
+            // 打开就算看过了：红点清零，但「待回」还在列表里等你决定
+            try {
+                await fetch('/api/self-requests/seen', {
+                    method: 'POST',
+                    headers: { 'x-session-id': currentSessionId, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId: selfRequestOwnerId() })
+                });
+            } catch (error) {
+                console.warn('标记求助已读失败:', error.message);
+            }
+            renderSelfRequestBadge(0);
+            await loadSelfRequestConfig();
+        }
+
+        function switchSelfRequestTab(status) {
+            selfRequestStatus = status;
+            document.querySelectorAll('.selfrequest-tab').forEach((tab) => {
+                tab.classList.toggle('active', tab.dataset.status === status);
+            });
+            loadSelfRequests();
+        }
+
+        function selfRequestTimeText(ts) {
+            if (!ts) return '';
+            try {
+                return new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+            } catch (error) {
+                return '';
+            }
+        }
+
+        async function loadSelfRequests() {
+            const list = document.getElementById('selfrequest-list');
+            if (!list) return;
+            if (!selfRequestOwnerId()) {
+                list.innerHTML = '<div class="selfrequest-empty">先选一个角色，求助信才送到你这儿</div>';
+                return;
+            }
+            list.innerHTML = '<div class="selfrequest-empty">正在看…</div>';
+            try {
+                const res = await fetch('/api/self-requests' + selfRequestQuery({ status: selfRequestStatus, limit: 20 }), {
+                    headers: { 'x-session-id': currentSessionId }
+                });
+                const data = await res.json();
+                if (!data || !data.success) {
+                    list.innerHTML = `<div class="selfrequest-empty">读不出来：${sanitizeHTML((data && (data.reason || data.message)) || '未知错误')}</div>`;
+                    return;
+                }
+                renderSelfRequestList(data.requests || []);
+                if (data.counts) renderSelfRequestBadge(data.counts.unread);
+            } catch (error) {
+                list.innerHTML = `<div class="selfrequest-empty">网络不对：${sanitizeHTML(error.message)}</div>`;
+            }
+        }
+
+        function renderSelfRequestList(items) {
+            const list = document.getElementById('selfrequest-list');
+            if (!list) return;
+            if (!items.length) {
+                list.innerHTML = '<div class="selfrequest-empty">这会儿没有要你回的</div>';
+                return;
+            }
+            list.innerHTML = items.map((item) => {
+                const label = SELF_REQUEST_LABELS[item.category] || item.category;
+                const statusText = SELF_REQUEST_STATUS_LABELS[item.status] || item.status;
+                const detail = item.detail || '';
+                const detailBlock = detail
+                    ? `<details class="selfrequest-item-detail"><summary>看具体内容</summary><pre>${sanitizeHTML(detail)}</pre></details>`
+                    : '';
+                const reasonBlock = item.reason
+                    ? `<div class="selfrequest-item-reason">她说的理由：${sanitizeHTML(item.reason)}</div>`
+                    : '';
+                // 💰 开口额度：她想借多少是一回事，你批多少是另一回事——批之前先给个数
+                const budgetBlock = item.status === 'pending' && item.category === 'budget'
+                    ? `<div class="selfrequest-budget">
+                        <span>批</span>
+                        <input type="number" min="1" max="2000000" step="100" data-budget-tokens="${sanitizeHTML(item.id)}" value="${Number(item.amount) > 0 ? Math.floor(Number(item.amount)) : 800}" title="这次批多少 tokens，最多 2000000">
+                        <span>tokens（不过期，用完为止）</span>
+                    </div>`
+                    : '';
+                const actions = item.status === 'pending'
+                    ? `<div class="selfrequest-item-actions">
+                        <button class="approve" type="button" onclick="decideSelfRequest('${encodeURIComponent(item.id)}','approve')">批准</button>
+                        <button class="reject" type="button" onclick="decideSelfRequest('${encodeURIComponent(item.id)}','reject')">驳回</button>
+                    </div>`
+                    : `<div class="selfrequest-item-status">${statusText}${item.applied && item.applied.message ? '：' + sanitizeHTML(item.applied.message) : ''}</div>`;
+                return `<div class="selfrequest-item" data-id="${sanitizeHTML(item.id)}">
+                    <div class="selfrequest-item-head">
+                        <span class="selfrequest-item-cat">${sanitizeHTML(label)}</span>
+                        <span>${sanitizeHTML(selfRequestTimeText(item.createdAt))}</span>
+                    </div>
+                    <div class="selfrequest-item-summary">${sanitizeHTML(item.summary || '（没说要去干什么）')}</div>
+                    ${reasonBlock}
+                    ${detailBlock}
+                    ${budgetBlock}
+                    ${actions}
+                </div>`;
+            }).join('');
+        }
+
+        // 从界面上读「这次批多少」：不是 budget 那类就返回 null（照旧直接批）。
+        // 填得不像数就返回 false，让调用方停在原地，别发出一次注定被拒的批准
+        function selfRequestBudgetPatch(id) {
+            const tokenBox = document.querySelector(`[data-budget-tokens="${id}"]`);
+            if (!tokenBox) return null;
+            const tokens = Math.floor(Number(tokenBox.value));
+            if (!Number.isFinite(tokens) || tokens < 1) {
+                alert('额度要填正整数（想一分不给就点驳回）');
+                return false;
+            }
+            if (tokens > 2000000) {
+                alert('一次最多批 2000000 tokens，多了可以分几次批');
+                return false;
+            }
+            return { tokens };
+        }
+
+        async function decideSelfRequest(encodedId, action) {
+            if (selfRequestBusy) return;
+            const id = decodeURIComponent(encodedId);
+            // budget 类：批准时把她申请的额度换成你填的这个数（改额度再批就发生在这里）
+            const patch = action === 'approve' ? selfRequestBudgetPatch(id) : null;
+            if (patch === false) return;
+            selfRequestBusy = true;
+            try {
+                const res = await fetch(`/api/self-requests/${encodeURIComponent(id)}/${action}`, {
+                    method: 'POST',
+                    headers: { 'x-session-id': currentSessionId, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(Object.assign(
+                        { userId: selfRequestOwnerId() },
+                        patch ? { patch } : {}
+                    ))
+                });
+                const data = await res.json();
+                if (!data || !data.success) {
+                    alert(action === 'approve'
+                        ? `没批成：${(data && (data.reason || data.message)) || '未知原因'}（这条还挂着，可以再试）`
+                        : `没驳回成：${(data && (data.reason || data.message)) || '未知原因'}`);
+                }
+            } catch (error) {
+                alert(`操作失败：${error.message}`);
+            } finally {
+                selfRequestBusy = false;
+                await loadSelfRequests();
+                await loadSelfRequestCount();
+            }
+        }
+
+        async function loadSelfRequestConfig() {
+            const box = document.getElementById('selfrequest-settings-body');
+            if (!box) return;
+            if (!selfRequestOwnerId()) {
+                box.innerHTML = '<div class="selfrequest-settings-hint">先选一个角色</div>';
+                return;
+            }
+            try {
+                const res = await fetch('/api/self-requests/config' + selfRequestQuery(), {
+                    headers: { 'x-session-id': currentSessionId }
+                });
+                const data = await res.json();
+                if (data && data.success) renderSelfRequestConfig(data.config || {});
+            } catch (error) {
+                box.innerHTML = `<div class="selfrequest-settings-hint">读不出来：${sanitizeHTML(error.message)}</div>`;
+            }
+        }
+
+        function renderSelfRequestConfig(config) {
+            const box = document.getElementById('selfrequest-settings-body');
+            if (!box) return;
+            const categories = config.categories || {};
+            const rows = Object.keys(SELF_REQUEST_LABELS).map((category) => {
+                const item = categories[category] || {};
+                const checked = item.enabled === false ? '' : 'checked';
+                const max = Number.isFinite(Number(item.dailyMax)) ? Number(item.dailyMax) : 0;
+                return `<div class="selfrequest-setting-row">
+                    <label><input type="checkbox" data-cat="${category}" ${checked}> ${SELF_REQUEST_LABELS[category]}</label>
+                    <input type="number" min="0" max="20" step="1" data-cat-max="${category}" value="${max}" title="每天最多提几条，0 = 不许提">
+                    <span>条/天</span>
+                </div>`;
+            }).join('');
+            box.innerHTML = `
+                <div class="selfrequest-setting-row">
+                    <label><input type="checkbox" id="selfrequest-master" ${config.enabled === false ? '' : 'checked'}> 总开关</label>
+                </div>
+                ${rows}
+                <button class="selfrequest-settings-save" type="button" onclick="saveSelfRequestConfig()">保存</button>
+                <div class="selfrequest-settings-hint">这是你的电脑：关掉某一类，她就再也不能提这一类的请求；额度是「每天最多提几条」，超了她会自己停，不会再来烦你。</div>
+            `;
+        }
+
+        async function saveSelfRequestConfig() {
+            const enabledBox = document.getElementById('selfrequest-master');
+            const payload = {
+                enabled: !!(enabledBox && enabledBox.checked),
+                categories: {}
+            };
+            document.querySelectorAll('#selfrequest-settings-body input[data-cat]').forEach((box) => {
+                payload.categories[box.dataset.cat] = { enabled: box.checked };
+            });
+            document.querySelectorAll('#selfrequest-settings-body input[data-cat-max]').forEach((box) => {
+                const category = box.dataset.catMax;
+                payload.categories[category] = payload.categories[category] || {};
+                payload.categories[category].dailyMax = Number(box.value);
+            });
+            try {
+                const res = await fetch('/api/self-requests/config', {
+                    method: 'POST',
+                    headers: { 'x-session-id': currentSessionId, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId: selfRequestOwnerId(), config: payload })
+                });
+                const data = await res.json();
+                if (data && data.success) {
+                    renderSelfRequestConfig(data.config || {});
+                } else {
+                    alert(`没存上：${(data && (data.reason || data.message)) || '未知原因'}`);
+                }
+            } catch (error) {
+                alert(`没存上：${error.message}`);
+            }
+        }
+
         function runDebugCommand() {
             const command = document.getElementById('debug-command').value;
             const output = document.getElementById('debug-output');
@@ -6733,7 +7597,7 @@
             return text.replace(/[&<>"'`=\/]/g, (char) => entities[char] || char);
         }
 
-        // 每条消息带身份前缀：小助手: 在吗 / 你: 在；多行时后续行不再重复名字
+        // 每条消息带身份前缀：香夜梨: 在吗 / 你: 在；多行时后续行不再重复名字
         // 逐词入场：中文按字、英文按词切 token；长句自动压缩间隔，保证整行两秒内出完
         const JUMP_TOKEN_MAX = 400;
         const JUMP_STEP_MS = 34;
@@ -6996,8 +7860,8 @@
             }
         }
         
-        async function clonePersonaVoice() {
-            const btn = document.querySelector('button[onclick="clonePersonaVoice()"]');
+        async function cloneXiangyeVoice() {
+            const btn = document.querySelector('button[onclick="cloneXiangyeVoice()"]');
             const originalText = btn.textContent;
             
             btn.textContent = '复刻中...';
@@ -7008,15 +7872,15 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ 
-                        voiceName: 'persona_clone',
-                        text: '你好，我是小助手，最喜欢捉弄人了呢'
+                        voiceName: 'xiangye_clone',
+                        text: '你好，我是香夜梨，最喜欢捉弄人了呢'
                     })
                 });
                 
                 const result = await response.json();
                 
                 if (result.success) {
-                    alert('音色复刻成功！小助手已使用专属声线');
+                    alert('音色复刻成功！香夜梨已使用专属声线');
                     await loadTTSVoices();
                 } else {
                     // 显示手动输入file_id的选项
@@ -7046,15 +7910,15 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ 
                         fileId: fileId,
-                        voiceName: 'persona_clone',
-                        text: '你好，我是小助手，最喜欢捉弄人了呢'
+                        voiceName: 'xiangye_clone',
+                        text: '你好，我是香夜梨，最喜欢捉弄人了呢'
                     })
                 });
                 
                 const result = await response.json();
                 
                 if (result.success) {
-                    alert('音色复刻成功！小助手已使用专属声线');
+                    alert('音色复刻成功！香夜梨已使用专属声线');
                     document.getElementById('fileid-input-section').style.display = 'none';
                     await loadTTSVoices();
                 } else {
@@ -7169,6 +8033,7 @@
             initNavDrawer();
 
             initWebSocket();
+            initSelfRequestPolling();
             fetchStatus();
             fetchAPIConfig();
             fetchLogs();

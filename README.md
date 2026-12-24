@@ -168,7 +168,7 @@ npm install
 | `ONEBOT_HTTP_URL` | OneBot v11 HTTP 上报地址 | 默认 `http://127.0.0.1:3000`（NapCat / SnowLuma / LLOneBot 的 HTTP 服务） |
 | `ONEBOT_ACCESS_TOKEN` | OneBot Access Token | 与协议端配置一致，可留空 |
 | `QQ_ADMIN_IDS` | 拥有管理权限的 QQ 号（逗号分隔） | 用于控制哪些人能指挥机器人 |
-| `QQ_BRIDGE_ROLE_NAME` | QQ 侧使用的人格名 | 默认 `小助手` |
+| `QQ_BRIDGE_ROLE_NAME` | QQ 侧使用的人格名 | 默认 `香夜梨` |
 
 **B 站直播**
 
@@ -178,7 +178,7 @@ npm install
 | `BILI_DANMAKU_SOURCE` | 弹幕源（`mock` / `unofficial` / `official`） | 留空则自动判定，见第五节 |
 | `BILI_SESSDATA` | 网页版 Cookie 中的 `SESSDATA` | unofficial 源需要 |
 | `BILI_OPEN_APP_ID` / `BILI_OPEN_ACCESS_KEY_ID` / `BILI_OPEN_ACCESS_KEY_SECRET` / `BILI_OPEN_CODE` | 开放平台「互动玩法」四要素 | official 源需要 |
-| `BILI_KEYWORDS` | 触发回复的关键词（逗号分隔） | 默认 `小助手,助手,小助` |
+| `BILI_KEYWORDS` | 触发回复的关键词（逗号分隔） | 默认 `香夜梨,夜梨,小梨` |
 | `BILI_BRIDGE_ROLE_NAME` | 直播间使用的人格名 | 默认角色名 |
 | `BILI_AUTO_SPEAK` | 是否自动出声（TTS） | 按需 |
 | `BILI_USER_COOLDOWN_SEC` / `BILI_QUEUE_MAX` / `BILI_REPLY_PER_MINUTE` / `BILI_REPLY_MAX_CHARS` | 单用户冷却 / 队列上限 / 每分钟回复数 / 回复字数上限 | 默认 `15` / `20` / `12` / `60` |
@@ -263,12 +263,12 @@ TOOL_APPROVAL_TIMEOUT_MS=120000
 ONEBOT_HTTP_URL=http://127.0.0.1:3000
 ONEBOT_ACCESS_TOKEN=
 QQ_ADMIN_IDS=
-QQ_BRIDGE_ROLE_NAME=小助手
+QQ_BRIDGE_ROLE_NAME=香夜梨
 
 # ---- B 站直播 ----
 BILI_ROOM_ID=
 BILI_DANMAKU_SOURCE=mock
-BILI_KEYWORDS=小助手,助手,小助
+BILI_KEYWORDS=香夜梨,夜梨,小梨
 ```
 
 ### 2.5 代码中读取密钥的位置（供排查）
@@ -646,7 +646,7 @@ node scripts/dedup-apply.js --scope <key> --rollback <keepId>   # 回滚某次�
 │   ├── security/              # 数据加解密
 │   ├── storage/               # 原子写（.tmp → rename）、跨进程写锁、坏档隔离、结构版本号
 │   └── tools/                 # 语料抓取、代码完整性、开发者工具、进程管理
-├── public/                    # 前端页面（index.html / live-vision.html / hardware.html / continue.html / login.html / live2d.html）
+├── public/                    # 前端页面（index.html / live-vision.html / hardware.html / workbench.html / continue.html / login.html / live2d.html）
 ├── vision/                    # 浏览器端实时视觉的模型拉取脚本与说明
 ├── voice/                     # 本地 Kokoro TTS sidecar（41950，模型不随仓库提供）
 ├── scripts/

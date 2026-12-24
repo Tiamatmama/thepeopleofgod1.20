@@ -1,6 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+// 🎯 发起权：她自己记挂、还没做完的事（单例，与提示词/接口共用同一份）
+const { initiativeStore, titleKey } = require('./initiative');
+// ⏰ 闹钟：她自己定的「到点叫一下」的通用小工具（默认用单例，测试可经 host.alarm 注入）
+const { alarmStore, formatAlarmTime } = require('./alarm');
 
 // 画板坐标系与前端 board-canvas 一致（public/index.html 里 BOARD_W / BOARD_H）
 const CANVAS_WIDTH = 1200;
@@ -51,7 +55,7 @@ class AssistantTools {
     return { success: true, id: entry.id, type: entry.type, content: entry.content };
   }
 
-  // 角色自己调「背景设定」的权重：写回当前会话的角色配置，免授权
+  // 角色想调「背景设定」的权重：不再自己改，改成递给主人的一封求助信
   // 只动 backgroundWeight 一个字段，name/age/personality 始终满权重，改权重不会让她忘了自己是谁
   adjustBackgroundWeight(args = {}) {
     const host = this.host;
@@ -67,6 +71,25 @@ class AssistantTools {
       return { success: false, error: 'weight 需要是 0~1 之间的数字' };
     }
     const weight = Math.min(1, Math.max(0, raw));
+    const reason = args.reason ? String(args.reason) : '';
+
+    // 接上信箱时：先问主人。没接（测试或未装配）才退回原来的直接生效
+    if (host.selfRequest) {
+      const submitted = this.submitSelfRequest({
+        category: 'memory_weight',
+        summary: `想把自己的背景权重调到 ${weight}`,
+        detail: reason,
+        value: weight,
+        reason
+      });
+      if (submitted.success) return submitted;
+      // 通道关着 / 今天提满了：明确告诉她这次没成，别让她以为已经改了
+      return {
+        success: false,
+        error: `这次没递出去：${submitted.error}。你现在的背景权重没有变。`
+      };
+    }
+
     const session = host.sessionManager.updateSession(context.sessionId, { backgroundWeight: weight });
     if (!session) {
       return { success: false, error: '找不到当前会话，改不了自己的配置' };
@@ -74,7 +97,7 @@ class AssistantTools {
     return {
       success: true,
       backgroundWeight: weight,
-      reason: args.reason ? String(args.reason) : '',
+      reason,
       note: `已把你自己的背景权重调到 ${weight}（1=完整注入，越低越只作氛围参考）。下一轮开始生效。`
     };
   }
@@ -284,6 +307,144 @@ class AssistantTools {
     };
   }
 
+  // 🎯 发起权：把「你自己想做、还没做完的事」记下来。
+  // 不是用户交给她的任务清单：写的是她自己的好奇与承诺，之后由在场感提示词带进对话，
+  // 允许她主动提起一嘴。同一标题未完结时算重复，不重复建。
+  recordIntention(args = {}) {
+    const title = String(args.title == null ? '' : args.title).trim();
+    if (!title) {
+      return { success: false, error: '先说要记下的那件事（一句话标题）' };
+    }
+    const context = (this.host && this.host.activeContext) || null;
+    const result = initiativeStore.seed({
+      title,
+      why: args.why,
+      steps: [],
+      source: 'self',
+      createdBy: context && context.userId ? String(context.userId) : ''
+    });
+    if (!result.ok) {
+      return { success: false, error: result.error };
+    }
+    return {
+      success: true,
+      duplicated: result.duplicated === true,
+      message: result.duplicated === true ? '这件事你已经记着，没重复记' : '记下了',
+      intention: {
+        id: result.intention.id,
+        title: result.intention.title,
+        why: result.intention.why
+      }
+    };
+  }
+
+  // 了结一条自己的待办：做完标记 done，不想做了标记 dropped。
+  // 定位优先用 id；只给标题时按归一化标题找，找不到就报错，不猜。
+  updateIntention(args = {}) {
+    const status = String(args.status == null ? '' : args.status).trim();
+    if (status !== 'done' && status !== 'dropped') {
+      return { success: false, error: 'status 只能是 done（做完了）或 dropped（不做了）' };
+    }
+    const id = String(args.id == null ? '' : args.id).trim();
+    const title = String(args.title == null ? '' : args.title).trim();
+    let target = id ? initiativeStore.get(id) : null;
+    if (!target && title) {
+      const key = titleKey(title);
+      target = initiativeStore.list(200).find((item) => titleKey(item.title) === key
+        && (item.status === 'pending' || item.status === 'running')) || null;
+    }
+    if (!target) {
+      return { success: false, error: '没找到这条待办（可以先用标题里的一两个关键词）' };
+    }
+    const result = initiativeStore.update(target.id, { status, note: args.note });
+    if (!result.ok) {
+      return { success: false, error: result.error };
+    }
+    return {
+      success: true,
+      message: status === 'done' ? '这条就算做完了' : '这条放下了',
+      intention: { id: result.intention.id, title: result.intention.title, status: result.intention.status }
+    };
+  }
+
+  // ⏰ 闹钟：不绑场景的通用小工具——上课、睡觉、吃药、截止都能定同一个闹钟，
+  // 到点由 narrator 把她叫醒；这里只管记下/查看/取消，到点才说话。
+  alarmStoreOf() {
+    return (this.host && this.host.alarm) || alarmStore;
+  }
+
+  setAlarm(args = {}) {
+    const result = this.alarmStoreOf().set({
+      label: args.label,
+      note: args.note,
+      at: args.at,
+      afterMinutes: args.afterMinutes,
+      repeat: args.repeat,
+      days: args.days,
+      createdBy: 'self'
+    });
+    if (!result.ok) {
+      return { success: false, error: result.error };
+    }
+    const alarm = result.alarm;
+    const when = formatAlarmTime(alarm);
+    return {
+      success: true,
+      duplicated: result.duplicated === true,
+      alarm: {
+        id: alarm.id,
+        label: alarm.label,
+        note: alarm.note,
+        repeat: alarm.repeat,
+        days: alarm.days,
+        time: alarm.time,
+        dueAt: alarm.dueAt,
+        when
+      },
+      message: result.duplicated === true
+        ? `这个闹钟已经有了：${alarm.label}（${when}），没重复定`
+        : `闹钟定好了：${alarm.label}（${when}）${alarm.note ? `，留的话「${alarm.note}」` : ''}`
+    };
+  }
+
+  listAlarms(args = {}) {
+    const alarms = this.alarmStoreOf().list(args.limit);
+    if (alarms.length === 0) {
+      return { success: true, count: 0, alarms: [], message: '现在没有定任何闹钟' };
+    }
+    const items = alarms.map(a => ({
+      id: a.id,
+      label: a.label,
+      note: a.note,
+      repeat: a.repeat,
+      days: a.days,
+      time: a.time,
+      dueAt: a.dueAt,
+      when: formatAlarmTime(a)
+    }));
+    return {
+      success: true,
+      count: items.length,
+      alarms: items,
+      message: `现在有 ${items.length} 个闹钟：${items.map(a => `${a.label}（${a.when}）`).join('、')}`
+    };
+  }
+
+  cancelAlarm(args = {}) {
+    const result = this.alarmStoreOf().cancel({ id: args.id, label: args.label });
+    if (!result.ok) {
+      return { success: false, error: result.error };
+    }
+    const first = result.alarms[0] || {};
+    return {
+      success: true,
+      cancelled: result.cancelled,
+      message: result.cancelled > 1
+        ? `取消了 ${result.cancelled} 个「${first.label || args.label}」的闹钟`
+        : `已取消闹钟：${first.label || args.label}`
+    };
+  }
+
   // 与用户约定写日记的时间：只改调度，不代写正文。
   // 日记内容仍由角色到点自己写（见 core/diary.js），这里不接受任何正文参数
   scheduleDiary(args = {}) {
@@ -297,9 +458,24 @@ class AssistantTools {
     return host.diary.setSchedule({ time: args.time, enabled: args.enabled });
   }
 
-  // 🧬 进化诉求：只接受结构化提案，拒绝代码/路径等任意字段；不执行、不写代码
+  // 🧬 进化诉求：只接受结构化提案，拒绝代码/路径等任意字段；不执行、不写代码。
+  // 接了求助信箱就先落进信箱（主人点了头才转成正式提案）；没接才走老的直投通道
   requestEvolution(args = {}) {
     const host = this.host;
+    if (host.selfRequest) {
+      const submitted = this.submitSelfRequest({
+        category: 'evolution',
+        summary: args.title,
+        detail: args.need,
+        reason: args.why,
+        scope: args.scope
+      });
+      if (!submitted.success) return submitted;
+      return Object.assign({}, submitted, {
+        requiresApproval: true,
+        note: '已经放进主人信箱了，等他点头才会转成正式提案'
+      });
+    }
     if (!host.evolution) {
       return { success: false, error: '进化诉求通道没有接上（服务端未启用）' };
     }
@@ -325,6 +501,254 @@ class AssistantTools {
     };
   }
 
+  // ✉️ 角色间留言：她想跟另一个角色说点什么，就写一封放进对方信箱。
+  // 她不必在线，对方下次开口时会看到（并经 output 层记进长期记忆，speaker='other'）
+  sendRoleMessage(args = {}) {
+    const host = this.host;
+    if (!host.roleMail) {
+      return { success: false, error: '角色间信箱没有接上（服务端未启用）' };
+    }
+    const context = host.activeContext;
+    if (!context) {
+      return { success: false, error: '当前对话没有绑定角色，这封寄不出去' };
+    }
+    if (!host.sessionManager || typeof host.sessionManager.getSessionName !== 'function') {
+      return { success: false, error: '会话库没有接上，找不到别的角色' };
+    }
+    const to = String(args.to || '').trim();
+    const text = String(args.text || '').trim();
+    if (!to) return { success: false, error: '缺少 to：这封要写给谁' };
+    if (!text) return { success: false, error: '缺少 text：要留什么话' };
+
+    const sessions = Object.values(host.sessionManager.sessions || {}).filter((s) => s && s.sessionId);
+    const others = sessions.filter((s) => s.sessionId !== context.sessionId);
+    if (!others.length) {
+      return { success: false, error: '这里除了你没有别的角色，没人可写' };
+    }
+    const nameOf = (s) => host.sessionManager.getSessionName(s);
+    const exact = others.filter((s) => s.sessionId === to);
+    const named = others.filter((s) => nameOf(s) === to);
+    // 只给了个称呼（如「小满」对上「小满（群）」）也算命中，多命中就让她挑
+    const fuzzy = others.filter((s) => {
+      const name = nameOf(s);
+      return name && (name.includes(to) || to.includes(name));
+    });
+    const hits = exact.length ? exact : named.length ? named : fuzzy;
+
+    if (!hits.length) {
+      return {
+        success: false,
+        error: `没找到「${to}」这个角色`,
+        candidates: others.slice(0, 10).map((s) => ({ name: nameOf(s), sessionId: s.sessionId }))
+      };
+    }
+    if (hits.length > 1) {
+      return {
+        success: true,
+        sent: false,
+        needChoice: true,
+        message: `叫「${to}」的角色不止一个，看清是哪个，再带上完整名字写一次。`,
+        candidates: hits.slice(0, 10).map((s) => ({ name: nameOf(s), sessionId: s.sessionId }))
+      };
+    }
+
+    const target = hits[0];
+    const self = host.sessionManager.getSession(context.sessionId);
+    const result = host.roleMail.send({
+      fromSessionId: context.sessionId,
+      fromName: self ? nameOf(self) : '某个角色',
+      toSessionId: target.sessionId,
+      toName: nameOf(target),
+      text
+    });
+    if (!result.success) {
+      return { success: false, code: result.code, error: result.reason };
+    }
+    return {
+      success: true,
+      id: result.id,
+      to: result.toName,
+      remainingToday: result.remainingToday,
+      note: result.message
+    };
+  }
+
+  // 💞 关系档：她跟「这个人」的关系由她自己认定，写下来就压过原设定里冲突的描写。
+  // 🕳️ 先放过去的未知：只存她自己写的话。没接存储就不给这个工具（见 toolRegistry 的 hiddenNames）
+  // 键与关系档一致（sessionId + 记忆键），这样同一个人、同一个角色才看到她自己的那几条
+  noteGap(args = {}) {
+    const host = this.host;
+    if (!host.gapStore) {
+      return { success: false, error: '这个记录没有接上（服务端未启用）' };
+    }
+    const context = host.activeContext;
+    if (!context || !context.sessionId) {
+      return { success: false, error: '当前对话没有绑定会话，这条记不下来' };
+    }
+    const userId = String(context.memoryUserId || context.userId || '').trim();
+    if (!userId) {
+      return { success: false, error: '分不清此刻在跟谁说话，这条记不下来' };
+    }
+
+    const closeText = String(args.close || '').trim();
+    if (closeText) {
+      const closed = host.gapStore.close(context.sessionId, userId, {
+        text: closeText,
+        closedText: args.closedText
+      });
+      if (!closed.success) return { success: false, code: closed.code, error: closed.reason };
+      return {
+        success: true,
+        closed: true,
+        note: '划掉了：这一条已经变成你说得清的东西了。'
+      };
+    }
+
+    const saved = host.gapStore.open(context.sessionId, userId, {
+      text: args.text,
+      usedFor: args.usedFor
+    });
+    if (!saved.success) return { success: false, code: saved.code, error: saved.reason };
+    return {
+      success: true,
+      created: saved.created !== false,
+      note: saved.created === false
+        ? '这条本来就挂着，我把你这次的用途补上了；什么时候想起来再划掉就行。'
+        : '记下了：先放在那儿，不急着弄明白。'
+    };
+  }
+
+  // 只在关系真的变了时调；写进去的档每轮都会注入（见 sessionManager.buildCharacterPrompt）
+  updateRelationProfile(args = {}) {
+    const host = this.host;
+    if (!host.relationProfile) {
+      return { success: false, error: '关系档没有接上（服务端未启用）' };
+    }
+    const context = host.activeContext;
+    if (!context || !context.sessionId) {
+      return { success: false, error: '当前对话没有绑定会话，这份关系写不下来' };
+    }
+    // 记忆键带人设世代后缀：换成不相干的人设就该是另一份新档，老档原样封存
+    const userId = String(context.memoryUserId || context.userId || '').trim();
+    if (!userId) {
+      return { success: false, error: '分不清此刻在跟谁说话，这份关系写不下来' };
+    }
+    if (args && args.clear === true) {
+      const cleared = host.relationProfile.clear(context.sessionId, userId);
+      if (!cleared.success) return { success: false, code: cleared.code, error: cleared.reason };
+      return {
+        success: true,
+        cleared: true,
+        note: cleared.existed
+          ? '已经清掉了：从现在起你对他还是原来的设定，没有额外认定。'
+          : '本来就没有这份档，你对他一直是原来的设定。'
+      };
+    }
+    const terms = Array.isArray(args.terms) ? args.terms : (args.terms ? [args.terms] : []);
+    const patch = { source: 'tool' };
+    if (Object.prototype.hasOwnProperty.call(args, 'relation')) patch.relation = args.relation;
+    if (Object.prototype.hasOwnProperty.call(args, 'address')) patch.address = args.address;
+    if (terms.length) patch.terms = terms;
+    if (!Object.prototype.hasOwnProperty.call(patch, 'relation')
+      && !Object.prototype.hasOwnProperty.call(patch, 'address')
+      && !terms.length) {
+      return { success: false, error: '这次没写任何内容：relation / address / terms 至少给一个，或者用 clear 清掉' };
+    }
+    const saved = host.relationProfile.upsert(context.sessionId, userId, patch);
+    if (!saved.success) return { success: false, code: saved.code, error: saved.reason };
+    if (saved.cleared) {
+      return { success: true, cleared: true, note: '已经清掉了：剩下的空白等于没有认定，你对他按原设定来。' };
+    }
+    const profile = saved.profile || {};
+    return {
+      success: true,
+      relation: profile.relation || '',
+      address: profile.address || '',
+      terms: (profile.terms || []).length,
+      note: '已经写下来了：从现在起，设定里跟这些冲突的描写不再适用，按你写下的来。以后关系再变、或者想改口，再写一次就行。'
+    };
+  }
+
+  // 📮 求助信箱：她想改自己时不许伸手就改，先递一封求助信，主人看到红点后批准才生效。
+  // 身份、配额、去重、落盘都在 core/selfRequest.js，这里只做参数整形与措辞
+  submitSelfRequest({ category, summary, detail, value, reason, scope, amount, forCategory }) {
+    const host = this.host;
+    if (!host.selfRequest) {
+      return { success: false, error: '求助信箱没有接上（服务端未启用）' };
+    }
+    const context = host.activeContext || {};
+    const result = host.selfRequest.submit({
+      ownerId: context.userId,
+      category,
+      summary,
+      detail,
+      value,
+      reason,
+      scope,
+      amount,
+      forCategory,
+      context: { sessionId: context.sessionId, scope: context.scope }
+    });
+    if (!result.success) {
+      const extra = result.dailyMax !== undefined ? `（每日上限 ${result.dailyMax} 条）` : '';
+      return {
+        success: false,
+        code: result.code,
+        error: `${result.reason}${extra}`,
+        id: result.id || ''
+      };
+    }
+    return {
+      success: true,
+      id: result.id,
+      category: result.category,
+      status: 'pending',
+      remainingToday: result.remaining,
+      note: `${result.message} 这不是马上生效——他看见红点回你之后才算数。`
+    };
+  }
+
+  // 她说「我想改自己」的四个入口
+  requestSelfChange(args = {}) {
+    const category = String(args.category || '').trim().toLowerCase();
+    const labels = { persona: '写人设', memory_weight: '调背景权重', tool_forge: '造工具', evolution: '提进化诉求' };
+    if (!labels[category]) {
+      return { success: false, error: 'category 只能是 persona / memory_weight / tool_forge / evolution' };
+    }
+    return this.submitSelfRequest({
+      category,
+      summary: args.summary,
+      detail: args.detail,
+      value: category === 'memory_weight' ? args.value : undefined,
+      reason: args.reason
+    });
+  }
+
+  // 💰 开口的钱：自主发言不按次数卡，改成她申请额度、主人批额度。
+  // 走的是同一个求助信箱（category=budget），批准后写进 core/tokenBudget.js 的账本
+  requestTokenBudget(args = {}) {
+    const purpose = String(args.purpose || '').trim();
+    if (!purpose) {
+      return { success: false, error: '得说清楚这笔额度想拿去做什么' };
+    }
+    const tokens = Number(args.tokens);
+    if (!Number.isFinite(tokens) || tokens <= 0) {
+      return { success: false, error: 'tokens 得是正整数：想要多少说个数' };
+    }
+    const result = this.submitSelfRequest({
+      category: 'budget',
+      summary: `想申请 ${Math.floor(tokens)} tokens 用来开口`,
+      detail: purpose,
+      amount: Math.floor(tokens),
+      forCategory: 'proactive'
+    });
+    if (!result.success) return result;
+    return {
+      ...result,
+      note: `${result.note} 批下来之前、或者额度用完之后，你不会主动开口——那不是你不想说，是账上没钱了。`
+    };
+  }
+
   // 出声：把一段话合成成自己的声音，再用 ffplay 在本机无窗口播出（不经过浏览器）
   // 只念自己的声音、不播音乐文件，也不改动任何东西，故不进审批名单
   async speak(text) {
@@ -339,7 +763,7 @@ class AssistantTools {
     // 先把上一句掐掉，免得两句话叠在一起
     this.stopSpeak();
 
-    const result = await host.ttsModule.synthesize(content, { voice: 'persona' });
+    const result = await host.ttsModule.synthesize(content, { voice: 'xiangye' });
     if (!result || !result.success) {
       return { success: false, error: (result && result.message) || '语音合成失败' };
     }
@@ -349,7 +773,7 @@ class AssistantTools {
     return {
       success: true,
       spoken: content.length > 60 ? `${content.slice(0, 60)}…` : content,
-      voice: result.voiceName || 'persona',
+      voice: result.voiceName || 'xiangye',
       duration: result.duration,
       pid: played.pid
     };
@@ -605,8 +1029,18 @@ class AssistantTools {
       adjust_background_weight: (args) => this.adjustBackgroundWeight(args),
       pin_memory: (args) => this.pinMemory(args),
       unpin_memory: (args) => this.unpinMemory(args),
+      record_intention: (args) => this.recordIntention(args),
+      update_intention: (args) => this.updateIntention(args),
+      set_alarm: (args) => this.setAlarm(args),
+      list_alarms: (args) => this.listAlarms(args),
+      cancel_alarm: (args) => this.cancelAlarm(args),
       schedule_diary: (args) => this.scheduleDiary(args),
       request_evolution: (args) => this.requestEvolution(args),
+      request_self_change: (args) => this.requestSelfChange(args),
+      request_token_budget: (args) => this.requestTokenBudget(args),
+      send_role_message: (args) => this.sendRoleMessage(args),
+      update_relation_profile: (args) => this.updateRelationProfile(args),
+      note_gap: (args) => this.noteGap(args),
       speak: (args) => (args.action === 'stop' ? this.stopSpeak() : this.speak(args.text)),
       robot_action: (args) => this.robotAction(args),
       check_body: () => this.checkBody(),

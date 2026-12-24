@@ -13,6 +13,18 @@ function assertShellSafe(value, label) {
   return text;
 }
 
+// 沙箱降级告警节流：同一种原因 10 分钟内只打一行，避免每条命令刷屏
+const DEGRADED_WARN_INTERVAL_MS = 10 * 60 * 1000;
+const degradedWarnedAt = new Map();
+
+function warnDegraded(reason) {
+  const now = Date.now();
+  const last = degradedWarnedAt.get(reason) || 0;
+  if (now - last < DEGRADED_WARN_INTERVAL_MS) return;
+  degradedWarnedAt.set(reason, now);
+  console.warn(`[Sandbox] 降级执行：${reason}（沙箱内存/进程/杀树约束未生效）`);
+}
+
 // 代码执行类工具：run_command / run_python / run_node / open_in_vscode。
 // 从 ToolRegistry 拆出的执行体，host 为 ToolRegistry 实例；项目根、命令沙箱等
 // 公共能力仍留在 host 上，这里只做编排。
@@ -79,6 +91,19 @@ class CodeExecTools {
       lockKey: opts && opts.lockKey,
       timeoutMs: timeout,
       allowedRoots: opts && opts.allowedRoots
+    }).then((result) => {
+      // 降级不能只躺在返回值里：日志留一行（10 分钟同原因只打一次），
+      // 并在 stderr 里显式告知模型「沙箱约束没生效」，避免它误以为仍是隔离环境
+      if (result && result.sandbox && result.sandbox.degraded) {
+        const reason = result.sandbox.reason || 'unknown';
+        warnDegraded(reason);
+        const notice = `[sandbox] 本次命令以降级模式执行（${reason}）：沙箱内存/进程/杀树约束未生效`;
+        return Object.assign({}, result, {
+          warning: notice,
+          stderr: result.stderr ? `${result.stderr}\n${notice}` : notice
+        });
+      }
+      return result;
     });
   }
 

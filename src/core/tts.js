@@ -28,7 +28,7 @@ class TTSModule {
         
         // 预置音色列表
         this.voices = {
-            'persona': { name: '小助手', gender: 'female', description: '软萌萝莉·小助手（默认）' },
+            'xiangye': { name: '香夜梨', gender: 'female', description: '软萌萝莉·香夜梨（默认）' },
             'chuichui': { name: '吹吹', gender: 'female', description: '日系幼萝莉基底' },
             'tongtong': { name: '童童', gender: 'female', description: '萝莉声线' },
             'xiaochen': { name: '小晨', gender: 'female', description: '女声' },
@@ -41,12 +41,12 @@ class TTSModule {
         // 自定义音色缓存（从API获取）
         this.customVoices = {};
         
-        // 小助手专属参数（固定值，无法通过前端修改）
+        // 香夜梨专属参数（固定值，无法通过前端修改）
         // 声线特征：日系雌小鬼·软萌萝莉，高音调、轻微鼻音、语速略快、句尾上扬带挑逗感
         // 参考斋藤千和式腹黑萝莉声线：甜而不腻、活泼跳跃的高音、幼齿软糯气声
-        // 声线来源：从本机《全健康语音》ogg 11:00 段复刻的私有音色（voice_name: persona_ogg01）
+        // 声线来源：从本机《全健康语音》ogg 11:00 段复刻的私有音色（voice_name: xiangye_ogg01）
         // 注意：合成时必须传 UUID，传 voice_name 会报 400
-        this.personaVoice = {
+        this.xiangyeVoice = {
             voice: '7304c81e-406b-5924-a265-2b21be0a5f43',
             speed: 1.15,      // 稍快语速，贴合角色跳脱灵动的说话节奏
             volume: 5         // 中等偏低音量，更柔和不刺耳
@@ -211,7 +211,7 @@ class TTSModule {
         const params = {
             model: 'glm-tts-clone',
             voice_name: voiceName,
-            input: text || '你好，我是小助手，最喜欢捉弄人了呢',
+            input: text || '你好，我是香夜梨，最喜欢捉弄人了呢',
             file_id: fileId,
             text: text
         };
@@ -255,15 +255,15 @@ class TTSModule {
         if (cloneResult.success) {
             // 合成必须传 UUID，不能用 voice_name
             const resolvedId = (this.customVoices[voiceName] && this.customVoices[voiceName].id) || voiceName;
-            // 更新小助手为自定义音色
-            this.personaVoice = {
+            // 更新香夜梨为自定义音色
+            this.xiangyeVoice = {
                 voice: resolvedId,
                 speed: 1.15,
                 volume: 5
             };
             this.defaultParams.voice = resolvedId;
             
-            console.log('[TTS] 音色复刻成功！小助手已使用自定义音色:', resolvedId);
+            console.log('[TTS] 音色复刻成功！香夜梨已使用自定义音色:', resolvedId);
         }
         
         return cloneResult;
@@ -330,9 +330,9 @@ class TTSModule {
             return { success: false, message: '文本长度超过限制（最大1024字符）' };
         }
         
-        // 小助手专属模式：固定参数，复刻雌小鬼软娇傲娇声线
-        const isPersona = options.voice === 'persona' || options.voice === '小助手';
-        const voiceConfig = isPersona ? this.personaVoice : null;
+        // 香夜梨专属模式：固定参数，复刻雌小鬼软娇傲娇声线
+        const isXiangye = options.voice === 'xiangye' || options.voice === '香夜梨';
+        const voiceConfig = isXiangye ? this.xiangyeVoice : null;
         
         // 合并参数
         const params = {
@@ -347,14 +347,14 @@ class TTSModule {
         // 获取实际使用的音色名称
         const actualVoiceId = params.voice;
         const voiceName = this.voices[actualVoiceId]?.name || actualVoiceId;
-        const displayName = isPersona ? '小助手' : voiceName;
+        const displayName = isXiangye ? '香夜梨' : voiceName;
         
         console.log('[TTS] 开始合成语音:', {
             text: text.substring(0, 50) + (text.length > 50 ? '...' : ''),
             voice: displayName,
             speed: params.speed,
             volume: params.volume,
-            mode: isPersona ? '小助手专属模式' : '普通模式'
+            mode: isXiangye ? '香夜梨专属模式' : '普通模式'
         });
         
         try {
@@ -376,7 +376,7 @@ class TTSModule {
                 filename: filename,
                 voice: actualVoiceId,
                 voiceName: displayName,
-                isPersona: isPersona,
+                isXiangye: isXiangye,
                 duration: this.estimateDuration(text, params.speed)
             };
         } catch (error) {
@@ -422,7 +422,7 @@ class TTSModule {
             filename,
             voice,
             voiceName: '大肥鱼（本地）',
-            isPersona: false,
+            isXiangye: false,
             local: true,
             duration: data.duration || this.estimateDuration(text, 1)
         };

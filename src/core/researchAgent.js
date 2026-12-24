@@ -58,11 +58,11 @@ class ResearchAgent {
     }));
   }
 
-  // 没绑定过就默认挑「小助手」，挑不到就退回第一个角色
+  // 没绑定过就默认挑「香夜梨」，挑不到就退回第一个角色
   resolveDefaultSessionId() {
     const bots = this.listBots();
     if (!bots.length) return '';
-    const her = bots.find(b => b.name.includes('小助手'));
+    const her = bots.find(b => b.name.includes('香夜梨'));
     return (her || bots[0]).sessionId;
   }
 

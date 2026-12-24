@@ -41,6 +41,8 @@ src/server  ──→  src/core  ──→  src/tools
 | `voice/` | [index.md](../voice/index.md) | 本地 Kokoro TTS 兜底服务（41950），云端 TTS 失败时接替 |
 | `vision/` | [index.md](../vision/index.md) | 视觉资产与导出脚本：物体检测走 MediaPipe，人体姿态用社区微调 YOLO11n（跌倒/坐/站），手势模型自训 |
 | `public/` | [index.md](../vision/index.md#产物) | 前端页面与模型产物：`live-vision-onnx.js` 封装浏览器 ONNX 推理，`models/*.onnx` 由 `vision/` 生成 |
+| `tools/doubao-bridge/` | — | 豆包桌面文件夹接线：`收件箱` 里的文本自动投递到 `/api/bridge/artifacts`，支持 UTF-8/GBK |
+| `tools/doubao-screener/` | — | 豆包客户端屏幕接线：定时截屏 + Windows OCR 定位输入框/读回复，按 `prompts.txt` 轮换提示词，结果投递到 `/api/bridge/artifacts`，失败落 `data/bridge/inbox/` |
 
 ## 启动路径
 

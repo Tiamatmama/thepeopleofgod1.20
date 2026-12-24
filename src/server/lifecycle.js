@@ -11,7 +11,8 @@ function setupLifecycle(ctx) {
         systemNarrator,
         startQQProactiveSpeech,
         writeServerLock,
-        clearServerLock
+        clearServerLock,
+        sessionManagers
     } = ctx;
 
 // 自主发言调度和 QQ 自主发言与端口无关，只在第一个起来的端口上跑一遍。
@@ -28,12 +29,23 @@ function onServerReady() {
 }
 
 // 退出收尾：先把内存里尚未落盘的脏记忆刷到盘（close 内部 clearTimeout + flushDirty），
-// 再清掉服务锁。任一环节失败都只告警，不挡住退出
+// 再把懒同步只改了内存的会话写回，最后清掉服务锁。任一环节失败都只告警，不挡住退出
 function flushMemoryOnExit() {
     try {
         memoryModule.close();
     } catch (error) {
         console.error('[Server] 退出前刷记忆失败:', (error && error.message) ? error.message : error);
+    }
+    for (const manager of (Array.isArray(sessionManagers) ? sessionManagers : [])) {
+        if (!manager || typeof manager.flushPendingSessions !== 'function') continue;
+        try {
+            const result = manager.flushPendingSessions();
+            if (result && result.failed && result.failed.length > 0) {
+                console.warn(`[Server] 退出前有 ${result.failed.length} 份会话没能落盘（下次触达再试）`);
+            }
+        } catch (error) {
+            console.warn('[Server] 退出前刷会话失败:', (error && error.message) ? error.message : error);
+        }
     }
     clearServerLock(memoryModule.storagePath);
 }

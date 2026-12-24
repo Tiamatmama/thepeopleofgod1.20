@@ -151,6 +151,14 @@ function normalizeAffectionChange(value) {
   return Math.max(-10, Math.min(10, Math.round(num)));
 }
 
+// 单轮好感度收敛：负向最多 -2、正向最多 +5。
+// 一次互动不足以给她定性，也避免一句玩笑被读成冒犯、把关系推进「抵触 → 更毒舌 → 更抵触」的螺旋
+function clampAffectionChange(value) {
+  const num = normalizeAffectionChange(value);
+  if (num === null) return null;
+  return Math.max(-2, Math.min(5, num));
+}
+
 // 移除文本中的代码围栏与 JSON 片段
 function stripJsonBlocks(text) {
   let result = text
@@ -191,9 +199,96 @@ function stripMetaNotes(text) {
     .replace(/\([^()\n]*[A-Za-z][^()\n]*\)/g, '');
 }
 
+// 「人机腔」高置信度模式：只认客服收尾、AI 免责声明、共情套话、作文连接词、列表排版这五类，
+// 不碰正常口语，也不靠删句子硬改语义。同一套模式同时给两处用：
+// 1) stripTemplatePhrases 在正文化链路里兜底清一次；
+// 2) detectTemplateCues 给跑分/盲测当自动判据（命中率越低越像人）。
+const TEMPLATE_CUE_RULES = [
+  {
+    category: 'ai_disclaimer',
+    pattern: /作为(?:一个|一名)?(?:AI|ai|人工智能|语言模型|AI助手|智能助手|聊天机器人)[^。！？!?\n]*[。！？!?]?/g
+  },
+  {
+    category: 'service_closer',
+    pattern: /(?:希望|但愿)(?:这|以上|我的回答|这些)?(?:些)?(?:内容)?(?:能|可以)?(?:对你)?(?:有所帮助|有帮助|帮到你)[^。！？!?\n]*[。！？!?]?/g
+  },
+  {
+    category: 'service_closer',
+    pattern: /(?:如果|要是)?(?:你)?(?:还)?有(?:其他|什么|任何)?(?:问题|需要|疑问)[^。！？!?\n]*(?:随时|尽管)(?:告诉|联系|找|问)我[^。！？!?\n]*[。！？!?]?/g
+  },
+  {
+    category: 'service_closer',
+    pattern: /(?:有(?:什么|任何)?需要|有事)(?:的话)?[，,]?(?:随时|尽管)(?:告诉|联系|找)我[^。！？!?\n]*[。！？!?]?/g
+  },
+  {
+    category: 'empathy_cliche',
+    pattern: /我(?:完全|非常|真的|很)?(?:理解|明白|懂)(?:你的感受|你的心情|你现在的心情|你现在的感受|你的处境)[，,]?\s*/g
+  },
+  {
+    category: 'essay_connector',
+    pattern: /(^|[。！？!?\n])\s*(?:首先|其次|再次)[，,、]\s*/g,
+    replacement: '$1'
+  },
+  {
+    category: 'essay_connector',
+    pattern: /(^|[。！？!?\n])\s*(?:总之|总而言之|综上所述|总的来说)[，,：:]?\s*/g,
+    replacement: '$1'
+  },
+  {
+    category: 'essay_connector',
+    pattern: /(^|[。！？!?\n])\s*(?:值得一提的是|需要注意的是|不难发现)[，,]?\s*/g,
+    replacement: '$1'
+  },
+  {
+    category: 'list_markup',
+    pattern: /(^|\n)[ \t]*(?:[-*•·]|\d{1,2}[.、)])\s+/g,
+    replacement: '$1'
+  }
+];
+
+// 只统计、不改文本：返回命中的 {category, match}，给盲测判据和单测用
+function detectTemplateCues(text) {
+  const source = String(text == null ? '' : text);
+  const hits = [];
+  for (const rule of TEMPLATE_CUE_RULES) {
+    const re = new RegExp(rule.pattern.source, rule.pattern.flags);
+    let match;
+    while ((match = re.exec(source)) !== null) {
+      const snippet = String(match[0] || '').trim();
+      if (snippet) hits.push({ category: rule.category, match: snippet });
+      if (hits.length >= 50) return hits;
+      if (match[0].length === 0) re.lastIndex += 1;
+    }
+  }
+  return hits;
+}
+
+// 删掉高置信度的模板套话并收紧残留标点；全剥空了就退回原文，不能把回复清成空串
+function stripTemplatePhrases(text) {
+  const original = String(text == null ? '' : text);
+  if (!original.trim()) return original;
+  let result = original;
+  for (const rule of TEMPLATE_CUE_RULES) {
+    const re = new RegExp(rule.pattern.source, rule.pattern.flags);
+    result = rule.replacement ? result.replace(re, rule.replacement) : result.replace(re, '');
+  }
+  result = result
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+([，,。！？!?；;：:])/g, '$1')
+    .replace(/([，,、；;：:])\s*[，,、；;：:]+/g, '$1')
+    .replace(/([。！？!?])[，,、；;：:]+/g, '$1')
+    .replace(/^\s*[，,、；;：:。！？!?]+/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+  if (!result || !/[\u4e00-\u9fffA-Za-z0-9\u3040-\u30ff]/.test(result)) {
+    return original.trim();
+  }
+  return result;
+}
+
 // 正文排版兜底：提示词层压不住的抖动在代码侧收一次，只动排版不动内容
 function normalizeDialogueFormat(text) {
-  return String(text)
+  return stripTemplatePhrases(String(text))
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     // 空行压成单换行
@@ -292,9 +387,13 @@ module.exports = {
   findAffectionJson,
   findMatchingBrace,
   normalizeAffectionChange,
+  clampAffectionChange,
   stripJsonBlocks,
   stripTierMark,
   stripMetaNotes,
+  TEMPLATE_CUE_RULES,
+  detectTemplateCues,
+  stripTemplatePhrases,
   normalizeDialogueFormat,
   normalizeEmotion,
   stripToolTagDecoration,

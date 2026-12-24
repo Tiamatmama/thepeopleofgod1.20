@@ -370,6 +370,29 @@ class CodingLoop {
     };
   }
 
+  // 失败且从未有过绿点时，工作区不会回滚，脏改动会原样留给下一个任务。
+  // 这里把 diff 与 status 落一份证据，事后还能复盘「它到底改了哪些文件」。
+  backupWorkspaceDiff(ctx, run) {
+    try {
+      const diff = this.coding.git(ctx.userId, run.taskId, ['diff', '--binary', '--no-color']);
+      const status = this.coding.git(ctx.userId, run.taskId, ['status', '--porcelain']);
+      if (!diff.success && !status.success) return '';
+      const dir = path.join(
+        ctx.evidenceRoot || path.join(__dirname, '../../data/coding/evidence'),
+        String(ctx.userId || 'default').replace(/[^\w.-]/g, '_'),
+        String(run.taskId || 'unknown')
+      );
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      fs.writeFileSync(path.join(dir, `failure-${stamp}.patch`), diff.output || '', 'utf8');
+      fs.writeFileSync(path.join(dir, `failure-${stamp}.status.txt`), status.output || '', 'utf8');
+      return dir;
+    } catch (error) {
+      console.warn(`[Coding] 失败现场备份出错：${error.message}`);
+      return '';
+    }
+  }
+
   snapshot(run) {
     return {
       id: run.id,
@@ -385,6 +408,7 @@ class CodingLoop {
       lastGreen: run.lastGreen,
       resumedFrom: run.resumedFrom || null,
       rolledBackTo: run.rolledBackTo || '',
+      evidenceBackup: run.evidenceBackup || '',
       baseSha: run.baseSha || '',
       result: run.result || '',
       error: run.error || '',
@@ -1646,7 +1670,10 @@ ${block}
       // 阶段化验收下 lastGreen 只会在「阶段真正通过并提交」时前移：
       // - 有阶段提交 → 退回该阶段检查点，已完成阶段保留（rolledBackTo 不等于起点）；
       // - 无阶段提交 → 退回上一轮的绿点，与旧语义一致；
-      // - 从未有过绿点 → 不回滚（没有可退回的安全点）。
+      // - 从未有过绿点 → 不回滚（没有可退回的安全点），先把现场落成证据。
+      if (run.status !== 'passed' && !run.lastGreen) {
+        run.evidenceBackup = this.backupWorkspaceDiff(ctx, run);
+      }
       if (run.status !== 'passed' && run.lastGreen && run.autoRollback !== false) {
         this.coding.git(ctx.userId, run.taskId, ['reset', '--hard', run.lastGreen]);
         run.rolledBackTo = run.lastGreen;
@@ -1678,6 +1705,7 @@ ${block}
         error: run.error,
         rolledBackTo: run.rolledBackTo,
         lastGreen: run.lastGreen,
+        evidenceBackup: run.evidenceBackup || '',
         verdict: run.verdict,
         evidenceDir: run.webCheckResult ? run.webCheckResult.evidenceDir : '',
         steps: run.iterations.map(s => ({ iteration: s.iteration, summary: s.summary, check: s.check, error: s.error }))

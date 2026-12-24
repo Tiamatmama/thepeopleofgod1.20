@@ -276,7 +276,25 @@ function evictOverflow(store, now = Date.now(), opts = {}) {
 
   evictable.sort((a, b) => computeRetention(a, now, cfg) - computeRetention(b, now, cfg));
   const removed = Math.min(overflow, evictable.length);
+  const dropped = evictable.slice(0, removed);
   const survivors = evictable.slice(removed);
+
+  // 淘汰也要留痕：与遗忘删除共用 tombstones，否则反思/元记忆无法察觉
+  // 「有些事是被容量挤掉的」；reason 区分于自然遗忘。
+  if (dropped.length > 0) {
+    if (!Array.isArray(store.tombstones)) store.tombstones = [];
+    for (const memory of dropped) {
+      store.tombstones.push({
+        topicId: memory.topicId || null,
+        prunedAt: now,
+        lastSalience: clamp01(memory.salience != null ? memory.salience : initialSalience(memory.value)),
+        reason: 'evicted'
+      });
+    }
+    if (store.tombstones.length > cfg.tombstoneLimit) {
+      store.tombstones.splice(0, store.tombstones.length - cfg.tombstoneLimit);
+    }
+  }
 
   store.memories = [...protectedList, ...survivors]
     .sort((a, b) => (Number(a && a.timestamp) || 0) - (Number(b && b.timestamp) || 0));

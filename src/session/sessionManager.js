@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { writeJsonAtomicSync } = require('../storage/atomicWrite');
+const personaProfile = require('../core/personaProfile');
+const { EPISODE_SIZE } = require('../core/episodeLog');
 
 // 在场对话硬下限：会话文件里始终保留最近这么多条，任何一次归档都不会把它削得更少
 const RESIDENT_CONVERSATION_MESSAGES = 300;
@@ -17,6 +19,10 @@ const TIER_SUNK = '沉底';
 // 归档条目编号：前缀是类型（食物、吉他、约定…），后缀是按时间全局递增的四位序号，如 食物-0003
 const ARCHIVE_SEQ_PAD = 4;
 const DEFAULT_ARCHIVE_TYPE = '对话';
+// 🎬 剧情集：一次追加最多连补几集（防止历史积压或批量导入一口气刷爆模型），
+// 同一区间失败几次后就跳过（只推游标），免得一段坏文本把后面所有集都卡死
+const EPISODE_MAX_BATCHES_PER_APPEND = 2;
+const EPISODE_MAX_ATTEMPTS = 2;
 
 // 记忆/人格分区自动判定：先看消息是不是「元层面」的
 //  - 进入 AI 态：元层面名词 + 动作或疑问同时出现（查日志、改这个函数、你的提示词是什么）
@@ -43,9 +49,22 @@ class SessionManager {
     this.archivePath = opts.archivePath || path.join(__dirname, '../../data/archives');
     this.sessions = {};
     this.archiveHandler = null;
+    // 💞 关系设定档（按 角色×用户 一份）；未接入时为空档语义：所有人都是原设定
+    this.relationProfile = opts.relationProfile || null;
+    // 🕳️ 先放过去的未知（她自己记的那几条）；未接入时一个字都不注入
+    this.gapNote = opts.gapNote || null;
+    // 🎬 剧情集（按 角色×用户 一段一集）；未接入时不记录，对话照旧
+    this.episodeLog = opts.episodeLog || null;
+    this.episodeWriter = null;
+    // 已调度到第几条（内存快路径，真值以 episodeLog 的 covered 为准）与失败计数
+    this.episodeCursors = new Map();
+    this.episodeAttempts = new Map();
     // 记忆分区判定状态（按 userId 记，跨会话一致）：{ [userId]: { scope, missStreak } }
     // 只存内存：重启后从角色态重新开始，符合「默认就是角色」的直觉
     this.personaStates = {};
+    // 只改了内存、还没落盘的会话（懒同步）：改角色卡要刷上百份 QQ 会话，
+    // 全部立刻重写既费 IO 又把写坏窗口拉长，改成各自下次真的被写时顺带落盘
+    this.pendingPersist = new Set();
     this.ensureStorageDir();
     this.loadAllSessions();
     // 独立目录里同一个角色会有多份（每个 QQ 一份），按名字去重会把别人的存档删掉，故可关闭
@@ -94,6 +113,25 @@ class SessionManager {
       cutoverAt: Number(src.cutoverAt) || 0,
       updatedAt: Number(src.updatedAt) || 0
     };
+  }
+
+  // 由服务端注入：关系设定档（她跟不同的人各有一份认定，见 core/relationProfile.js）
+  setRelationProfileStore(store) {
+    this.relationProfile = store || null;
+  }
+
+  // 由服务端注入：先放过去的未知（她自己写下的那几条，见 core/gapNote.js）
+  setGapNoteStore(store) {
+    this.gapNote = store || null;
+  }
+
+  // 由服务端注入：剧情集存储与写手（写手负责用她的口吻产出一集，见 core/output.js）
+  setEpisodeLogStore(store) {
+    this.episodeLog = store || null;
+  }
+
+  setEpisodeWriter(writer) {
+    this.episodeWriter = typeof writer === 'function' ? writer : null;
   }
 
   getPersona(sessionId) {
@@ -200,11 +238,14 @@ class SessionManager {
     return session;
   }
   
-  updateSession(sessionId, characterConfig) {
+  updateSession(sessionId, characterConfig, options = {}) {
     const session = this.sessions[sessionId];
     if (!session) {
       return null;
     }
+    // 批量刷人设（每个 QQ 一份会话）时可以只要内存生效、先不落盘：
+    // 这些会话下次被真的写（有人说话/改分）时自然写回，不必一次重写上百份
+    const persist = !(options && options.persist === false);
 
     // 改人设分两种：
     //  - 同一个角色的演化（名字没变，或名字互相包含）：旧记忆保留，升 version、记 cutoverAt，召回时降权
@@ -253,8 +294,15 @@ class SessionManager {
         // 会话级好感度归零，记忆库里的关系分也会随新档自然从 0 开始
         session.persona = this.createPersona({ founding: false, cutoverAt: now, updatedAt: now });
         Object.values(session.users || {}).forEach(user => {
-          if (user) user.relationshipScore = 0;
+          if (!user) return;
+          user.relationshipScore = 0;
+          // 🎬 剧情集也从这一集重新数：新角色的第一段不该掺进旧角色说过的话
+          user.episodeSeq = 0;
         });
+        // 旧世代的内存游标一并作废（新世代的 scoped 键本来就从 0 起算）
+        for (const key of Array.from(this.episodeCursors.keys())) {
+          if (key.startsWith(`${sessionId}|`)) this.episodeCursors.delete(key);
+        }
         console.log(`[SessionManager] 角色换代：${prevName} → ${session.characterConfig.name}（新 lineage ${session.persona.lineageId}）`);
       } else {
         // 同一个角色的自然演化：只升版本、记切点，旧记忆不删也不挪档
@@ -266,8 +314,34 @@ class SessionManager {
     }
 
     session.updatedAt = Date.now();
-    this.saveSession(sessionId);
+    if (persist) {
+      this.saveSession(sessionId);
+    } else {
+      this.pendingPersist.add(sessionId);
+    }
     return session;
+  }
+
+  // 懒同步兜底：把「只改了内存、还没落盘」的会话一次性写回。
+  // 单条失败只记日志并留着下次再试，不影响其它会话（一条坏档拖不住整批）
+  flushPendingSessions() {
+    const flushed = [];
+    const failed = [];
+    for (const sessionId of Array.from(this.pendingPersist)) {
+      if (!this.sessions[sessionId]) {
+        this.pendingPersist.delete(sessionId); // 会话已经删了，标记一并作废
+        continue;
+      }
+      try {
+        this.saveSession(sessionId);
+        flushed.push(sessionId);
+      } catch (error) {
+        failed.push(sessionId);
+        // 只记错误码不记原始消息：里面带着绝对路径，日志不该留这些
+        console.warn(`[SessionManager] 懒落盘失败，留到下次触达再试：${sessionId}（${(error && error.code) || '未知错误'}）`);
+      }
+    }
+    return { flushed, failed };
   }
 
   // 角色级思考模式开关的原始值：true/false 为显式设置，null 表示没设置过（由上层退回全局默认）
@@ -277,7 +351,10 @@ class SessionManager {
   }
   
   validateSession(sessionId) {
-    return this.sessions[sessionId] ? { valid: true } : null;
+    const session = this.sessions[sessionId];
+    // 💤 休眠中的角色不接客：档案还在（可恢复），但不参与对话、朋友圈、陪玩等链路
+    if (!session || session.dormant === true) return null;
+    return { valid: true };
   }
 
   createUserForSession(sessionId, loginUsername) {
@@ -388,14 +465,20 @@ class SessionManager {
     const user = this.getUser(sessionId, userId);
     if (user) {
       const persona = this.getPersona(sessionId);
-      user.conversationHistory.push({
+      const entry = {
         ...message,
         // 消息属于哪个人设世代：换到不相干角色后，只回看新世代的消息；
         // 老消息没有这个字段，按「开国世代」处理（founding 会话照常全读）
         personaLineageId: persona ? persona.lineageId : undefined,
         // 消息自带时间就用自带的（保持真实发生时刻），否则按写入时刻补
         timestamp: message.timestamp || Date.now()
-      });
+      };
+      // 🎬 剧情集的计数口径：只有双方真说出口的话占一格，空消息与系统提示不算
+      if (this.isEpisodeCountable(entry)) {
+        user.episodeSeq = (Number(user.episodeSeq) || 0) + 1;
+        entry.episodeSeq = user.episodeSeq;
+      }
+      user.conversationHistory.push(entry);
 
       // 涨到触发线才动一次手：整批剪掉最老的 100 条（沉底段），剪完仍剩满 300 条
       // 这样蒸馏频率从「每条一次」降到「每 100 条一次」，在场条数也永远不会低于硬下限
@@ -406,7 +489,112 @@ class SessionManager {
       }
 
       this.saveSession(sessionId);
+      // 先落盘再调度：她回忆的这一段，与已经存进会话的那份一致
+      this.scheduleEpisode(sessionId, userId, user);
     }
+  }
+
+  // 这一条算不算剧情的一格：双方真说出口的非空消息
+  isEpisodeCountable(message) {
+    const role = message && message.role;
+    const content = message && typeof message.content === 'string' ? message.content.trim() : '';
+    return content.length > 0 && (role === 'user' || role === 'assistant');
+  }
+
+  // 🎬 剧情集调度：凑够一集就派一集出去。区间按「已经记到第几条」切，
+  // 一次涌入很多条（导入、重启后补计）也只连补有限几集，绝不把整段历史刷成几十次模型调用
+  scheduleEpisode(sessionId, rawUserId, user) {
+    if (!this.episodeLog || !this.episodeWriter || !user) return;
+    const total = Number(user.episodeSeq) || 0;
+    if (total < EPISODE_SIZE) return;
+
+    // 集跟着人设世代走：换成不相干角色后，新角色的剧情不与旧角色的混在一起
+    const scopedUserId = this.getScopedUserId(sessionId, rawUserId);
+    const key = `${sessionId}|${scopedUserId}`;
+    let covered = this.episodeCursors.has(key)
+      ? this.episodeCursors.get(key)
+      : this.episodeLog.coveredCount(sessionId, scopedUserId);
+
+    // 档里游标比实际条数还大（清过记忆 / 换过档）：这份游标不可信，当没记过
+    if (covered > total) covered = 0;
+
+    if (!this.episodeCursors.has(key) && total - covered >= EPISODE_SIZE * 2) {
+      // 积压超过一集（重启 / 批量导入 / 老档第一次接上）：只从最近一个完整边界往后记。
+      // 老对话本来也还在归档与短期窗口里，这里不补刷历史
+      covered = Math.floor((total - 1) / EPISODE_SIZE) * EPISODE_SIZE;
+      this.episodeCursors.set(key, covered);
+      console.log(`[剧情集] ${key} 首次接上，游标对齐到 ${covered}（当前 ${total} 条）`);
+    } else {
+      this.episodeCursors.set(key, covered);
+    }
+
+    let batches = 0;
+    while (total - covered >= EPISODE_SIZE && batches < EPISODE_MAX_BATCHES_PER_APPEND) {
+      const fromSeq = covered + 1;
+      const toSeq = covered + EPISODE_SIZE;
+      covered = toSeq;
+      this.episodeCursors.set(key, covered);
+      batches += 1;
+
+      const batch = this.collectEpisodeMessages(user, fromSeq, toSeq, this.getPersona(sessionId));
+      if (!batch.length) {
+        // 这段已经滑出短期窗口（被剪进归档了）：推游标跳过，不拿半截去编一集
+        this.episodeLog.advanceCovered(sessionId, scopedUserId, toSeq);
+        console.log(`[剧情集] ${key} 第 ${fromSeq}-${toSeq} 条已不在窗口里，跳过`);
+        continue;
+      }
+      this.dispatchEpisode({ key, sessionId, scopedUserId, fromSeq, toSeq, batch });
+    }
+  }
+
+  // 按 episodeSeq 取这一段的消息：窗口滑动后仍能精确取到这一段，不靠下标。
+  // 换代之后只取新世代的消息——旧角色说过的话哪怕序号撞上了也不能掺进新的一集
+  collectEpisodeMessages(user, fromSeq, toSeq, persona = null) {
+    const lineage = persona && persona.founding === false ? persona.lineageId : null;
+    const history = Array.isArray(user && user.conversationHistory) ? user.conversationHistory : [];
+    return history
+      .filter(msg => msg && Number(msg.episodeSeq) >= fromSeq && Number(msg.episodeSeq) <= toSeq)
+      .filter(msg => !lineage || msg.personaLineageId === lineage)
+      .map(msg => ({
+        role: msg.role === 'assistant' ? 'assistant' : 'user',
+        content: String(msg.content || '').trim(),
+        timestamp: Number(msg.timestamp) || 0
+      }))
+      .filter(msg => msg.content.length > 0);
+  }
+
+  // 派一集去写：失败可重试，连续写到上限就跳过这一段（游标照推，不让后面的集被卡死）
+  dispatchEpisode({ key, sessionId, scopedUserId, fromSeq, toSeq, batch }) {
+    const rangeKey = `${key}#${fromSeq}`;
+    Promise.resolve()
+      .then(() => this.episodeWriter({ sessionId, userId: scopedUserId, fromSeq, toSeq, messages: batch }))
+      .then((result) => {
+        const text = result && typeof result.text === 'string' ? result.text.trim() : '';
+        if (!text) throw new Error('这一段没写出正文');
+        const saved = this.episodeLog.record(sessionId, scopedUserId, {
+          fromSeq,
+          toSeq,
+          title: result.title,
+          text,
+          source: result.source || 'model'
+        });
+        if (!saved.success) throw new Error(saved.reason || '这一集没写进档案');
+        this.episodeAttempts.delete(rangeKey);
+        console.log(`[剧情集] ${sessionId}/${scopedUserId} 记下第 ${fromSeq}-${toSeq} 条（${saved.episode.text.length} 字）`);
+      })
+      .catch((error) => {
+        const attempts = (this.episodeAttempts.get(rangeKey) || 0) + 1;
+        this.episodeAttempts.set(rangeKey, attempts);
+        if (attempts >= EPISODE_MAX_ATTEMPTS) {
+          this.episodeLog.advanceCovered(sessionId, scopedUserId, toSeq);
+          this.episodeAttempts.delete(rangeKey);
+          console.warn(`[剧情集] ${sessionId}/${scopedUserId} 第 ${fromSeq}-${toSeq} 条两次都没写成，跳过: ${error.message}`);
+          return;
+        }
+        // 退回这一段之前：下一条消息进来时重试同一段
+        this.episodeCursors.set(key, fromSeq - 1);
+        console.warn(`[剧情集] ${sessionId}/${scopedUserId} 第 ${fromSeq}-${toSeq} 条这次没写成，稍后重试: ${error.message}`);
+      });
   }
 
   // 一条消息在短期记忆里的段位：由整段窗口的下标实时算，不落盘
@@ -699,7 +887,43 @@ class SessionManager {
     return score;
   }
 
-  buildCharacterPrompt(sessionId) {
+  // 🧠 人格剖面：推演出来的「这个人为什么这样」，比设定原文更能让模型理解角色。
+  // 存在会话档案里（characterConfig.psychProfile），随会话走，不另开目录。
+  getPsychProfile(sessionId) {
+    const session = this.getSession(sessionId);
+    const cfg = session && session.characterConfig;
+    if (!cfg || !cfg.psychProfile) return null;
+    return personaProfile.normalizeProfile(cfg.psychProfile);
+  }
+
+  // 需要（重新）推演吗：没剖面、或设定改过（指纹不一致）
+  needsPsychProfile(sessionId) {
+    const session = this.getSession(sessionId);
+    if (!session) return false;
+    const cfg = session.characterConfig || {};
+    if (!cfg.psychProfile) return true;
+    const meta = cfg.psychProfileMeta && typeof cfg.psychProfileMeta === 'object' ? cfg.psychProfileMeta : {};
+    return meta.sourceHash !== personaProfile.sourceHash(cfg);
+  }
+
+  // 写回剖面：只能写规范化后的结构，失败返回 false，档案保持原样
+  setPsychProfile(sessionId, profile, meta = {}) {
+    const session = this.getSession(sessionId);
+    if (!session) return false;
+    const normalized = personaProfile.normalizeProfile(profile);
+    if (!normalized) return false;
+    session.characterConfig.psychProfile = normalized;
+    session.characterConfig.psychProfileMeta = {
+      version: normalized.version,
+      at: Number(meta.at) || Date.now(),
+      model: String(meta.model || '').slice(0, 40),
+      sourceHash: String(meta.sourceHash || personaProfile.sourceHash(session.characterConfig)).slice(0, 40)
+    };
+    this.saveSession(sessionId);
+    return true;
+  }
+
+  buildCharacterPrompt(sessionId, userId = null) {
     const session = this.getSession(sessionId);
     if (!session) {
       return '';
@@ -721,28 +945,54 @@ class SessionManager {
       prompt += `性格特点：${characterConfig.personality}。\n`;
     }
 
-    if (characterConfig.background && backgroundWeight > 0) {
+    // 有推演剖面就用剖面：设定原文只留档，不再常驻提示词（它通常很长，且模型只会「读」不会「演」）
+    const profile = this.getPsychProfile(sessionId);
+    if (profile) {
+      prompt += `\n${personaProfile.profilePrompt(profile)}\n`;
+      if (backgroundWeight < 1) {
+        prompt += `（以上推演只作理解参考，请优先回应用户当前说的话，不要反复援引设定。）\n`;
+      }
+    } else if (characterConfig.background && backgroundWeight > 0) {
       prompt += `背景故事：${characterConfig.background}。\n`;
       if (backgroundWeight < 1) {
         prompt += `（以上背景的权重为 ${backgroundWeight}，仅作氛围参考：请优先回应用户当前说的话，不要反复援引背景设定。）\n`;
       }
     }
 
+    // 💞 她和「这个人」的关系：由她自己在相处里认定，按 (角色, 用户) 分档。
+    // 没有档 = 还是陌生人，一个字都不注入，用的就是原来的设定（QQ 新号天然如此）；
+    // 有档就压在自己的设定后面，并声明冲突的描写不再适用——设定不必为了某个人被改掉
+    if (this.relationProfile && userId) {
+      let section = '';
+      try {
+        section = this.relationProfile.promptSection(sessionId, userId) || '';
+      } catch (error) {
+        console.warn(`[SessionManager] 读关系档失败（不影响对话）: ${error.message}`);
+      }
+      if (section) prompt += section;
+    }
+
+    // 🕳️ 她自己留在那儿的未知：只陈述、不催、不评价。她一条都没记就一个字都不加
+    if (this.gapNote && userId) {
+      let gapSection = '';
+      try {
+        gapSection = this.gapNote.promptSection(sessionId, userId) || '';
+      } catch (error) {
+        console.warn(`[SessionManager] 读未知记录失败（不影响对话）: ${error.message}`);
+      }
+      if (gapSection) prompt += gapSection;
+    }
+
+    const immersion = profile
+      ? `1. 你不是在表演她，而是在预测她此刻会怎么反应：先在心里过一遍「她遇到这句话会怎么理解、会怎么做」，再写她的话`
+      : `1. 完全沉浸在角色中，使用${characterConfig.name}的语气说话`;
     prompt += `
 请按照以下要求进行对话：
-1. 完全沉浸在角色中，使用${characterConfig.name}的语气说话
+${immersion}
 2. 根据用户的互动动态调整你的态度和情感
 3. 保持回应自然、简短（1-3句话）
-4. 根据对话进展改变你对用户的好感度和态度
+4. 态度随互动变化，但底色不变：不会因为一时不快就变成另一个人
 5. 不要暴露你是AI的身份
-6. 根据当前关系阶段调整你的互动方式
-
-关系阶段：
-- 陌生人：保持礼貌但有距离
-- 熟人：更加放松，可以聊更多话题
-- 朋友：亲近，可以分享心事
-- 好友：非常亲密，可以撒娇或开玩笑
-- 恋人：浪漫、温柔、亲昵
 `;
 
     return prompt;
@@ -783,6 +1033,8 @@ class SessionManager {
     if (session) {
       const filePath = path.join(this.storagePath, `${sessionId}.json`);
       writeJsonAtomicSync(filePath, session);
+      // 写成功才算真的落了盘，懒同步标记在这里消掉；写失败（抛错）时标记留着等下次
+      this.pendingPersist.delete(sessionId);
     }
   }
 
@@ -806,8 +1058,37 @@ class SessionManager {
     }
   }
 
-  getAllSessions() {
-    return Object.values(this.sessions);
+  // includeDormant：默认不返回休眠角色（列表与 tick 都不该看见她们）；需要全量时显式传入
+  getAllSessions({ includeDormant = false } = {}) {
+    const list = Object.values(this.sessions);
+    return includeDormant ? list : list.filter((session) => !session || session.dormant !== true);
+  }
+
+  // 💤 休眠（默认的「删除」）：她不被抹掉，只是停下来。档案、记忆、关系分、生活记录全部保留
+  dormantSession(sessionId, { by = '', now = Date.now() } = {}) {
+    const session = this.sessions[sessionId];
+    if (!session) return false;
+    session.dormant = true;
+    session.dormantAt = Number(now) || Date.now();
+    session.dormantBy = String(by || '').slice(0, 64);
+    session.isActive = false;
+    session.updatedAt = Date.now();
+    this.saveSession(sessionId);
+    return true;
+  }
+
+  // ♻️ 恢复：把休眠标记摘掉，其余原样回来；本来就没休眠也算成功
+  restoreSession(sessionId) {
+    const session = this.sessions[sessionId];
+    if (!session) return false;
+    if (session.dormant !== true) return true;
+    delete session.dormant;
+    delete session.dormantAt;
+    delete session.dormantBy;
+    session.isActive = true;
+    session.updatedAt = Date.now();
+    this.saveSession(sessionId);
+    return true;
   }
 
   deleteSession(sessionId) {

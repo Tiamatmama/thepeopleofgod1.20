@@ -99,6 +99,34 @@ loadApiNames();
 const globalConfig = require('../core/globalConfig');
 globalConfig.applyToRuntime();
 
+// 🧹 启动自检（O1）：运行日志超 5MB 换档留 3 份；data/ 下旧 `_rename_backup_*` 目录
+// 只报占了多大盘，提醒手动清理——绝不自动删用户数据。任一步失败只告警，不挡启动
+try {
+    const { rotateLogFile, findDirsByPrefix, sumTreeBytes } = require('../storage/logRotate');
+    const dataDir = path.join(__dirname, '../../data');
+    const logFile = process.env.RUN_LOG_FILE || path.join(dataDir, 'logs', 'server-run.log');
+    const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+    const rot = rotateLogFile(logFile);
+    if (rot.error) {
+        console.warn(`[日志] ${path.basename(logFile)} 轮转失败（多半是被启动脚本占用）：${rot.error}`);
+    } else if (rot.rotated) {
+        console.log(`[日志] ${path.basename(logFile)} 已达 ${mb(rot.bytes)}，已换档并只保留 3 份`);
+    }
+    const oldDirs = findDirsByPrefix(dataDir, '_rename_backup_');
+    if (oldDirs.length > 0) {
+        let total = 0;
+        let truncated = false;
+        for (const name of oldDirs) {
+            const one = sumTreeBytes(path.join(dataDir, name));
+            total += one.bytes;
+            truncated = truncated || one.truncated;
+        }
+        console.warn(`[日志] 发现 ${oldDirs.length} 个旧 _rename_backup_* 目录，共约 ${mb(total)}${truncated ? '（超过扫描上限，实际更大）' : ''}；确认无用后可手动删除：${oldDirs.join('、')}`);
+    }
+} catch (error) {
+    console.warn('[日志] 启动自检跳过：', (error && error.message) ? error.message : error);
+}
+
 const app = express();
 const server = http.createServer(app);
 
@@ -231,9 +259,20 @@ const DialogueRetriever = require('../learning/dialogueRetriever');
 const KnowledgeRetriever = require('../learning/knowledgeRetriever');
 const AppointmentBook = require('../core/appointmentBook');
 const PrivateLife = require('../core/privateLife');
+// 🏷️ 出口适配器：同一件成品换摆法，朋友圈出口走审批 + 幂等键 + 可改摆法
+const { FeedOutlet } = require('../core/feedOutlet');
 const DiaryModule = require('../core/diary');
 const { TavernKeeper } = require('../core/tavernClock');
 const { EvolutionRequestStore } = require('../core/evolutionRequest');
+const { SelfRequestStore, buildAppliers } = require('../core/selfRequest');
+const { TokenBudgetStore } = require('../core/tokenBudget');
+// 💞 关系设定档：同一个角色对不同的人各有一份「她认下的关系」，空档 = 原设定满权重
+const { RelationProfileStore } = require('../core/relationProfile');
+// 🕳️ 先放过去的未知：她自己记的那几条，长期留着（她可以不写）
+const { GapNoteStore } = require('../core/gapNote');
+// 🎬 剧情集：双方合计每 28 条对话落一集（她自己的回忆，一段一集各自留着）
+const { EpisodeLogStore } = require('../core/episodeLog');
+const { RoleMailBox } = require('../core/roleMail');
 // 🕰️ 时间线事件总线：全进程一份，各模块都写进同一条日志
 const { getTimeline, dayKey } = require('../core/timeline');
 // 🌱 事件驱动调度（影子期）：只记候选、不投递，与现有 tick 并行对照
@@ -241,6 +280,14 @@ const { attachShadowScheduler } = require('../core/proactiveScheduler');
 const { GameTable } = require('../core/gameTable');
 // 本地技能市场：在只读 SkillLibrary 之上补写入 / 导入导出
 const SkillStore = require('../core/skillStore');
+// 🎯 发起权（核心骨架）：她自己记挂、还没做完的事（单例，提示词与接口共用）
+const { initiativeStore } = require('../core/initiative');
+// ⏰ 闹钟：她自己定的「到点叫一下」的通用小工具（单例，工具与 narrator 共用同一份）
+const { alarmStore } = require('../core/alarm');
+// 🗂️ 工作台：桌面上的物件与摊开的面（单例，路由、提示词 shadow 与来源闸共用同一份）
+const { workbenchStore } = require('../core/workbench');
+// 🗯️ 潜台词残留层：每轮咽回去没说的半句（单例，提示词、主动开口与接口共用）
+const { subtextStore } = require('../core/subtext');
 
 const processManager = new ProcessManager();
 // 系统框架工具注册表：把进程管理、代码完整性校验等能力暴露给大模型（function calling）
@@ -253,6 +300,28 @@ const emotionModule = new EmotionModule();
 const emotionLedger = new EmotionLedger({ emotionModule, memoryModule, toolRegistry, inputModule });
 const galgameModule = new GalgameModule();
 const sessionManager = new SessionManager();
+// 💞 关系设定档：按 (角色, 用户) 落 data/relation_profiles/，网页与 QQ 共用同一份存储
+// （键里带各自的会话/用户标识，所以两边的档不会互相串）
+const relationProfile = new RelationProfileStore();
+sessionManager.setRelationProfileStore(relationProfile);
+// 🕳️ 先放过去的未知：她自己决定记不记（data/gaps/），空档一个字都不注入
+const gapNote = new GapNoteStore();
+sessionManager.setGapNoteStore(gapNote);
+// 🔧 一次性纠偏：建基线之前就存在的档案，分数可能远低于建角时选的目标关系。
+// 只抬不降（已更高的不动），跑过一次就留标记，不再重复；失败只记日志、不影响启动
+try {
+    const baselineMarker = path.join(__dirname, '../../data/relationship-baseline.v1.json');
+    if (!fs.existsSync(baselineMarker)) {
+        const changed = typeof galgameModule.reconcileBaselines === 'function'
+            ? galgameModule.reconcileBaselines(sessionManager.getAllSessions())
+            : 0;
+        fs.mkdirSync(path.dirname(baselineMarker), { recursive: true });
+        fs.writeFileSync(baselineMarker, JSON.stringify({ at: Date.now(), changed }, null, 2));
+        console.log(`[关系纠偏] 按建角目标关系抬升了 ${changed} 档存量档案`);
+    }
+} catch (error) {
+    console.warn('[关系纠偏] 执行失败（不影响启动）:', error.message);
+}
 // CIDE（意识启发式自主思考引擎）：正式回复与自主发言共用一个实例，从而共享全局工作空间（工作记忆）
 const cideEngine = new CIDEEngine();
 // 🕰️ 时间线：一进程一份；记忆键的分档语义只在记忆层，这里只借用它的规范化
@@ -266,11 +335,22 @@ if (!/^(?:0|false|off|no)$/i.test(String(process.env.TIMELINE_SHADOW || ''))) {
 const appointmentBook = new AppointmentBook({ timeline, timelineScope: (userId) => timelineScopeOf(userId) });
 // 🏠 私生活档案：每天 22 点后替她补写「今天」——做了什么、心情、日记、没说出口的话。
 // 与正式回复和自主发言共用同一实例，保证两边读到的是同一天的生活
-const privateLife = new PrivateLife({ timeline, timelineScope: (userId) => timelineScopeOf(userId) });
+const privateLife = new PrivateLife({
+    timeline,
+    timelineScope: (userId, scope = 'role') => timelineScopeOf(userId, scope),
+    // 🌍 世界接线：酒馆里今天真实发生的事（点单/没买成）当硬事实注入，防止她凭空编一天
+    worldFacts: (date) => (toolRegistry.creativeWorld && typeof toolRegistry.creativeWorld.dailyFacts === 'function'
+        ? toolRegistry.creativeWorld.dailyFacts(date)
+        : '')
+});
+// 🏷️ 出口适配器：工作台成品摆到朋友圈出口时经审批后才公开，审批通过/拒绝/过期同步摆放状态
+const feedOutlet = new FeedOutlet({ privateLife, workbenchStore, initiativeStore });
 // 📓 日记本：到约定时间由她自己写一段。素材取自主记忆链路，写出的正文回流进去；
 // 每人一本 + 一本全局，落 data/diary/。时间由 schedule_diary 工具与用户约定（默认 20:00）
 const diary = new DiaryModule({ memory: memoryModule });
 toolRegistry.setDiaryModule(diary);
+// ⏰ 闹钟：她可以通过 set_alarm 自己定；到点由 systemNarrator 叫醒她
+toolRegistry.setAlarmStore(alarmStore);
 
 // 🧬 进化诉求：默认 shadow，只记录她想补什么能力；批准与实现都在外部 agent
 const evolutionStore = new EvolutionRequestStore({ timeline });
@@ -279,7 +359,7 @@ console.log(`[进化诉求] 通道已接（EVOLUTION_MODE=${evolutionStore.mode(
 // 🎲 陪她玩：骰子 / 猜拳 / 猜数字，输赢在服务端按确定规则判，赢了加好感；只在内存里存一局
 const gameTable = new GameTable();
 // 运行时共用的器官依赖：只传引用，运行时内部不再 new 器官
-const runtimeDeps = { memoryModule, cideEngine, toolRegistry, appointmentBook, emotionModule, sessionManager, privateLife };
+const runtimeDeps = { memoryModule, cideEngine, toolRegistry, appointmentBook, emotionModule, sessionManager, privateLife, workbenchStore };
 // 角色运行时：她自己的那条线（自主发言 / 私生活 / 日程 / 人设资产）
 const roleRuntime = createRoleRuntime(runtimeDeps);
 // 互动运行时：用户↔角色这一轮对话。共用会话库（历史接得上），但输出模块与场景独立
@@ -290,11 +370,23 @@ const sandboxRuntime = createSandboxRuntime(runtimeDeps);
 const creativeRuntime = createCreativeRuntime(runtimeDeps);
 // 角色运行时的输出模块就是原有 outputModule 的语义（供动态/点赞/游戏等旁路复用）
 const outputModule = roleRuntime.outputModule;
+// ✉️ 角色间信箱：A 给 B 留话，B 下一轮开口时才会看到并记进记忆（speaker='other'）。
+// 这是第一个只有「角色 → 角色」方向的通道；信件只落 data/role_mail/mail.json。
+const roleMailBox = new RoleMailBox();
+toolRegistry.setRoleMailBox(roleMailBox);
+// 两条对话链都要接：网页主聊走互动运行时，自主发言/私生活走角色运行时
+if (outputModule && typeof outputModule === 'object') outputModule.roleMail = roleMailBox;
+if (interactionRuntime.outputModule && typeof interactionRuntime.outputModule === 'object') {
+    interactionRuntime.outputModule.roleMail = roleMailBox;
+}
 // 📱 社交平台（网页端限定的群聊大厅）：让不同角色在一起闲聊。
-// 与 QQ / B 站链路完全无关，也不读写任何长期记忆或会话历史，只落 data/social_plaza/。
+// 与 QQ / B 站链路完全无关，不读写任何会话历史；群聊发言会以 speaker='other'（带说话者名字）
+// 写进在场者的长期记忆，低显著性 + 单房间封顶，让她们下一次独立对话时还想得起来「谁说过什么」。
+// 房间消息只落 data/social_plaza/。
 const socialPlaza = new SocialPlaza({
     api: outputModule.unifiedAPI,
     sessionManager,
+    memory: memoryModule,
     onMessage: (payload) => broadcastSocial(payload)
 });
 // 角色自写新版人设：走 updateSession 落库，同名/近名视为演化（旧记忆降权），完全不同名才换代隔离
@@ -370,12 +462,18 @@ sessionManager.setArchiveHandler((payload) => outputModule.summarizeArchivedConv
     .then(() => outputModule.consolidateUserMemories({ userId: payload && payload.userId }))
     .then(() => outputModule.dedupUserMemories({ userId: payload && payload.userId }))
     .then(() => outputModule.refreshSelfModel({ userId: payload && payload.userId, sessionId: payload && payload.sessionId })));
+// 🎬 剧情集写手（网页这一路）：QQ 那一路在 runtimes.js 的 wireArchivePipeline 里各自挂，
+// 漏了这里网页对话就只计数、永远不落集
+sessionManager.setEpisodeWriter((payload) => outputModule.writeEpisodeSummary(payload));
 // 角色时间表：默认关闭，到点由角色自己开口；落 data/schedule.json
 const scheduleStore = new ScheduleStore();
 // 📚 书摘检索器（Qdrant 豆瓣书库）：自主发言时给证据层补一条书素材，云端不可用会自动静默降级
 const knowledgeRetriever = new KnowledgeRetriever();
 // 备份存档：把 data/（含画板草稿）原样打包到 backups/
 const backupManager = new BackupManager();
+// 💰 token 预算账本：主动开口不按次数卡，改成她申请额度、主人批准；
+// 没额度时 narrator 连思考都不做（data/token_budget/<owner>/budget.json）
+const tokenBudget = new TokenBudgetStore();
 const systemNarrator = new SystemNarrator(memoryModule, {
     sessionManager,
     // 🕰️ 时间线：网页端的自主开口记 channel='web'
@@ -387,12 +485,18 @@ const systemNarrator = new SystemNarrator(memoryModule, {
     // 自主发言复用正式回复的工具循环，这样她说的「我写好了」是真的写了
     outputModule,
     schedule: scheduleStore,
+    // ⏰ 闹钟：她自己定的时间点，到点由 narrator 用同一条主动发言通道叫醒她
+    alarm: alarmStore,
+    // 🗂️ 工作台：来源闸看桌面上有没有东西可依，指不到就不主动打扰用户
+    workbench: workbenchStore,
     knowledgeRetriever,
     appointmentBook,
     // 🏠 私生活：自主发言的由头可以来自她自己的生活，而不只是用户最后那句话
     privateLife,
     // 🫀 情绪模块：自主发言被冷落 / 被回应时，把这条「自己的遭遇」回流成情绪涟漪（默认关）
     emotionModule,
+    // 💰 预算账本：没额度就不开口（额度由她申请、主人批，见 core/tokenBudget.js）
+    tokenBudget,
     // 供 CIDE 内部思考读取当前情绪与关系阶段（自主发言没有外部输入，需要环境上下文）
     getContext: (sessionId, userId) => {
         // calculateEmotion() 返回的是主导情绪 type（如 happy/calm），需与 primaryEmotion 兼容
@@ -428,6 +532,26 @@ cideEngine.setInteroceptionSources({
 });
 const devTool = new DeveloperTool();
 const authModule = new AuthModule();
+// 📮 她的求助信箱：四类「改自己」的动作（写人设 / 调背景权重 / 造工具 / 提进化诉求）
+// 从「伸手就改」改成「先问她主人」，批准那一刻才真的生效。
+// 开关与每日配额在 core/selfRequest.js（环境变量只当默认值，界面改过就以界面为准），
+// 生效器在这里接线：会话 / 工具锻造 / 进化提案 / 人设演化都由 core 侧注入。
+const selfRequest = new SelfRequestStore({
+    appliers: buildAppliers({
+        sessionManager,
+        toolForge: toolRegistry.toolForge,
+        evolutionStore,
+        personaEvolution,
+        authModule,
+        // budget 类求助批准时就写进这份账本（到期不续就归零）
+        tokenBudget
+    })
+});
+toolRegistry.setSelfRequestStore(selfRequest);
+toolRegistry.setTokenBudgetStore(tokenBudget);
+// 关系档：她写下来就压过原设定里冲突的描写（工具 update_relation_profile）
+toolRegistry.setRelationProfileStore(relationProfile);
+toolRegistry.setGapStore(gapNote);
 // 语义分析系统专用的独立学习器：数据文件与角色扮演分开，互不影响
 const semanticLearner = new VectorLearner(path.join(__dirname, '../../data/semantic_training_data.json'));
 // 爬取到的台词对话语料检索器（Qdrant），检索不可用时自动降级
@@ -502,6 +626,16 @@ biliBridge.on('message', (payload) => broadcastOutput(payload));
 // QQ 运行时：独立会话库 + 独立私生活 + 独立输出实例。
 // 装配留在本层，qq/bridge.js 只消费，不再在路由文件里 require 阶段自建一套。
 const qqRuntime = createQQRuntime(runtimeDeps);
+// QQ 的会话库是独立一套，关系档也接同一份存储：QQ 里她同样能按人认定关系、也读得到
+qqRuntime.sessionManager.setRelationProfileStore(relationProfile);
+// 🕳️ 未知记录同样按人分档：QQ 里她也能记、也能读到自己记下的那几条
+// （QQ 运行时用的是同一个 toolRegistry 实例，上面那句 setGapStore 已经覆盖到它）
+qqRuntime.sessionManager.setGapNoteStore(gapNote);
+// 🎬 剧情集：网页与 QQ 共用同一份存储（键里带各自的会话），但各写各的会话；
+// 写手在 runtimes.js 里按运行时挂好了，这里只把存储接上
+const episodeLog = new EpisodeLogStore();
+sessionManager.setEpisodeLogStore(episodeLog);
+qqRuntime.sessionManager.setEpisodeLogStore(episodeLog);
 
 // 📓 日记调度：网页与 QQ 各有一套会话库，统一在这里按分钟看一次。
 // 到约定时间（默认 20:00）、当天有活动、当天没写过才会真的动笔；
@@ -982,6 +1116,19 @@ async function processInput(data) {
       };
     }
 
+    // 💤 休眠角色不接客：档案与记忆都还在，但不该继续对话；恢复入口在角色列表里
+    const targetSession = sessionManager.getSession(sessionId);
+    if (!targetSession || targetSession.dormant === true) {
+      return {
+        type: 'text',
+        data: targetSession ? '这个角色正在休眠，恢复后才能继续聊天。' : '找不到这个角色。',
+        emotion: { type: 'calm', intensity: 0.3 },
+        relationship: galgameModule.getCurrentRelationship('default', 'default'),
+        sessionId: null,
+        userId: null
+      };
+    }
+
     const history = userId 
       ? sessionManager.getConversationHistory(sessionId, userId, 5) 
       : [];
@@ -1072,7 +1219,15 @@ async function processInput(data) {
     const apiThinking = typeof output.apiThinking === 'string' ? output.apiThinking : '';
     
     // 更新关系状态，传入API返回的好感度变化与判定理由
-    const relationshipStatus = galgameModule.updateRelationship(processedInput, apiAffectionChange, apiThinking, sessionId, userIdentifier);
+    // 新档案按建角时选的目标关系起步（LOVER 不再从 0 分的陌生人演起）
+    let initialScore;
+    try {
+        const targetRelationship = sessionManager.getSession(sessionId)?.characterConfig?.targetRelationship;
+        initialScore = galgameModule.baselineFor(targetRelationship);
+    } catch {
+        initialScore = undefined;
+    }
+    const relationshipStatus = galgameModule.updateRelationship(processedInput, apiAffectionChange, apiThinking, sessionId, userIdentifier, { initialScore });
     console.log('galgameModule.updateRelationship 返回');
     
     // 更新output中的关系状态
@@ -1193,10 +1348,170 @@ function handleProactiveSpeech({ sessionId, userId, text, shouldContinue, idleMi
     console.log(`[自主发言] 会话 ${sessionId} 距上次消息 ${idleMinutes} 分钟，继续说=${shouldContinue}`);
 }
 
+// 🫥 在场感：长时间没人说话，她自己起个话头（PRESENCE_PROACTIVE=false 关闭）。
+// 闸门全在 core/presence.js：最后一条是她说的、闲置 20 分钟~6 小时、本地 8~23 点、
+// 同一用户 4 小时间隔、每天 2 次、每轮 tick 最多 1 人。生成失败/投递失败都静默跳过
+const { presence } = require('../core/presence');
+setInterval(() => {
+    presence.tickOpening({
+        sessions: () => sessionManager.getAllSessions(),
+        getHistory: (sessionId, userId) => sessionManager.getConversationHistory(sessionId, userId, 3),
+        ask: async (prompt) => {
+            const result = await interactionRuntime.outputModule.unifiedAPI.callAPI(
+                [{ role: 'user', content: prompt }],
+                null,
+                { temperature: 0.8, maxTokens: 120 }
+            );
+            const choice = result && result.choices && result.choices[0];
+            return choice && choice.message ? choice.message.content : '';
+        },
+        deliver: (sessionId, userId, text) => {
+            handleProactiveSpeech({ sessionId, userId, text, shouldContinue: false, idleMinutes: null });
+            return true;
+        },
+        // 她记挂的事也带进话头：主动开口不是空起一句「在吗」，可以顺着自己的待办说
+        intentions: () => initiativeStore.pendingForPrompt(3).map((item) => (
+            item.why ? `${item.title}——${item.why}` : item.title
+        )),
+        // 上一轮咽回去没说的半句，也可以成为主动开口的由头
+        subtextFor: (sessionId, userId) => subtextStore.promptLine(sessionId, userId)
+    }).catch((error) => console.warn('[在场感] 主动开口失败:', error.message));
+}, 60 * 1000).unref();
+
 // 对话输入 + 本地语义分析/训练（已抽到 ./routes/input，依赖经 ctx 注入）
 require('./routes/input')(app, {
     requireLogin, serverError, processInput, systemNarrator, galgameModule,
     inputModule, dialogueRetriever, semanticLearner, outputModule
+});
+
+// 🎯 发起权：意图列表 / 手动发起 / 改状态 / 开关 / 审批队列（已抽到 ./routes/initiative）
+require('./routes/initiative')(app, {
+    requireLogin, requireHost, serverError, initiativeStore,
+    onApproved: (approval) => feedOutlet.onApproved(approval),
+    onRejected: (approval, reason) => feedOutlet.onRejected(approval, reason),
+    onExpired: (approval) => feedOutlet.onExpired(approval)
+});
+
+// 🗂️ 工作台：桌面上的物件与面（P0 最小接口 + P1 出口摆放，已抽到 ./routes/workbench）
+require('./routes/workbench')(app, {
+    requireLogin, serverError, workbenchStore, initiativeStore, feedOutlet
+});
+
+// 🛠️ 工具锻造：她自己用代码造的工具（data/toolforge/ 一个文件一个工具），落盘即接进 tools 清单
+require('./routes/toolforge')(app, {
+    requireLogin, serverError, toolForge: toolRegistry.toolForge
+});
+
+// 📮 她的求助信箱：未读红点 / 收件箱 / 批准驳回 / 每类开关与每日额度
+require('./routes/selfRequests')(app, {
+    requireLogin, serverError, selfRequest
+});
+
+// 🎨 创作项目：版本化画作 + 断点 + 恢复（页面看历史/对比/回退，与工具调用同一条 core 路径）
+require('./routes/creativeProjects')(app, {
+    requireLogin, serverError, creativeProjects: toolRegistry.creativeProjects
+});
+
+// 🔭 好奇心台：开关 / 日额度 / 立即停止 / 方法库（开关与停止只允许在本机按）
+require('./routes/curiosity')(app, {
+    requireLogin, requireHost, serverError, curiosityDesk: toolRegistry.curiosityDesk
+});
+
+// 🎯 发起权自主执行 tick：每 20 秒（INITIATIVE_TICK_MS 可调，最小 5 秒）挑几条未完结意图，
+// 只自动跑可逆只读步骤；不可逆或运行期需要审批的步骤进审批队列，不直接执行。
+// 单条失败只记证据，不中断同批其它意图；通道异常 / 关闭时静默跳过
+const INITIATIVE_TICK_MS = (() => {
+    const raw = parseInt(process.env.INITIATIVE_TICK_MS, 10);
+    if (!Number.isFinite(raw)) return 20 * 1000;
+    return Math.min(10 * 60 * 1000, Math.max(5 * 1000, raw));
+})();
+const initiativeTimer = setInterval(() => {
+    initiativeStore.tick({
+        execute: (name, args) => toolRegistry.execute(name, args),
+        needsApproval: (name, args) => toolRegistry.requiresApproval(name, args)
+    }).then((summary) => {
+        if (summary.ran > 0) {
+            console.log(`[发起权] tick 完成：处理 ${summary.ran} 条，自动完成 ${summary.executed} 步，入审批 ${summary.queued} 条，失败 ${summary.failed} 步`);
+        }
+    }).catch((error) => console.warn('[发起权] tick 失败（不影响服务）:', error.message));
+}, INITIATIVE_TICK_MS);
+if (typeof initiativeTimer.unref === 'function') initiativeTimer.unref();
+
+// 🌱 自由探索：没有新消息、没有待办时，她自己决定要不要做点什么。
+// 默认关闭——必须由主人用环境变量明确允许（SELF_DIRECTION=on 且 SELF_DIRECTION_OWNER=<角色身份>），
+// 再逐层过静默时段 / 每日上限 / 最小间隔 / 单飞。一轮最多一次模型调用，产出只落私有草稿
+// （data/self_direction/<owner>/drafts），不执行、不联网、不外发、不产生聊天消息。
+const SELF_DIRECTION_TICK_MS = (() => {
+    const raw = parseInt(process.env.SELF_DIRECTION_TICK_MS, 10);
+    if (!Number.isFinite(raw)) return 10 * 60 * 1000;
+    return Math.min(60 * 60 * 1000, Math.max(60 * 1000, raw));
+})();
+// 开关、归属与预算统一由 core/selfDirection.fromEnv() 在 ToolRegistry 装配；
+// 工具回顾（self_drafts）与后台机会共用同一份记录，这里只负责定时发起
+const selfDirection = toolRegistry.selfDirection;
+const selfDirectionTimer = setInterval(() => {
+    selfDirection.tick({
+        author: async (prompt) => {
+            const result = await interactionRuntime.outputModule.unifiedAPI.callAPI(
+                [
+                    { role: 'system', content: prompt },
+                    { role: 'user', content: '（此刻没有新消息）' }
+                ],
+                null,
+                { temperature: 0.9, maxTokens: selfDirection.config.maxTokens }
+            );
+            const choice = result && result.choices && result.choices[0];
+            return choice && choice.message ? choice.message.content : '';
+        }
+    }).then((summary) => {
+        if (!summary.ok) return;
+        if (summary.action === 'draft') {
+            console.log(`[自由探索] 她写下一份私有草稿：${summary.name}（${summary.chars} 字，未执行）`);
+        } else if (summary.action === 'rest') {
+            console.log('[自由探索] 她选择什么都不做');
+        }
+    }).catch((error) => console.warn('[自由探索] tick 失败（不影响服务）:', error.message));
+}, SELF_DIRECTION_TICK_MS);
+if (typeof selfDirectionTimer.unref === 'function') selfDirectionTimer.unref();
+
+// 🎚️ 自调权重（lazy 激活）：默认关闭（WEIGHT_TUNE=on 且 WEIGHT_TUNE_OWNER=<角色身份> 才启用）。
+// 进程启动满 lazyAfterMinutes 后才到点；到点后还要过静默时段 / 每日上限 / 最小间隔 / 单飞 / 最近 24h 有带时间戳互动。
+// 任一层不满足一次模型调用都不发；一次只让角色对活跃最高的一个对象微调一步（步长封顶）。
+const { fromEnv: weightTuneFromEnv } = require('../core/weightTune');
+const weightTuner = weightTuneFromEnv();
+// 消费点：情绪引擎快慢层按对话对象读权重倍率（未开启/缺档回中性 1.0，不改旧行为）
+emotionModule.setWeightProvider((userId) => weightTuner.weightFor(userId));
+const WEIGHT_TUNE_TICK_MS = (() => {
+    const raw = parseInt(process.env.WEIGHT_TUNE_TICK_MS, 10);
+    if (!Number.isFinite(raw)) return 5 * 60 * 1000;
+    return Math.min(60 * 60 * 1000, Math.max(60 * 1000, raw));
+})();
+const weightTuneTimer = setInterval(() => {
+    weightTuner.tick({
+        author: async (prompt) => {
+            const result = await interactionRuntime.outputModule.unifiedAPI.callAPI(
+                [
+                    { role: 'system', content: prompt },
+                    { role: 'user', content: '（独处时刻）' }
+                ],
+                null,
+                { temperature: 0.3, maxTokens: weightTuner.config.maxTokens }
+            );
+            const choice = result && result.choices && result.choices[0];
+            return choice && choice.message ? choice.message.content : '';
+        }
+    }).then((summary) => {
+        if (!summary.ok) return;
+        if (summary.action === 'tune') {
+            console.log(`[自调权重] 对某个对象的权重 ${summary.from.toFixed(2)} → ${summary.to.toFixed(2)}（${summary.targetKey}）`);
+        }
+    }).catch((error) => console.warn('[自调权重] tick 失败（不影响服务）:', error.message));
+}, WEIGHT_TUNE_TICK_MS);
+if (typeof weightTuneTimer.unref === 'function') weightTuneTimer.unref();
+
+// 🗯️ 潜台词残留层：只读看此刻她心里压着哪些没说出口的半句（已抽到 ./routes/subtext）
+require('./routes/subtext')(app, {
+    requireLogin, serverError, subtextStore
 });
 
 // 状态 / 记忆概览与记忆维护（已抽到 ./routes/status，依赖经 ctx 注入）
@@ -1226,6 +1541,9 @@ require('./routes/intake')(app, { requireHost, serverError });
 // 取景器：windows-mcp sidecar 采集参考界面 → 比例化 spec → 同尺子渲染（仅本机）
 require('./routes/design')(app, { requireHost, serverError });
 
+// 硬件建模文字通道：一句话 → 参数 spec → 构建回执（仅本机）
+require('./routes/hardware')(app, { requireHost });
+
 // 编程沙箱 + 编程团队 + 点子板 + 编码闭环（已抽到 ./routes/coding，依赖经 ctx 注入）
 require('./routes/coding')(app, { serverError, requireCodingUser, codingOwner, CODING_CLOUD_MODE, discussProgress, reviewProgress, PROGRESS_ID_RE, normalizeProgressToken, toolRegistry, codingTeam, codingLoop, codingWorkers, codingCompetition, sandboxAgents, agentFleet, authModule, createReadTools });
 
@@ -1245,14 +1563,24 @@ require('./routes/ops')(app, { requireAdmin, requireHost, serverError, galgameMo
 
 // 会话管理（已抽到 ./routes/session，依赖经 ctx 注入）
 require('./routes/session')(app, {
-    requireHost, serverError, authModule, sessionManager, outputModule, canAccessCharacter, personaEvolution
+    requireHost, serverError, authModule, sessionManager, outputModule, canAccessCharacter, personaEvolution,
+    // 设置页只读展示「她跟这个人认成了什么」与「先放过去的未知」，以及清空重来
+    relationProfile, gapNote
 });
 
 // 社交平台（网页端群聊大厅；QQ / B 站链路不引用）
 require('./routes/social')(app, { requireLogin, serverError, socialPlaza });
 
+// 🛠️ QQ 关系认定的手动改动通道（仅本机、仅白名单号）：平时由她在对话里自己写，这里给主人留个口子
+require('./routes/qqRelation')(app, { requireHost, isHostRequest, serverError, authModule, relationProfile });
+
 // 她的动态（朋友圈）：读流 / 点赞 / 评论；内容取自私生活档案，不建新存储
-require('./routes/feed')(app, { requireLogin, serverError, privateLife, sessionManager, outputModule });
+// scope（role / ai）由请求指定但只用于分档，归属校验一律走登录账号
+require('./routes/feed')(app, {
+    requireLogin, serverError, privateLife, sessionManager, outputModule, authModule,
+    // P2：她私下写的东西经审批后进 AI 朋友圈
+    feedOutlet, selfDirection: toolRegistry.selfDirection
+});
 // 🌙 她的一天：只从登录会话解析 scope，不认请求里的 userId（防后缀穿透）
 require('./routes/timeline')(app, { requireLogin, serverError, timeline, memoryModule });
 require('./routes/memory')(app, { requireLogin, serverError, memoryModule, galgameModule, emotionModule });
@@ -1296,6 +1624,8 @@ const { startQQProactiveSpeech } = require('./qq/bridge')(app, {
     appointmentBook, emotionModule, inputModule, emotionLedger, galgameModule,
     // QQ 的会话库/输出实例/私生活由运行时统一装配，桥接只消费
     qqRuntime,
+    // 💰 与网页端共用同一份 token 预算账本（额度记在机器名下，两边一起扣）
+    tokenBudget,
     requireAdmin
 });
 
@@ -1313,7 +1643,9 @@ require('./routes/auth')(app, {
 
 // 启动装配 / 生命周期（已抽到 ./lifecycle，依赖经 ctx 注入）
 const { onServerReady, onListenError, flushMemoryOnExit } = require('./lifecycle')({
-    memoryModule, inputModule, systemNarrator, startQQProactiveSpeech, writeServerLock, clearServerLock
+    memoryModule, inputModule, systemNarrator, startQQProactiveSpeech, writeServerLock, clearServerLock,
+    // 懒同步只改了内存的会话（改角色卡刷 QQ 那一批）在退出前补一次落盘
+    sessionManagers: [sessionManager, qqRuntime.sessionManager]
 });
 
 // 管理员 / 用户 / 机器人 / 服务器关闭（已抽到 ./routes/admin，依赖经 ctx 注入）

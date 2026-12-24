@@ -95,6 +95,21 @@ function safeScopeBase(userId) {
   return raw;
 }
 
+// 召回条数边界：负数会让 slice(0, -n) 变成「去掉末尾 n 条」的相反语义，
+// NaN/Infinity 也会把下游配额算乱，这里统一收敛到 [0, 50]
+const RECALL_LIMIT_MAX = 50;
+
+// BM25 索引缓存：全池 tokenize 是同步 CPU 活，千条以上会阻塞事件循环。
+// 30 秒内同用户池子不变就复用；超过 TTL 或池子增删则重建，编辑正文最多陈旧 30s。
+const BM25_CACHE_TTL_MS = 30 * 1000;
+const BM25_CACHE_MAX_USERS = 32;
+
+function clampRecallLimit(value, fallback = 5) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(RECALL_LIMIT_MAX, Math.floor(num)));
+}
+
 class MemoryModule {
   constructor({ timeline = null } = {}) {
     this.userMemories = {};
@@ -492,6 +507,15 @@ class MemoryModule {
         console.log(`[Memory] 加载了用户 ${maskKey(key)} 的 ${this.userMemories[key].memories.length} 条记忆`);
       } catch (error) {
         console.error(`[Memory] 加载用户 ${maskKey(key)} 记忆失败:`, error);
+        // 损坏档先留副本再重建空档：否则下一次落盘会直接覆盖原文件，无从恢复。
+        // 命名沿用启动自检的 .corrupt-<时间戳> 约定，运行期损坏也能追回。
+        const backupPath = `${filePath}.corrupt-${Date.now()}`;
+        try {
+          fs.copyFileSync(filePath, backupPath);
+          console.warn(`[Memory] 已备份损坏档：${path.basename(backupPath)}`);
+        } catch (backupError) {
+          console.warn(`[Memory] 损坏档备份失败（${maskKey(key)}）：${backupError.message}`);
+        }
         this.createUserMemoryStore(key);
       }
     } else {
@@ -526,8 +550,13 @@ class MemoryModule {
     const userStore = this.getUserMemoryStore(key);
     const value = Number(processedInput?.value) || 0;
     // 🗣️ 谁说的：QQ 引用她自己的话、自主发言这类内容必须带 self，
-    // 否则召回注入时会被当成「用户说过的事」，她就会把自己说过的话安到对方头上
+    // 否则召回注入时会被当成「用户说过的事」，她就会把自己说过的话安到对方头上。
+    // other = 另一个角色说的（社交平台群聊）：必须同时带 speakerName，
+    // 否则她分不清「别人对她说的话」和「用户对她说的话」。
     const speaker = options.speaker || (processedInput && processedInput.speaker) || '';
+    const speakerName = speaker === 'other' && options.speakerName
+      ? String(options.speakerName).trim().slice(0, 40)
+      : '';
     const source = options.source ? String(options.source) : '';
     const text = (typeof rawText === 'string' && rawText.trim().length > 0)
       ? rawText.trim()
@@ -551,8 +580,10 @@ class MemoryModule {
       modality: 'text',      // 阶段 1 只占位，多模态汇入留到阶段 4
       consolidatedInto: null, // 被巩固进语义记忆时指向目标 id（阶段 2）
       pinned: false,          // 被用户钉住：豁免衰减/归档/淘汰/强化改写（DB-4）
-      // 来源归属：'user' 用户说的 / 'self' 她自己说的；老数据没有这个字段，按用户说的处理
+      // 来源归属：'user' 用户说的 / 'self' 她自己说的 / 'other' 另一个角色说的（带 speakerName）；
+      // 老数据没有这个字段，按用户说的处理
       ...(speaker ? { speaker } : {}),
+      ...(speakerName ? { speakerName } : {}),
       ...(source ? { source } : {})
     };
 
@@ -690,9 +721,10 @@ class MemoryModule {
     const userStore = this.getUserMemoryStore(key);
     const candidates = memoryConsolidation.selectCandidates(userStore.memories, opts);
     // 语义巩固产出的是「关于用户/这段关系的稳定认识」；
-    // 她自己说过的话（引用或主动发言）不能拿来蒸成对方的结论
+    // 她自己说过的话（引用或主动发言）不能拿来蒸成对方的结论，
+    // 别的角色说的话（other）同理——那是别人的话，不是这段关系的证据
     return Array.isArray(candidates)
-      ? candidates.filter(item => item && item.speaker !== 'self')
+      ? candidates.filter(item => item && item.speaker !== 'self' && item.speaker !== 'other')
       : candidates;
   }
 
@@ -1009,6 +1041,15 @@ class MemoryModule {
         model = selfModelModule.normalizeModel(raw);
       } catch (error) {
         console.error(`[Memory] 加载 ${maskKey(key)} 的自我模型失败:`, error.message);
+        // 与记忆主档同口径：损坏档先留副本再重建空档，下一次落盘不能直接覆盖原文件
+        const backupPath = `${filePath}.corrupt-${Date.now()}`;
+        try {
+          fs.copyFileSync(filePath, backupPath);
+          console.warn(`[Memory] 已备份损坏的自我模型档：${path.basename(backupPath)}`);
+        } catch (backupError) {
+          console.warn(`[Memory] 自我模型损坏档备份失败（${maskKey(key)}）：${backupError.message}`);
+        }
+        model = selfModelModule.normalizeModel(null);
       }
     }
     // 标记来源版本：本档来自更新版本时，saveSelfModel 拒绝降级覆盖
@@ -1644,6 +1685,8 @@ class MemoryModule {
   // opts.cutoverAt：人设切换时间，早于它的记忆按 personaWeight 降权
   // opts.now：注入时钟（测试用），缺省取当前时间
   getRelevantMemoryRecords(userId = 'default', query = '', limit = 5, opts = {}) {
+    limit = clampRecallLimit(limit);
+    if (limit === 0) return [];
     const userStore = this.getUserMemoryStore(userId);
     // 语义记忆不混进通用召回池：它走独立分区注入（见 output.js buildSemanticSection），
     // 否则同一条既当「经历」又当「结论」被注入两次
@@ -1812,8 +1855,10 @@ class MemoryModule {
       tier: String((memory && memory.tier) || 'episodic'),
       score: Number(score) || 0,
       mergedIds: Array.isArray(mergedIds) ? mergedIds : [],
-      // 注入层要按「谁说的」分行，不能把她的自我记忆写成用户档案
+      // 注入层要按「谁说的」分行，不能把她的自我记忆写成用户档案；
+      // other 还要带上说话的角色名，否则「别人说的」会被读成「他说的」
       speaker: String((memory && memory.speaker) || ''),
+      speakerName: String((memory && memory.speakerName) || ''),
       source: String((memory && memory.source) || '')
     };
   }
@@ -1968,6 +2013,27 @@ class MemoryModule {
   }
 
   // 在候选池上现算 BM25，不建持久索引：千条量级足够，维度也不会随文档漂移
+  // 带缓存的 BM25 构造：签名只看池子长度与首尾 id，增删会立即失效；
+  // 正文编辑不会改签名，靠 TTL 兜底（最多陈旧 30 秒）。
+  bm25RankerFor(key, pool) {
+    if (!this._bm25Cache) this._bm25Cache = new Map();
+    const now = Date.now();
+    const first = pool.length ? String(pool[0].id) : '';
+    const last = pool.length ? String(pool[pool.length - 1].id) : '';
+    const signature = `${pool.length}|${first}|${last}`;
+    const cached = this._bm25Cache.get(key);
+    if (cached && cached.signature === signature && now - cached.at < BM25_CACHE_TTL_MS) {
+      return cached.ranker;
+    }
+    const ranker = this.buildBm25Ranker(pool);
+    this._bm25Cache.set(key, { signature, ranker, at: now });
+    if (this._bm25Cache.size > BM25_CACHE_MAX_USERS) {
+      const oldest = this._bm25Cache.keys().next().value;
+      this._bm25Cache.delete(oldest);
+    }
+    return ranker;
+  }
+
   buildBm25Ranker(pool) {
     const docs = (pool || []).map((memory) => {
       const tokens = this.tokenizeForBm25(memory && memory.data);
@@ -2198,6 +2264,8 @@ class MemoryModule {
     // 向量库按分档键写入（storeMemory 用的是规范化后的 key），这里必须同样规范化，
     // 否则裸 userId 去检索会一条都命中不了
     const key = this.normalizeScopeKey(userId);
+    limit = clampRecallLimit(limit);
+    if (limit === 0) return [];
     const keyword = typeof query === 'string' ? query.trim() : '';
     const cutoverAt = Number(opts && opts.cutoverAt) || 0;
     const now = Number(opts && opts.now) || Date.now();
@@ -2266,7 +2334,11 @@ class MemoryModule {
 
       // 2) BM25 一路：补上「用词不同但字眼重合」的召回，和向量路按排名融合（RRF）
       const pool = userStore.memories.filter((m) => eligible(m));
-      const lexical = this.buildBm25Ranker(pool)(keyword).slice(0, Math.max(limit * 3, limit));
+      // 缓存里的 ranker 可能还指向已删除对象：按当前池子 id 过滤，避免召回“幽灵记忆”
+      const liveIds = new Set(pool.map((m) => String(m.id)));
+      const lexical = this.bm25RankerFor(key, pool)(keyword)
+        .filter((item) => item && item.memory && liveIds.has(String(item.memory.id)))
+        .slice(0, Math.max(limit * 3, limit));
 
       // 2b) 零命中不凑数：语义通道通着、却连一条字面都不沾边，就当我确实想不起来这件事。
       //     相比「绝对相关度阈值」，这是个零参数布尔判定，不需要标定，也不会被长句天然拉高

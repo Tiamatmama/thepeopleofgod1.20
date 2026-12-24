@@ -76,6 +76,21 @@ function clamp01(value) {
   return Math.min(1, Math.max(0, value));
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+// 本地日期键 / 时刻：与 privateLife、tavernClock 用同一套口径，避免跨天对不上
+function localDayKey(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function clockOf(ts) {
+  const d = new Date(Number(ts) || 0);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 // 纯逻辑：从方块表算评分（便于单测，不碰 fs）
 // 三个分量都直白可解释：铺了多少、用了多少种、左右/前后是否对称
 function scoreWorld(blocks, size = SIZE) {
@@ -121,8 +136,9 @@ class CreativeWorld {
     this.size = { ...SIZE };
     this.blocks = {};
     this.characters = DEFAULT_CHARACTERS.map((item) => ({ ...item, say: '', sayAt: 0 }));
-    // 酒馆当日一次性事件（点单等）的去重记录：跨天自动清空，只留最近 40 条
-    this.tavern = { day: '', events: [] };
+    // 酒馆当日一次性事件（点单等）的去重记录：跨天自动清空，只留最近 40 条。
+    // lines 是同一天的「客观事实」快照（人话版，带时刻），供私生活生成时当硬事实引用
+    this.tavern = { day: '', events: [], lines: [] };
     this.load();
     this.syncCoins();
   }
@@ -162,12 +178,20 @@ class CreativeWorld {
       };
     });
 
-    // 事件去重记录：坏档按空处理，宁可当天多触发一次，也别让读档失败卡住整个世界
+    // 事件去重记录：坏档按空处理，宁可当天多触发一次，也别让读档失败卡住整个世界。
+    // 旧档没有 lines 字段，补成空数组即可，不影响 events 的去重语义
     const tavern = raw && raw.tavern;
     if (tavern && typeof tavern.day === 'string' && Array.isArray(tavern.events)) {
+      const lines = Array.isArray(tavern.lines)
+        ? tavern.lines
+          .filter((item) => item && typeof item.text === 'string' && item.text.trim())
+          .map((item) => ({ at: Number(item.at) || 0, text: String(item.text).slice(0, 120) }))
+          .slice(-20)
+        : [];
       this.tavern = {
         day: tavern.day,
-        events: tavern.events.filter((item) => typeof item === 'string').slice(-40)
+        events: tavern.events.filter((item) => typeof item === 'string').slice(-40),
+        lines
       };
     }
     return this;
@@ -189,7 +213,7 @@ class CreativeWorld {
       size: this.size,
       blocks: this.blocks,
       characters: this.characters.map((item) => ({ id: item.id, x: item.x, z: item.z, wallet: item.wallet })),
-      tavern: { day: this.tavern.day, events: this.tavern.events.slice(-40) }
+      tavern: { day: this.tavern.day, events: this.tavern.events.slice(-40), lines: this.tavern.lines.slice(-20) }
     });
   }
 
@@ -269,13 +293,34 @@ class CreativeWorld {
     return this.tavern.events.includes(key);
   }
 
-  markTavernEvent(key) {
+  markTavernEvent(key, text = '') {
     const day = String(key).split('#')[0];
-    if (this.tavern.day !== day) this.tavern = { day, events: [] };
+    if (this.tavern.day !== day) this.tavern = { day, events: [], lines: [] };
     if (!this.tavern.events.includes(key)) this.tavern.events.push(key);
     this.tavern.events = this.tavern.events.slice(-40);
+    // 人话版快照：只收真的发生了的事，供她当晚写生活时当硬事实引用
+    const line = String(text == null ? '' : text).trim();
+    if (line) {
+      this.tavern.lines.push({ at: Date.now(), text: line.slice(0, 120) });
+      this.tavern.lines = this.tavern.lines.slice(-20);
+    }
     this.persist();
     return true;
+  }
+
+  // 今天的客观事实（只读、可注入提示词）：当天没记录或跨天就返回空串，
+  // 绝不用昨天的事冒充「今天」。调用方负责兜底（这里不抛错）
+  dailyFacts(now = new Date()) {
+    const date = now instanceof Date ? now : new Date(now);
+    const day = localDayKey(date);
+    if (this.tavern.day !== day) return '';
+    const lines = (Array.isArray(this.tavern.lines) ? this.tavern.lines : [])
+      .filter((item) => item && item.text);
+    if (!lines.length) return '';
+    return [
+      '【店里今天真实发生的事】下面这些是客观事实：只能引用，不能改写，也不要编造更多：',
+      ...lines.map((item) => `- ${clockOf(item.at)} ${item.text}`)
+    ].join('\n');
   }
 
   // 让角色说一句话，前端画成头顶气泡

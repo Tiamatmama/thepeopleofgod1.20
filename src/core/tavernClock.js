@@ -179,10 +179,15 @@ class TavernKeeper {
     if (!paid.success) {
       // 钱不够就只说话不扣钱，然后把窗口记掉，免得每 3 秒重复喊
       this.world.say({ id: 'ai', text: `想吃${order.dish}，可钱包只剩 ${payer.wallet} 金币…` });
+      if (typeof this.world.markTavernEvent === 'function') {
+        this.world.markTavernEvent(order.key, `想吃${order.dish}，可钱包只剩 ${payer.wallet} 金币，没买成`);
+      }
     } else {
       this.world.say({ id: 'ai', text: order.line });
+      if (typeof this.world.markTavernEvent === 'function') {
+        this.world.markTavernEvent(order.key, `在吧台点了一份${order.dish}，付了 ${order.amount} 金币`);
+      }
     }
-    if (typeof this.world.markTavernEvent === 'function') this.world.markTavernEvent(order.key);
     return paid;
   }
 }

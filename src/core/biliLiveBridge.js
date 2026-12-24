@@ -14,10 +14,13 @@
 const EventEmitter = require('events');
 const biliLiveConfig = require('./biliLiveConfig');
 const { createSource, describeSource } = require('./danmaku');
+const personaProfile = require('./personaProfile');
 
 const SESSION_PREFIX = 'session_bili_';
+// 人格剖面推演失败后的冷却：别让同一个观众的下一条弹幕又烧一次额度
+const PROFILE_RETRY_MS = 10 * 60 * 1000;
 // 只播她自己合成的声音
-const BRIDGE_VOICE = 'persona';
+const BRIDGE_VOICE = 'xiangye';
 
 // 回复超过上限时，尽量在标点处收尾而不是拦腰砍断
 function trimReply(text, max) {
@@ -42,7 +45,7 @@ class BiliLiveBridge extends EventEmitter {
 
         this.source = null;
         this.sourceType = '';
-        this.roleName = '小助手';
+        this.roleName = '香夜梨';
         this.autoSpeak = true;
         this.queue = [];
         this.processing = false;
@@ -52,6 +55,10 @@ class BiliLiveBridge extends EventEmitter {
         this.lastReply = '';
         this.lastAudioUrl = '';
         this.stats = { received: 0, triggered: 0, replied: 0, throttled: 0, failed: 0 };
+        // 人格剖面：sessionId → 最早重试时间戳（只存内存，重启即清）
+        this.profileRetryAt = new Map();
+        // 同一个观众并发触发时只推一次
+        this.profileInFlight = new Map();
     }
 
     // ---------- 弹幕源生命周期 ----------
@@ -227,6 +234,42 @@ class BiliLiveBridge extends EventEmitter {
         return { ...base, name: this.roleName };
     }
 
+    // 人格剖面：观众会话不经网页建角路由，按「这个人真的来了」懒补一次。
+    // 失败冷却 10 分钟，且缺剖面时提示词自动退回原始设定，绝不影响直播回复
+    refreshPsychProfile(sessionId) {
+        try {
+            if (!this.biliSessionManager || typeof this.biliSessionManager.needsPsychProfile !== 'function') return null;
+            if (this.profileInFlight.has(sessionId)) return this.profileInFlight.get(sessionId);
+            if (!this.biliSessionManager.needsPsychProfile(sessionId)) return null;
+            if (Date.now() < (this.profileRetryAt.get(sessionId) || 0)) return null;
+            const unifiedAPI = this.outputModule && this.outputModule.unifiedAPI;
+            if (!unifiedAPI) return null;
+            const session = this.biliSessionManager.getSession(sessionId);
+            if (!session) return null;
+            const task = Promise.resolve()
+                .then(() => personaProfile.buildProfile({ unifiedAPI, characterConfig: session.characterConfig }))
+                .then((built) => {
+                    if (!built) {
+                        this.profileRetryAt.set(sessionId, Date.now() + PROFILE_RETRY_MS);
+                        return false;
+                    }
+                    this.profileRetryAt.delete(sessionId);
+                    return this.biliSessionManager.setPsychProfile(sessionId, built.profile, built.meta);
+                })
+                .catch((error) => {
+                    this.profileRetryAt.set(sessionId, Date.now() + PROFILE_RETRY_MS);
+                    console.warn('[B站桥接] 人格剖面生成失败（不影响对话）:', error.message);
+                    return false;
+                })
+                .finally(() => this.profileInFlight.delete(sessionId));
+            this.profileInFlight.set(sessionId, task);
+            return task;
+        } catch (error) {
+            console.warn('[B站桥接] 人格剖面触发失败:', error.message);
+            return null;
+        }
+    }
+
     ensureSession(uid, nickname) {
         const key = String(uid || 'unknown');
         const sessionId = `${SESSION_PREFIX}${key}`;
@@ -240,6 +283,7 @@ class BiliLiveBridge extends EventEmitter {
             existing.characterConfig = { ...existing.characterConfig, ...characterConfig };
             this.biliSessionManager.saveSession(sessionId);
         }
+        this.refreshPsychProfile(sessionId);
         return { sessionId, userId };
     }
 
@@ -294,7 +338,9 @@ class BiliLiveBridge extends EventEmitter {
             );
 
             const apiAffectionChange = typeof output.apiAffectionChange === 'number' ? output.apiAffectionChange : null;
-            this.galgameModule.updateRelationship(processedInput, apiAffectionChange, output.apiThinking || '', sessionId, userId);
+            this.galgameModule.updateRelationship(processedInput, apiAffectionChange, output.apiThinking || '', sessionId, userId, {
+                initialScore: this.galgameModule.baselineFor((this.biliSessionManager.getSession(sessionId)?.characterConfig || {}).targetRelationship)
+            });
 
             const currentUser = this.biliSessionManager.getUser(sessionId, userId);
             if (currentUser) {
